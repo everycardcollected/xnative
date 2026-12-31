@@ -1,0 +1,8 @@
+s/if (pg\[k\] != MEM_NONE \&\& pg\[k\] >= o->pg_first \&\& pg\[k\] <= o->pg_last) return 1;/return 1;/
+s/s.hit ? XN_EARLY_PAGE : XN_EARLY_BETWEEN : XN_EARLY_VA/XN_EARLY_PAGE : XN_EARLY_VA/
+s/else { s.along++; s.along_pages += m->pages; }/else { s.hit++; s.hit_pages += m->pages; }/
+s/t->along_pages += s.along_pages;/t->along_pages += s.along;/
+s/const int fate = met ? XN_FATE_KEPT : old/const int fate = old/
+s/if (fate != XN_FATE_KEPT) c->along = 1;/;/
+s/  if (h->nrest) xn_maps_hold_rest_locked(h, NULL, pres);/  ;/
+s/it->early = s.hit ? 1u : 2u;/it->early = 1u;/
