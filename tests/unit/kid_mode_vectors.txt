@@ -1,0 +1,237 @@
+# Kid Mode text vectors: input<TAB>expected (UTF-8, default built-ins, mask_style 0). Shared by
+# tests/unit/test_kid_mode.c and tools/kidmode_index.py --self-test. '#' lines and blank lines are ignored.
+fuck	f***
+Fuck	F***
+FUCK	F***
+FuCk	F***
+fuck off	f*** off
+what the fuck!	what the f***!
+shit happens	s*** happens
+Bullshit.	B*******.
+motherfucker	m***********
+motherfucking idiot	m************ idiot
+mother fucker	mother f*****
+fucking hell	f****** h***
+FUCKING	F******
+fucked	f*****
+fuckers	f******
+fuckin' great	f*****' great
+fu'ck	f*'**
+shitty	s*****
+bitches	b******
+dickheads	d********
+dickhead	d*******
+asshole	a******
+arsehole	a*******
+bastards	b*******
+cunt	c***
+twat	t***
+twatted	t******
+wanker	w*****
+wankers	w******
+bollocks	b*******
+goddamn it	g****** it
+piss off	p*** off
+pissed	p*****
+pissing	p******
+slut	s***
+whore	w****
+jackass	j******
+dumbass	d******
+dumbasses	d********
+prick	p****
+pussy	p****
+cock	c***
+cockheads	c********
+shithead	s*******
+fuckface	f*******
+shitfuck	s*******
+retarded	r*******
+faggot	f*****
+fags	f***
+assistant	assistant
+class	class
+Scunthorpe	Scunthorpe
+cocktail	cocktail
+shiitake	shiitake
+shitake	shitake
+Shitake mushrooms	Shitake mushrooms
+Dickens	Dickens
+Hancock	Hancock
+bassist	bassist
+cumulative	cumulative
+cockpit	cockpit
+assassin	assassin
+passage	passage
+analysis	analysis
+Essex	Essex
+hello world	hello world
+damn it to hell	d*** it to h***
+spicy food	spicy food
+spice	spice
+niggardly	niggardly
+cocked	cocked
+cocky	cocky
+tardy	tardy
+helloshit	helloshit
+f.u.c.k	f.u.c.k
+fuck123	f***123
+123fuck	123f***
+fuck_this	f***_this
+shit-head	s***-head
+don't	don't
+can't stop	can't stop
+'shit'	's***'
+"fuck"	"f***"
+FUCK!!! SHIT!!!	F***!!! S***!!!
+~z~Fuck off~s~	~z~F*** off~s~
+~HC_0x00ff00ff~Bob:~s~ shit	~HC_0x00ff00ff~Bob:~s~ s***
+<FONT FACE="$font7">fuck</FONT>	<FONT FACE="$font7">f***</FONT>
+~fo|$font7~bitch~fo~	~fo|$font7~b****~fo~
+&amp;shit&lt;	&amp;s***&lt;
+&#39;fuck&#39;	&#39;f***&#39;
+fuck&co	f***&co
+$fuck shit	$**** s***
+~s~~n~fuck~s~	~s~~n~f***~s~
+~sl:1.2~bastard	~sl:1.2~b******
+~BLIP_x|y~cunt	~BLIP_x|y~c***
+~1~ shit	~1~ s***
+~fuck~	~fuck~
+a ~ lone tilde fuck	a ~ lone tilde f***
+<no close fuck	<no close f***
+<br>fuck<br>	<br>f***<br>
+fück	f****
+FÜCK	F****
+fûcking	f*******
+Ça va merde	Ça va merde
+né fuck	né f***
+💩 shit	💩 s***
+💩shit	💩s***
+shit💩	s***💩
+日本語 fuck 日本語	日本語 f*** 日本語
+“fuck”	“f***”
+fuck—shit	f***—s***
+¡joder! fuck	¡joder! f***
+# strict tier on by default
+damn	d***
+dammit	d*****
+hell	h***
+crap	c***
+crappy	c*****
+bloody hell	b***** h***
+What the hell?	What the h***?
+# the "ass" family
+ass	a**
+asses	a****
+Kiss my ass!	Kiss my a**!
+badass	b*****
+badasses	b*******
+smartass	s*******
+fatass	f*****
+asswipe	a******
+assface	a******
+arse	a***
+kickass	k******
+halfass	h******
+halfassed	h********
+kissass	k******
+asshat	a*****
+ass-hole	a**-hole
+# compounds and infix fuck
+dumbfuck	d*******
+clusterfuck	c**********
+mindfuck	m*******
+sonofabitch	s**********
+mothafucka	m*********
+muthafuckas	m**********
+mofo	m***
+cocksucking	c**********
+cocksucker	c*********
+dickwad	d******
+jerkoff	j******
+jackoff	j******
+bullshitting	b***********
+shitshow	s*******
+shitstorm	s********
+shithole	s*******
+bitchass	b*******
+fuckwit	f******
+fuckwad	f******
+fuckboy	f******
+batshit crazy	b****** crazy
+absofuckinglutely	a****************
+unfuckingbelievable	u******************
+# sexual and crude slang
+tits	t***
+titties	t******
+boobs	b****
+cum	c**
+jizz	j***
+blowjob	b******
+handjobs	h*******
+dildo	d****
+hoe	h**
+hoes	h***
+skank	s****
+douche	d*****
+douchebag	d********
+ballsack	b*******
+nutsack	n******
+bugger off	b***** off
+slag	s***
+# obfuscated and leet spellings
+fuk	f**
+fck you	f** you
+phuck	p****
+effing	e*****
+sh1t	s***
+SH1T	S***
+sh1tty	s*****
+$hit	$***
+$hits happen	$**** happen
+a$$	a**
+@ss	@**
+a$$hole	a******
+b1tch	b****
+5h1t	5***
+~z~sh1t~s~	~z~s***~s~
+# real words, markup and numbers that must stay
+classic	classic
+grass	grass
+pass	pass
+hello	hello
+shell	shell
+well	well
+scrap	scrap
+scrape	scrape
+assert	assert
+assume	assume
+assist	assist
+asset	asset
+assess	assess
+assessed	assessed
+compass	compass
+bypass	bypass
+embassy	embassy
+massage	massage
+title	title
+titans	titans
+document	document
+scum	scum
+accumulate	accumulate
+cumin	cumin
+shoe	shoe
+shoes	shoes
+shovel	shovel
+hoedown	hoedown
+Phuket	Phuket
+Arsenal	Arsenal
+cocktail hour	cocktail hour
+$font7 shit	$font7 s***
+$5 bill	$5 bill
+h3llo	h3llo
+cl4ss	cl4ss
+1st place	1st place
+a1b2	a1b2
+mail@home.com	mail@home.com
+3d	3d
