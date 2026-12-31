@@ -1,0 +1,3 @@
+# This mesh and pixel pair is the control for the other pipelines.
+# hdr mesh pixel
+v5wl2555_ok.hdr v5wl2555_ok.ms.bin v5wl2555_ok.ps.bin

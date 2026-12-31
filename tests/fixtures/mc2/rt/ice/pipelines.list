@@ -1,0 +1,8 @@
+# These mesh and pixel shaders check compilation with read-through enabled.
+# hdr mesh pixel
+v5wl430.hdr v5wl430_437.ms.bin v5wl430.ps.bin
+v5wl437.hdr v5wl430_437.ms.bin v5wl437.ps.bin
+v5wl2626.hdr v5wl2626.ms.bin v5wl2626.ps.bin
+v5wl2695.hdr v5wl2695_2699_2700.ms.bin v5wl2695_2699.ps.bin
+v5wl2699.hdr v5wl2695_2699_2700.ms.bin v5wl2695_2699.ps.bin
+v5wl2700.hdr v5wl2695_2699_2700.ms.bin v5wl2700.ps.bin

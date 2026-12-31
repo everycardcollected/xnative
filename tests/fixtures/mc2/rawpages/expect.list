@@ -1,0 +1,12 @@
+# Each row gives the shader file, the SHA-256 of its Metal source with page tracking off, and the accesses to track.
+32ed072b9f845048.compute.bin 98294a48986d60b90d9759c76a3c349b3b5e14a92926f22bdc8c9f7de24b9e7f smem,mubuf,global,bvh
+3dfbe36ee169849b.vertex.bin ee3f128a7c2d721fc0835eed487e2d9c61aa9230db16d874d793db831d658bc5 smem,sbuf,vfetch
+b83629b90cd2b7bc.compute.bin b5a732622b18fe0935f46b47d1d4c0a12f5781ef3a3ae6304734d0ee279b1baa smem,mubuf,fmtw,atomic
+../shclass/1e2975e51218868a.compute.bin dfb635fff995b447d8e53c985b59d1fa9192e0816827d15029061915690ecbf6 smem,sbuf,mubuf
+../shclass/3cea4534bbc15632.compute.bin 467dc252908414e31edcdaca4e732ad251c650420418bc281629ba18c5864230 smem,mubuf,global
+../shclass/198f6dfd2b81bcea.compute.bin 2d8bc1b09839f7c45c7c145f9d940ccd4c6095edf72878ef19107fc884c7976e smem,mubuf
+../shclass/804b342cb4b9d1e9.compute.bin 18736db674e6d01d892d3be5599369ed6e611da69b63dce3b5069bdf432e2889 smem,sbuf,mubuf,fmtw
+../shclass/48426bae580a080c.compute.bin e6fc19dcff6345494c87fcfe4d6c1a33baf1daeae99fde7d327090f17941347e smem,sbuf,mubuf,fmtw,global
+../shclass/a4b6503d37087340.compute.bin 64691c23c569a3ac2bac2ddce428ce015abb3259fc9217ae37a57da526b68b24 smem,sbuf
+../shclass/dfafaf385b2f94e8.vertex.bin 935b8d3d7746e70c64cc92113fd749728592b06b1da8f3e7cd22f9bafcfafb2f sbuf,mubuf
+../shclass/ec40c284fa47807f.compute.bin 37b2d78aa1b381fd57597526baf4f6ba03b51d45b0d7a86b4cd45e8dc111c2b8 smem,sbuf

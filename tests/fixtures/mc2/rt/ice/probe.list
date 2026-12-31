@@ -1,0 +1,5 @@
+# Each row pairs a worklist header with a mesh shader and a pixel shader. The last row is the control.
+v5wl437.hdr v5wl430_437.ms.bin v5wl437.ps.bin
+v5wl2626.hdr v5wl2626.ms.bin v5wl2626.ps.bin
+v5wl2700.hdr v5wl2695_2699_2700.ms.bin v5wl2700.ps.bin
+v5wl2555_ok.hdr v5wl2555_ok.ms.bin v5wl2555_ok.ps.bin
