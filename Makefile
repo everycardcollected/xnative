@@ -2565,8 +2565,9 @@ test_pso_gate: $(BUILD)/test_pso_gate $(BUILD)/test_pso_gate_tsan
 	@out=$$($(BUILD)/test_pso_gate_tsan --neg-r86-68b 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 4 R86-68B REGRESSIONS'
 
 # test_title_patch.c: the title patch on the title's real bytes, stock against patched (CPU only, needs data/game).
+# The file is in git. git gives files no order in time, so without the game (data/game) it is taken as it is.
 src/app/xn_title_patch_code.inc: tools/title/patches.s tools/title/gen.py
-	python3 tools/title/gen.py
+	@if [ -f data/game/game_scarlett_master.exe ]; then python3 tools/title/gen.py; else touch $@; fi
 $(OBJ)/app_xn_title_patch.o: src/app/xn_title_patch_code.inc
 $(BUILD)/test_title_patch: tests/unit/test_title_patch.c src/app/xn_title_patch.c src/app/xn_title_patch_code.inc include/xn_title_patch.h $(CPU_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) $< src/app/xn_title_patch.c $(CPU_LIB) -lpthread -lm -o $@

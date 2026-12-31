@@ -37,6 +37,7 @@ ENDS = ('-number', '-fixed', '-own')              # a folder with one of these i
 def split(d): return next(((d[:-len(e)], e) for e in ENDS if d.endswith(e)), (d, ''))
 
 ROOT = E.get('XNATIVE_ROOT') or V.split('/runs/')[0]
+ALONE = ALONE or not os.path.isfile(ROOT + '/runs/bin/xn_lock.py')   # a fresh copy of the code has neither the lock nor the queue
 NAME = os.path.basename(V); O = V + '/shaders'; STATUS = O + '/status.json'; POINTER = V + '/cache'
 CACHES = E.get('BUILD_CACHES') or ROOT + '/caches'
 

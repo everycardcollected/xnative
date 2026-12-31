@@ -69,6 +69,8 @@ try:
     check(s['state'] == 'complete' and s['done'] == 30, s); check(sums(C) == old, 'the present cache was changed'); check(pointer() == 'caches/version-9-full-number' and entries(new) == 40, pointer())
     check(log().split() == ['pause', 'resume'], log()); check(sorted(os.listdir(R + '/caches')) == ['play-9-number', 'version-9-full-number'], os.listdir(R + '/caches'))
     p = next(f for f in os.listdir(new + '/pipelines') if f.endswith('.mtl4a')); check(all(os.stat(f'{new}/pipelines/{f}').st_nlink == 1 for f in os.listdir(new + '/pipelines')), 'a hard link')
+    # A fresh copy of the code, without the lock: it builds all the same and leaves the queue alone.
+    fresh(); os.remove(R + '/runs/bin/xn_lock.py'); tool('start'); s = until(lambda x: not x['running']); check(s['state'] == 'complete' and s['done'] == 30 and log() == '', s)
     # A pack and a cache of the old layout: the same, with -fixed; everything of its own is cleared away.
     fresh(layout='old'); old = sums(C); p = json.loads(tool('plan').stdout); check(p['cache'] == C and p['pack_list'].endswith('/pack.json') and p['new'].endswith('version-9-full-fixed'), p)
     tool('start'); s = until(lambda x: not x['running']); check(s['state'] == 'complete' and pointer() == 'caches/version-9-full-fixed' and entries(R + '/caches/version-9-full-fixed') == 40 and sums(C) == old, s)
