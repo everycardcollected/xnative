@@ -1,0 +1,9 @@
+# Gas station spin: stand still, right stick held. A full turn repeats, so later turns show steady cost.
+# save save_worst_spin_base
+until 120
+stick 0 0 1 0
+wait 240
+label timed
+wait 1400
+label done
+quit

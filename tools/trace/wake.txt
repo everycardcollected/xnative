@@ -1,0 +1,12 @@
+# Two wake traces of a spin. 200 presents for the chains, then 1400 for the slowest 5% of frames.
+# save save_worst_spin_base
+until 120
+stick 0 0 1 0
+wait 240
+label timed
+set WAKE_TRACE 200
+wait 500
+set WAKE_TRACE 1400
+wait 1650
+label done
+quit

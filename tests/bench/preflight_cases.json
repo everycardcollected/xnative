@@ -1,0 +1,424 @@
+{
+ "failed": [
+  {
+   "name": "lamp-gpu1",
+   "cmd": [
+    "bash",
+    "runs/research/fg-live/lamp-gpu.sh"
+   ]
+  },
+  {
+   "name": "rays-cut-18-6",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 25 eve-25",
+    "18 26 eve-26",
+    "18 30 eve-30",
+    "18 33 eve-33",
+    "18 37 eve-37",
+    "18 40 eve-40",
+    "18 54 eve-54",
+    "18 56 eve-56",
+    "18 64 eve-64"
+   ]
+  },
+  {
+   "name": "rays-cut-18-1",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 43 eve-43",
+    "18 53 eve-53",
+    "18 31 eve-31",
+    "18 44 eve-44",
+    "18 35 eve-35",
+    "18 24 eve-24",
+    "18 39 eve-39",
+    "18 12 eve-12"
+   ]
+  },
+  {
+   "name": "np-1",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/research/no-pack/fly.sh",
+    "np-1",
+    "picture-69",
+    "check"
+   ]
+  },
+  {
+   "name": "film-3",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/research/faults/treeblock/fly6.sh",
+    "film-3"
+   ]
+  },
+  {
+   "name": "probe-1",
+   "cmd": [
+    "python3",
+    "-B",
+    "runs/research/clever/probefly.py",
+    "probe-1"
+   ]
+  },
+  {
+   "name": "yard-20h",
+   "cmd": [
+    "env",
+    "PLAY_HYBRID=1",
+    "bash",
+    "runs/research/playable/yard-30.sh",
+    "20h"
+   ]
+  },
+  {
+   "name": "pf-warm-2",
+   "cmd": [
+    "env",
+    "TREE=",
+    "EVEN=0",
+    "MODE=--untimed",
+    "GFXFROM=/work/xnative/runs/research/night27/whole/gfx-play-lite.txt",
+    "PLAY_HYBRID=0",
+    "READ=/dev/null",
+    "SCENE=pf-warm-2",
+    "MATCH2=/work/xnative/runs/pack-free/alt/free,/work/xnative/runs/pack-free/alt/raw",
+    "MORE=--set display_res=1080p --set render_scale=balanced --env XNATIVE_P2_TIMELINE=1 --env XNATIVE_MISSED_LIST=/work/xnative/runs/research/playable/yard/missed-pf.list",
+    "bash",
+    "/work/xnative/runs/pack-free/fly.sh",
+    "64",
+    "pf-warm-2"
+   ]
+  },
+  {
+   "name": "rays-cut-18-4",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 48 eve-48",
+    "18 51 eve-51",
+    "18 10 eve-10",
+    "18 6 eve-6",
+    "18 45 eve-45",
+    "18 50 eve-50",
+    "18 1 eve-1",
+    "18 9 eve-9",
+    "18 21 eve-21"
+   ]
+  },
+  {
+   "name": "rays-cut-18-3",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 61 eve-61",
+    "18 15 eve-15",
+    "18 16 eve-16",
+    "18 17 eve-17",
+    "18 27 eve-27",
+    "18 20 eve-20",
+    "18 23 eve-23",
+    "18 32 eve-32",
+    "18 34 eve-34"
+   ]
+  },
+  {
+   "name": "rays-cut-18-2",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 58 eve-58",
+    "18 4 eve-4",
+    "18 38 eve-38",
+    "18 14 eve-14",
+    "18 3 eve-3",
+    "18 13 eve-13",
+    "18 29 eve-29",
+    "18 59 eve-59",
+    "18 22 eve-22"
+   ]
+  },
+  {
+   "name": "rays-cut-18-5",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/recut.sh",
+    "18 28 eve-28",
+    "18 36 eve-36",
+    "18 42 eve-42",
+    "18 2 eve-2",
+    "18 7 eve-7",
+    "18 8 eve-8",
+    "18 11 eve-11",
+    "18 18 eve-18",
+    "18 19 eve-19"
+   ]
+  },
+  {
+   "name": "rays-cut-1",
+   "cmd": [
+    "python3",
+    "-B",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/cut.py",
+    "/work/xnative/runs/raytape/rays-rec-3/tape",
+    "1",
+    "/work/xnative/runs/raytape/city12-1"
+   ]
+  },
+  {
+   "name": "np-1h",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/research/no-pack/fly.sh",
+    "np-1h",
+    "np-car",
+    "check"
+   ]
+  },
+  {
+   "name": "soot-round3",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/research/faults/blackcar/tape/round3.sh"
+   ]
+  },
+  {
+   "name": "redstone-comb2",
+   "cmd": [
+    "/work/xnative/runs/research/redstone/comb/peek.sh"
+   ]
+  },
+  {
+   "name": "mega-strokes-1",
+   "cmd": [
+    "bash",
+    "runs/research/mega/strokes/strokes-fly.sh",
+    "mega-strokes-1"
+   ]
+  },
+  {
+   "name": "yard-20x",
+   "cmd": [
+    "env",
+    "PLAY_HYBRID=0",
+    "bash",
+    "runs/research/playable/yard-30.sh",
+    "20x"
+   ]
+  },
+  {
+   "name": "yard-20p",
+   "cmd": [
+    "env",
+    "PLAY_HYBRID=0",
+    "bash",
+    "runs/research/playable/yard-30.sh",
+    "20p"
+   ]
+  }
+ ],
+ "fine": [
+  {
+   "name": "gap-rules-iso2",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/iso2.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/hair-10-full is missing or not executable"
+  },
+  {
+   "name": "gap-rules-iso1",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/iso.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/hair-10-full is missing or not executable"
+  },
+  {
+   "name": "gap-hits-a5",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/hits/a0/job8.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/drive14-1 is missing or not executable"
+  },
+  {
+   "name": "gap-hair-r1",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/t2.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/drive14-4 4 is missing or not executable"
+  },
+  {
+   "name": "gap-hair-d1",
+   "cmd": [
+    "bash",
+    "/private/tmp/job/t1.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: bash /work/xnative/runs/pack-free/total/who.sh is missing or not executable\nwould fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/drive14-4 4 ours is missing or not executable"
+  },
+  {
+   "name": "gap-judge-11",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go10.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "gap-judge-8",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go8.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "gap-judge-7",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go8.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "gap-hits-a2",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/hits/a0/job2.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/.worktrees/picture-check/tools/raytape/compare.py /work/xnative/runs/raytape/city12-1 is missing or not executable"
+  },
+  {
+   "name": "gap-judge-6",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go7.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "rays-rec-14",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "KEYS=@/work/xnative/runs/raytape/keys-light.txt",
+    "CLOCK=12",
+    "DRIVE=1",
+    "VIEW=city.free.0",
+    "BASE=/work/xnative/runs/winmac-gap/pf-turns-1.txt",
+    "MORE=--env XNATIVE_RT_LATE=0",
+    "bash",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/game.sh",
+    "68",
+    "rays-rec-14"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  },
+  {
+   "name": "gap-judge-5",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go6.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "rays-rec-13",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "KEYS=@/work/xnative/runs/raytape/keys-light.txt",
+    "CLOCK=12",
+    "DRIVE=1",
+    "VIEW=city.free.0",
+    "BASE=/work/xnative/runs/winmac-gap/pf-turns-1.txt",
+    "MORE=--env XNATIVE_RT_LATE=0",
+    "bash",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/game.sh",
+    "68",
+    "rays-rec-13"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  },
+  {
+   "name": "gap-judge-4",
+   "cmd": [
+    "bash",
+    "/work/xnative/runs/pack-free/wide/judge/go5.sh"
+   ],
+   "cwd": "/work/xnative",
+   "said": "would fail: python3 -B /work/xnative/runs/pack-free/wide/judge/lim.py is missing or not executable"
+  },
+  {
+   "name": "rays-rec-6",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "KEYS=@/work/xnative/runs/raytape/keys-steps.txt",
+    "bash",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/game.sh",
+    "68",
+    "rays-rec-6"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  },
+  {
+   "name": "rays-rec-3",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "bash",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/game.sh",
+    "68",
+    "rays-rec-3"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  },
+  {
+   "name": "rays-rec-1",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "bash",
+    "/work/xnative/.worktrees/picture-check/tools/raytape/game.sh",
+    "68",
+    "rays-rec-1"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  },
+  {
+   "name": "picture-6",
+   "cmd": [
+    "env",
+    "TREE=.worktrees/picture-check",
+    "/work/xnative/.worktrees/picture-check/tools/picture/game.sh",
+    "68",
+    "picture-6"
+   ],
+   "cwd": "/work/xnative/.worktrees/picture-check",
+   "said": ""
+  }
+ ]
+}

@@ -1,0 +1,4 @@
+# save save_worst_spin_base
+until 60
+label done
+quit

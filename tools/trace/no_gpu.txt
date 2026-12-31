@@ -1,0 +1,10 @@
+# 200 presents without draws and dispatches in a spin, then out. The [NO_GPU] line in the log is the result.
+# save save_worst_spin_base
+until 120
+stick 0 0 1 0
+wait 400
+label timed
+set NO_GPU 200
+wait 210
+label done
+quit

@@ -1,0 +1,22 @@
+# Second half of downtown.txt. Untimed shader warm-up only.
+# save save_worst_spin_base
+until 120
+stick 0 0 1 0
+scene clock 17 45 0
+scene weather extrasunny
+scene go -455 -60 22 -5 180
+scene settle 900
+until 1200
+scene clear
+scene point 0 -455 -60 22 -5 180
+scene point 4 -442 -168 22 -5 180
+scene point 6 -458 -186 22 -5 90
+scene point 13 -650 -186 22 -5 90
+scene point 15 -668 -170 22 -5 0
+scene point 26 -676 158 22 -5 0
+scene point 28 -690 174 26 -5 90
+scene point 32 -770 174 34 -5 90
+label timed
+scene play
+label done
+quit

@@ -1,0 +1,29 @@
+# The worst-case flight: a low loop between the downtown towers, through traffic, at about 30 m/s for 60 s.
+# Streets found by eye; z is about 15 m above the road.
+# save save_worst_spin_base
+until 120
+stick 0 0 1 0
+scene clock 17 45 0
+scene weather extrasunny
+scene go -700 574 24 -5 180
+scene settle 900
+until 1200
+scene clear
+scene point 0 -700 574 24 -5 180
+scene point 8 -690 330 22 -5 180
+scene point 12.5 -676 190 22 -5 180
+scene point 14.5 -660 174 22 -5 270
+scene point 19 -505 174 22 -5 270
+scene point 21 -488 155 22 -5 180
+scene point 28 -455 -60 22 -5 180
+scene point 32 -442 -168 22 -5 180
+scene point 34 -458 -186 22 -5 90
+scene point 41 -650 -186 22 -5 90
+scene point 43 -668 -170 22 -5 0
+scene point 54 -676 158 22 -5 0
+scene point 56 -690 174 26 -5 90
+scene point 60 -770 174 34 -5 90
+label timed
+scene play
+label done
+quit

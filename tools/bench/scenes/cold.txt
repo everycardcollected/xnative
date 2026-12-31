@@ -1,0 +1,7 @@
+# Fills the shader cache; not a benchmark. The spin, with the stick from the first frame it can be held.
+# save save_worst_spin_base
+label timed
+stick 0 0 1 0
+wait 1700
+label done
+quit

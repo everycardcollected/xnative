@@ -1,0 +1,5 @@
+# Use --untimed -- --dump-frames <dir> to explore the game and write routes.
+# The game follows commands appended to the run's control.txt until it receives "quit".
+# save save_worst_spin_base
+until 120
+scene where
