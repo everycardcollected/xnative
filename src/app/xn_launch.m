@@ -759,7 +759,10 @@ XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString
 }
 
 NSString *xlVersionFilePath(void) {
-  return [xlRunPath().stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"play.txt"];
+  NSString *dir = xlRunPath().stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+  NSString *own = [dir stringByAppendingPathComponent:@"play.txt"], *plain = [dir stringByAppendingPathComponent:@XL_DEFAULT_PLAY];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  return ![fm fileExistsAtPath:own] && [fm fileExistsAtPath:plain] ? plain : own;   // a version's folder has no default: without its play.txt it doesn't start
 }
 
 void xlSmallerPicture(NSMutableDictionary *settings, NSString *path, NSString *root) {
@@ -786,11 +789,14 @@ XlRequest xlPlayRequest(NSDictionary *settings, XlVersionFile version, NSString 
   NSArray *all = xlSlots(root, &slot, &error);
   if (slot.missing) error = [NSString stringWithFormat:@"The saves of \"%@\" are gone: %@", slot.name, slot.folder];
   NSString *drive = slot.path ?: in(@"runs/play/t_drive");
-  [sets addObject:@[@"save_dir", all && !slot ? in(@"data/saves/save_worst_spin_base") : @""]];
+  // Without that save the first start is a new game.
+  NSString *save = in(@"data/saves/save_worst_spin_base");
+  const BOOL first = all && !slot, brings = first && [NSFileManager.defaultManager fileExistsAtPath:save];
+  [sets addObject:@[@"save_dir", brings ? save : @""]];
   // Frame generation, sound and the rest are chosen in the game's menu; this is what the game begins with.
   [sets addObjectsFromArray:@[@[@"frame_gen", @"off"], @[@"audio", @"on"]]];
   NSMutableArray *env = [@[@[@"XNATIVE_FIRST_PLAY", in(@"runs/play/first-play.list")], @[@"XNATIVE_MISSED_LIST", in(@"runs/play/missed.list")], @[@"XNATIVE_GFX_FILE", choices]] mutableCopy];
-  if (slot.fresh) [env addObject:@[@"XNATIVE_SKIP_INTRO", @"0"]];   // the opening film belongs to a new game
+  if (slot.fresh || (first && !brings)) [env addObject:@[@"XNATIVE_SKIP_INTRO", @"0"]];   // the opening film belongs to a new game
   return (XlRequest){
     .profile = XL_PROFILE_PLAY, .error = error, .version = version, .sets = sets, .extra = @[@"--temp", drive],
     .env = env,

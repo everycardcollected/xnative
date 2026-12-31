@@ -245,7 +245,7 @@ def integration():
         bad = queue.Job(q/'later')
         assert not bad.start and 'NOT GOOD' in queue.told(bad) and 'tag was used' in queue.told(bad)
         assert [j.name for j in queue.choose(queue.jobs(q))[0]] == ['skip']
-        with patch.object(queue.subprocess, 'Popen') as start:
+        with patch.object(queue.subprocess, 'Popen') as start, patch.object(queue.replays, 'note'):
             start.return_value.pid = 123
             queue.launch(queue.Job(q/'skip'))
             start.assert_called_once()

@@ -98,7 +98,7 @@ def launch(job):
         return type('Child', (), {'pid': 123})
 
     path = job.d/'out.txt'
-    with patch.object(subprocess, 'Popen', side_effect=start) as popen, \
+    with patch.object(subprocess, 'Popen', side_effect=start) as popen, patch.object(queue.replays, 'note'), \
             patch.object(subprocess, 'run', side_effect=sample), patch.dict(os.environ, XN_LOCK_USED_GB='16/50'):
         queue.launch(job)
         line = path.read_text()

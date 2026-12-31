@@ -70,6 +70,17 @@ static const uint64_t kXnShortDepth[] = { 0x86aed3b59c5cabe0ull, 0xb5796eb79d53f
 static const uint64_t kXnShortLeaves[] = { 0x9f94e1d6680f0770ull, 0x4cad5e9ca5945d62ull };
 static const uint64_t kXnShortLeavesMore[] = { 0xf783b191e46ec563ull };
 
+// Three of the slow roads that were still our Metal text. Fifteen were tried (31 December 2026, te-hand-6, te-time78-hand, on version 77 with XNATIVE_CONST_READS=1), inputs by hand, ms in the passes that draw them:
+// 7d5947e4 -1.09 +-0.02 in the city street (seldom drawn, dear when it is), faffad9d -0.20 at dusk, -0.15 among plants, -0.16 in the city, f6c8ad11 -0.12 +-0.05 among plants. 311ad76f, 2670f1d5 and 5d8559f8 save
+// nothing; ac9d0cd6, 933bd875 and 82a152fd save nothing in the city; 236f9ff5, d9a3f751, abd1f977, b2599f5e, f9c56ec2 and 06b39167 were not drawn in the timed game. XNATIVE_SHORT_ROADS: 0 (default) off,
+// 1 with their inputs by hand (SHADER_PIXEL_FORM_HAND), 2 with the chip's (not for play: faffad9d is up to 18 degrees off in single pixels), 3 as 1 but faffad9d as before.
+static const uint64_t kXnShortRoads[] = { 0x7d5947e45a9ab56aull, 0xf6c8ad118347e718ull, 0xfaffad9d031713dfull };
+static inline int xnShortRoads(void) { const char *v = getenv("XNATIVE_SHORT_ROADS"); return v ? atoi(v) : 0; }
+static inline int xnShortRoad(uint64_t guest) {
+  for (unsigned i = 0; i < sizeof kXnShortRoads / sizeof *kXnShortRoads; i++) if (kXnShortRoads[i] == guest) { const int v = xnShortRoads(); return v == 3 ? i != 2u : v; }
+  return 0;
+}
+
 static inline int xnShortPixels(void) { return xnMatchStart("XNATIVE_SHORT_PIXELS", 1u, 0u, 1u) != 0u; }
 static inline int xnShortGround(void) { const char *v = getenv("XNATIVE_SHORT_GROUND"); return !v || strcmp(v, "0") != 0; }
 static inline int xnShortMore(void) { const char *v = getenv("XNATIVE_SHORT_MORE"); return !v || strcmp(v, "0") != 0; }
@@ -81,6 +92,7 @@ static inline int xnShortLand(void) { const char *v = getenv("XNATIVE_SHORT_LAND
 static inline int xnShortDepth(void) { const char *v = getenv("XNATIVE_SHORT_DEPTH"); return v ? atoi(v) : 0; }
 static inline int xnShortLeaves(void) { const char *v = getenv("XNATIVE_SHORT_LEAVES"); return v ? atoi(v) : 0; }
 static inline int xnShortPixel(uint64_t guest) {
+  if (xnShortRoad(guest) > 0) return 1;
   for (unsigned i = 0; i < sizeof kXnShortLeaves / sizeof *kXnShortLeaves; i++) if (kXnShortLeaves[i] == guest) return xnShortLeaves() > 0;
   for (unsigned i = 0; i < sizeof kXnShortLeavesMore / sizeof *kXnShortLeavesMore; i++) if (kXnShortLeavesMore[i] == guest && xnShortLeaves() > 1) return 1;
   for (unsigned i = 0; i < sizeof kXnShortDepth / sizeof *kXnShortDepth; i++) if (kXnShortDepth[i] == guest) return xnShortDepth() > 0;
@@ -103,6 +115,7 @@ static const uint64_t kXnShortHand[] = {
   0x0618915de75826a1ull, 0x81670bef14380edbull, 0xe537730f6d792026ull, 0xec05215a0c554abdull, 0x6087f1d07dfa9ed8ull, 0xb160ee7b7ef6fb9cull, 0x035a6cca83da6bf4ull, 0xa05bfd25749d3756ull, 0xf783b191e46ec563ull,
 };
 static inline int xnShortHand(uint64_t guest) {
+  if (xnShortRoad(guest) > 0) return xnShortRoad(guest) == 1;
   const char *v = getenv("XNATIVE_SHORT_HAND");
   if (!v || atoi(v) <= 0 || !xnShortPixel(guest)) return 0;
   for (unsigned i = 0; i < sizeof kXnShortHand / sizeof *kXnShortHand; i++) if (kXnShortHand[i] == guest) return 1;

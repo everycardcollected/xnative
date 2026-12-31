@@ -125,6 +125,7 @@ typedef struct {
   // thread's first MSC bind of a pipeline (__atomic CAS) and freed by its drop. Owner-tagged (plan->owner == this
   // object), so a struct copy of an ExecObject never frees or uses another object's plan. NULL for textures.
   void *bind_plan[3];
+  uint8_t plain;       // xn_plain_targets.inc: a texture's storage is made 1 without the GPU's own compression; 2: that was refused
   uint8_t watched;     // xnWatchedOf a graphics pipeline's vertex or mesh shader (xn_no_storage.h)
   uint8_t rt_shader;   // xnRtShaderIndex of a compute pipeline's guest hash; 0: not a ray shader
   uint8_t skin;        // exec_skin_look.inc: a skinning shader, 1 to 5; else 0

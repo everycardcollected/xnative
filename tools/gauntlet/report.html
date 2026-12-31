@@ -79,6 +79,13 @@ main{padding-bottom:96px}
 .score .label{font-size:14px}
 .digits{margin:2px 0 14px}
 .digits .num{font-size:clamp(48px,6.8vw,112px);letter-spacing:-.075em;line-height:1.05}
+#totals.both .digits .num{font-size:clamp(42px,5vw,82px)}
+.below{display:block;margin-top:8px;font-size:15px}
+.below b{font:650 1.25em var(--round)}
+.set+.set{margin-top:30px;padding-top:4px;border-top:1px solid var(--line)}
+.setName{margin-top:18px;font-size:14px;color:var(--quiet)}
+.setName b{color:var(--ink);font-weight:600}
+.setName+.scores{margin-top:12px}
 .digits small{display:block;margin-top:4px;font-size:14px}
 .meter{display:block;height:7px;background:var(--line);border-radius:8px;position:relative}
 .meter:after{content:"";position:absolute;left:var(--mark);width:2px;top:-3px;bottom:-3px;border-radius:1px;background:var(--ink);box-shadow:0 0 0 1px #0b0e1133}
@@ -189,17 +196,6 @@ body:has(dialog[open]){overflow:hidden}
 .clipped{fill:var(--warm)}
 
 /* Comparisons and distributions */
-#gapLabels{margin:8px 0 18px}
-.gap{display:grid;grid-template-columns:minmax(120px,22%) 1fr;align-items:center;gap:16px;text-align:left;background:none;border-radius:0;padding:0;width:100%;min-height:38px}
-.gap:hover{background:var(--line)}
-.gapTrack{display:block;position:relative;height:100%;min-height:38px}
-.gapTrack:before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;background:var(--quiet)}
-.gapTrack .bar,.gapTrack .band{position:absolute;top:calc(50% - 6px);height:12px;border-radius:3px}
-.gapTrack .band{background:var(--side);opacity:.35;height:6px;top:calc(50% - 3px)}
-.gapTrack b{position:absolute;top:50%;transform:translateY(-50%);font:650 15px var(--round)}
-.gapTrack.faint .bar{opacity:.4}
-.gapTrack.faint .band{opacity:.16}
-#gapLabels{margin-left:calc(22% + 16px)}
 .hist,.historyPlot{width:100%;height:190px;display:block;overflow:visible}
 .multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px}
 .multiples .hist{height:108px}
@@ -258,9 +254,6 @@ a:focus-visible,.scroll:focus-visible{outline-offset:-3px!important}
   #controls #play{min-width:54px}
   #time{margin-inline:3px}
   #modes{max-width:110px}
-  .gap{grid-template-columns:28% 1fr;gap:6px;font-size:13px;line-height:1.16;min-height:46px}
-  #gapLabels{margin-left:0;font-size:13px}
-  .gapTrack b{font-size:13px}
   #readout{align-items:start;gap:6px}
   .legend{gap:6px 14px;font-size:13px}
   .photo .name{font-size:18px}
@@ -338,9 +331,8 @@ a:focus-visible,.scroll:focus-visible{outline-offset:-3px!important}
 </header>
 <main class="wrap">
   <section id="watch"></section>
-  <section id="places"></section>
-  <section id="faster"></section>
   <section id="slow"></section>
+  <section id="places"></section>
   <section id="smooth"></section>
   <section id="rare"></section>
   <section id="history"></section>
@@ -362,7 +354,7 @@ const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const n=(v,d=1)=>Number.isFinite(v)?v.toFixed(d):'–', signed=(v,d=1)=>(v>0?'+':'')+n(v,d);
 const band=r=>r?`${n(r[0],2)}–${n(r[1],2)}`:'unknown';
 const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
-const scores={typical:'Typical play',worst:'Hard places'}, keys=Object.keys(scores);
+const scores={typical:'Typical play',worst:'Hard places'}, keys=['worst','typical'];
 const side=i=>`--side:var(--c${i})`, label=(i,full=false)=>`<span class="label" style="${side(i)}"><i class="dot"></i>${esc(full?S[i].name:S[i].short)}</span>`;
 const legend=(group=S)=>`<div class="legend">${group.map((s,i)=>label(s.i??i)).join('')}</div>`;
 const title=p=>esc(p.title||p.name), clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
@@ -408,7 +400,7 @@ function score(r,i){
   if(!r)return `<div class="score">${label(i)}<div>No valid run</div></div>`;
   const [a,b]=r.range||[r.fps,r.fps];
   return `<div class="score" style="${side(i)}">${label(i)}
-    <div class="digits"><strong class="num tint">${n(r.fps)}</strong>${r.shown!=null?`<small>${n(r.shown)} shown</small>`:''}</div>
+    <div class="digits"><strong class="num tint">${n(r.fps)}</strong><span class="below"><b>${n(r.below30,0)}%</b> below 30 FPS</span><small>1% low · ${n(r.low1)}</small>${r.made?`<small>${n(r.shown)} shown</small>`:''}</div>
     <span class="meter" style="--mark:${pos(30)}"><span class="fill" style="width:${pos(r.fps)}"></span><span class="band" style="left:${pos(a)};width:${pos(b-a)}"></span></span></div>`
 }
 const method={
@@ -416,15 +408,23 @@ const method={
   worst:`All ${hard.length} hard places count equally. ${hard.map(title).join(', ')}.`
 };
 function scoreTip(k){
-  return method[k]+` Native FPS counts pictures the game draws. Shown FPS includes generated pictures. Bars start at zero, mark 30 FPS and end at ${topMax} FPS. The soft part shows the 95% range.`+
+  return method[k]+` Native FPS counts pictures the game draws. Shown FPS includes generated pictures. Bars start at zero, mark 30 FPS and end at ${topMax} FPS. The soft part shows the 95% range. The 1% low is the rate of the slowest 1% of the time. It scatters a lot between runs, so a wide range means that it decides nothing.`+
     S.map((s,i)=>{
       const r=s[k];
-      return `<div>${label(i)}<br>${r?`${n(r.fps,2)} FPS · 95% range ${band(r.range)}<br>${r.each.length} run(s) · ${n(r.below30,2)}% below 30
+      return `<div>${label(i)}<br>${r?`${n(r.fps,2)} FPS · 95% range ${band(r.range)}<br>${r.each.length} run(s) · ${n(r.below30,2)}% of the time below 30<br>1% low ${n(r.low1,2)} FPS${r.low1_range?` · 95% range ${band(r.low1_range)}`:''}
         ${r.shown==null?'':`<br>${n(r.shown,2)} shown · 95% range ${band(r.shown_range)}`}`:'No valid run'}
         ${i?`<br>Against ${esc(S[0].short)} · ${change(D.diff[k][i])}`:''}</div>`
     }).join('')
 }
-$('#totals').innerHTML=keys.map(k=>`<div><div class="row"><h3>${scores[k]}</h3><small>Native FPS</small>${info(scores[k],scoreTip(k))}</div><div class="scores" style="--cols:${Math.min(S.length,2)}">${S.map((s,i)=>score(s[k],i)).join('')}</div></div>`).join('');
+// Both sets get the same space, so neither result hides behind the other.
+const sets=[{group:S,diff:D.diff,name:onOff?'Frame generation on':'Main set'},...(D.off?[{group:D.off,diff:D.offdiff,name:onOff?'Frame generation off':'Second set'}]:[])];
+function call(diff){
+  if(S.length!==2||!diff[1])return '';
+  return diff[1].close?'Too close to call':esc(S[diff[1].fps>0?1:0].short)+' is faster'
+}
+$('#totals').className=D.off?'both':'';
+$('#totals').innerHTML=keys.map(k=>`<div><div class="row"><h3>${scores[k]}</h3><small>Native FPS</small>${info(scores[k],scoreTip(k))}</div>${sets.map(({group,diff,name})=>
+  `<div class="set">${D.off||call(diff[k])?`<div class="split setName"><span>${D.off?name:''}</span><b>${call(diff[k])}</b></div>`:''}<div class="scores" style="--cols:${Math.min(S.length,2)}">${group.map((s,i)=>score(s[k],s.i??i)).join('')}</div></div>`).join('')}</div>`).join('');
 const setting=(g,k)=>[...new Set(S.map(s=>s.details[g][k]||'unknown'))].join(' / ');
 const size=k=>setting('What was drawn',k+' size').replaceAll('x','×');
 const limits=D.unfair.length;
@@ -858,20 +858,27 @@ function placeCard(p,index,group,max,extra=false){
 }
 const sortModes=['Route order','Slowest first','Biggest gap'];
 $('#places').innerHTML=heading('Places','Bars show native FPS from zero. A thin outline marks a clear lead over every other game. Slowest first uses the lowest rate here. Biggest gap uses the fastest and slowest rates.',
-  `<div class="buttons" id="sort">${sortModes.map((t,i)=>`<button aria-pressed="${!i}">${t}</button>`).join('')}</div>`)+legend()+
+  (D.off?`<div class="buttons" id="switch">${sets.map((x,i)=>`<button aria-pressed="${!i}">${x.name}</button>`).join('')}</div>`:'')+`<div class="buttons" id="sort">${sortModes.map((t,i)=>`<button aria-pressed="${!i}">${t}</button>`).join('')}</div>`)+legend()+
   `<div class="grid ${S.length>2?'many':''}" id="placegrid" style="margin-top:18px"></div>`;
+let shownSet=0,shownMode=0;
 function placeGrid(mode){
+  shownMode=mode;
+  const group=sets[shownSet].group;
   const order=P.map((p,j)=>{
-    const v=placeNumbers(p,S);
+    const v=placeNumbers(p,group);
     return {j,slow:Math.min(...v),gap:v.length?Math.max(...v)-Math.min(...v):0}
   });
   if(mode)order.sort((a,b)=>mode===1?a.slow-b.slow:b.gap-a.gap);
-  const max=fastest(P,S);
-  $('#placegrid').innerHTML=order.map(({j})=>placeCard(P[j],j,S,max)).join('');
+  const max=Math.max(...sets.map(x=>fastest(P,x.group)));
+  $('#placegrid').innerHTML=order.map(({j})=>placeCard(P[j],j,group,max)).join('');
   all('#sort button').forEach((b,i)=>b.setAttribute('aria-pressed',i===mode));
   animate('#placegrid .photo')
 }
 all('#sort button').forEach((b,i)=>b.onclick=()=>placeGrid(i));
+all('#switch button').forEach((b,i)=>b.onclick=()=>{
+  shownSet=i;
+  all('#switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));placeGrid(shownMode)
+});
 const modal=$('#placeDialog');
 $('#close').onclick=()=>modal.close();
 modal.onclick=e=>{if(e.target===modal){
@@ -978,37 +985,6 @@ document.addEventListener('click',e=>{
   if(card)openPlace(+card.dataset.place,card.dataset.extra==='true')
 });
 
-// A positive difference means the second game is faster.
-function faster(){
-  const selector=S.length>2?`<select id="opponent" aria-label="Compare with">${S.slice(1).map((s,i)=>`<option value="${i+1}">${esc(s.short)}</option>`).join('')}</select>`:'';
-  const toggle=D.off?`<div class="buttons" id="switch"><button aria-pressed="true">${onOff?'Frame generation on':'Main set'}</button><button aria-pressed="false">${onOff?'Off':'Second set'}</button></div>`:'';
-  $('#faster').innerHTML=heading('Where each is faster','Bars point to the faster game. Soft ends show the smallest and largest differences allowed by the two 95% score ranges. Pale bars mean the ranges overlap or a run lacks a repeat. Tap a place for the numbers.',selector+toggle)+
-    '<div class="pane"><div id="gapLabels" class="split"></div><div id="gaps"></div></div>';
-  let off=false;
-  function draw(){
-    const i=+($('#opponent')?.value||1);
-    const rows=P.map((p,j)=>({p,j,d:(off?p.offdiff:p.diff)[i]})).sort((a,b)=>Math.abs(b.d?.fps||0)-Math.abs(a.d?.fps||0));
-    const max=Math.max(1,...rows.flatMap(({d})=>[...(d?.range||[]),d?.fps||0]).map(Math.abs));
-    const percent=v=>34*v/max;
-    $('#gapLabels').innerHTML=`${label(0)}<small>FPS</small>${label(i)}`;
-    $('#gaps').innerHTML=rows.map(({j,p,d})=>{
-      const v=d?.fps||0, [lo,hi]=d?.range||[v,v];
-      return `<button class="gap" data-place="${j}" aria-label="${title(p)} · ${d?esc(S[i].short)+' '+signed(v)+' FPS · '+finding(d):'No valid run'}">
-        <span>${title(p)}</span><span class="gapTrack ${d?.close?'faint':''}" style="${side(v>0?i:0)}">
-          <span class="band" style="left:${50+percent(lo)}%;width:${percent(hi-lo)}%"></span>
-          <span class="bar fill" style="left:${50+percent(Math.min(v,0))}%;width:${percent(Math.abs(v))}%;transform-origin:${v<0?'right':'left'}"></span>
-          <b style="${v<0?'right':'left'}:calc(${50+percent(Math.abs(v))}% + 6px)">${d?n(Math.abs(v)):'–'}</b>
-        </span></button>`
-    }).join('');
-    animate('#gaps')
-  }
-  if(selector)$('#opponent').onchange=draw;
-  all('#switch button').forEach((b,k)=>b.onclick=()=>{
-    off=!!k;
-    all('#switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()
-  });
-  draw()
-}
 function slowest(){
   $('#slow').innerHTML=heading('Slowest moments','The slowest full seconds in the timed runs, up to two per place. Overlapping seconds count once. Times start when the camera arrives. Pictures come from separate runs. Select a picture to find it on the route.')+
     S.map((s,i)=>`<div class="split galleryTitle">${label(i)}${s.slow.length>4?`<button aria-controls="slow${i}" aria-expanded="false">Show all</button>`:''}</div>
@@ -1220,7 +1196,6 @@ const observer='IntersectionObserver' in window&&!matchMedia('(prefers-reduced-m
   }):null;
 function animate(selector){if(observer)all(selector).forEach(e=>observer.observe(e))}
 placeGrid(0);
-if(S.length>1)faster();
 slowest();
 smooth();
 extras();

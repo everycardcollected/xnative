@@ -15,6 +15,9 @@ caches/
 runs/
 tmp/
 .cache/
+/play.txt
+/shaders/
+/cache
 
 # The game's shaders, put there by tests/fixtures/game_shaders.py
 tests/fixtures/mc2/**/*.bin

@@ -29,6 +29,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xn_lock as L
+import xn_replays as replays
 
 FOURTH = 110                                                             # a build this urgent does not wait for three others to end
 BUILDS, KEEP_ENV = 3, re.compile(r"PATH|DEVELOPER_DIR|TREE|CACHE|PROG|LIST|HOME|LANG|USER|SHELL|LONG|SCENE|CONSOLE|SKIP|(XN|XNATIVE)_\w+")
@@ -250,7 +251,12 @@ def short_for(now):
     return now - _short[0]
 
 
-def choose(all_, now=None, memory=room):
+def replay_gate(j, busy):
+    """Why a job with a replay may not start now, or None (xn_replays.py)."""
+    return replays.why_not(j.name, j.j, j.d.parent, L.REPO, busy)
+
+
+def choose(all_, now=None, memory=room, gate=replay_gate):
     """(jobs to start now, {name: why it waits}). One alone or gpu job at a time; no build starts beside an alone one, and none that is
     less urgent than a waiting alone job. That one waits for more urgent builds only, and only in their first SOON_S: xn_lock.py lets the others stand still meanwhile."""
     by = {j.name: j for j in all_}
@@ -265,6 +271,7 @@ def choose(all_, now=None, memory=room):
     for j in sorted((j for j in all_ if not j.start and not j.result), key=lambda j: (-urgent(j), j.j["added"])):
         k = j.j["kind"]
         if b := blocked(j, by): why[j.name] = b; continue
+        if k != "build" and (b := gate(j, bool(gpu and gpu.start))): why[j.name] = b; continue
         if k == "build":
             if held: why[j.name] = "a timed flight goes first"
             elif short: why[j.name] = "a game waits for memory"
@@ -327,6 +334,7 @@ def launch(j):
     if j.j["kind"] == "alone":
         out.write(memory_note().encode())
         out.flush()
+    if j.j["kind"] != "build": replays.note(j.d.parent, j.name)
     # The shell notes the exit code, so the answer is there also when this program was started anew meanwhile.
     p = subprocess.Popen(["/bin/sh", "-c", 'd=$1; shift; "$@"; r=$?; echo $r > "$d/.rc"; mv "$d/.rc" "$d/rc"', "job", str(j.d), *cmd], cwd=j.j["cwd"], env=dict(j.j["env"], XN_JOB_STOP=str(j.d / "stop")),
                          stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
@@ -542,7 +550,7 @@ def make_room(j, reason):
         (j.d / "yielded").write_text(f"{time.strftime('%H:%M:%S')} {reason}\n")
 
 
-REPLAYS = ("drawtape", "raytape", "tilerace")                  # hold up to 10 GB on the GPU; ended by a signal they take the display along
+REPLAYS = replays.REPLAYS                                     # hold up to 10 GB on the GPU; ended by a signal they take the display along
 QUIET_S, QUIET_BAD_S = (float(x) for x in os.environ.get("XN_QUEUE_QUIET_S", "5,30").split(","))
 FAMILY = {}                                                  # process of the GPU job that runs or ran last: its name
 
@@ -616,7 +624,7 @@ def tick(q):
 
 def code():
     """When the text of this program or of the lock was last changed."""
-    try: return tuple(Path(f).stat().st_mtime_ns for f in (__file__, L.__file__))
+    try: return tuple(Path(f).stat().st_mtime_ns for f in (__file__, L.__file__, replays.__file__))
     except OSError: return None
 
 

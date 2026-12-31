@@ -436,7 +436,7 @@ static NSArray<NSString *> *printLines(NSString *out) {
 }
 static NSString *playScript(void) {   // the script as it is, with this project folder and version-99
   NSString *s = readText(@"tools/play/play-best.sh"), *to = in(@"runs/play/play-best.sh");
-  NSRegularExpression *w = [NSRegularExpression regularExpressionWithPattern:@"(?m)^W=\\S+;" options:0 error:nil], *v = [NSRegularExpression regularExpressionWithPattern:@"(?m)^N=\\$W/runs/play/version-\\d+/build" options:0 error:nil];
+  NSRegularExpression *w = [NSRegularExpression regularExpressionWithPattern:@"(?m)^W=[^;\\n]+;" options:0 error:nil], *v = [NSRegularExpression regularExpressionWithPattern:@"(?m)^N=\\$W/runs/play/version-\\d+/build" options:0 error:nil];
   CHECK([w numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)] == 1 && [v numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)] == 1, @"the script's W and N");
   s = [w stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:[NSString stringWithFormat:@"W=%@;", g_root]];
   s = [v stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@"N=\\$W/runs/play/version-99/build"];
@@ -640,6 +640,37 @@ static void testPlayIsTheScript(void) {
   }
 }
 
+// A plain checkout: no play.txt, no saves, no cache yet. The default-play.txt of the repository starts a new game; a play.txt goes before it.
+static void testPlainCheckout(void) {
+  NSString *was = g_root;
+  g_root = at(@"plain");
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *launcher = in(@"build/xnative_launcher"), *file = in(@XL_DEFAULT_PLAY), *start = in(@"data/saves/save_worst_spin_base");
+  for (NSString *d in @[@"src", @"build"]) [fm createDirectoryAtPath:in(d) withIntermediateDirectories:YES attributes:nil error:nil];
+  put(in(@"Makefile"), @"");
+  put(in(@"data/game/game_scarlett_master.exe"), @"x");
+  [fm copyItemAtPath:@"build/xnative_launcher" toPath:launcher error:nil];
+  [fm copyItemAtPath:@"build/fake_xnative_run" toPath:in(@"build/xnative_run") error:nil];
+  NSArray *play = @[launcher, @"--run", @"--play"];
+  Ran none = runThere(play, nil);
+  CHECK(none.code == XL_EXIT_REFUSED && [none.err containsString:@"play.txt can't be read"], none.err);
+  [fm copyItemAtPath:@XL_DEFAULT_PLAY toPath:file error:nil];
+  XlVersionFile f = xlReadVersionFile(file, g_root, nil);
+  CHECKF(!f.error && f.env.count > 20 && [f.cache isEqual:in(@"caches/play")] && !f.pack, @"%@", f.error);
+  Ran a = runThere(play, nil);
+  NSString *got = [a.got description];
+  CHECKF(a.code != XL_EXIT_REFUSED && got.length && [got containsString:@"XNATIVE_SKIP_INTRO=0"] && ![got containsString:@"--save-dir"], @"a new game: %d %@ %@", a.code, a.err, got);
+  [fm createDirectoryAtPath:start withIntermediateDirectories:YES attributes:nil error:nil];
+  Ran b = runThere(play, nil);
+  CHECKF([[b.got description] containsString:@"XNATIVE_SKIP_INTRO=1"] && [[b.got description] containsString:@"save_worst_spin_base"], @"with a start save: %@", b.got);
+  put(in(@"play.txt"), @"");
+  Ran c = runThere(play, nil);
+  CHECKF(c.code == XL_EXIT_REFUSED && [c.err containsString:@"/play.txt: the entry 'format' is missing"], @"a play.txt goes first: %@", c.err);
+  put(in(@"play.txt"), [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil]);
+  CHECK([xlReadVersionFile(in(@"play.txt"), g_root, nil).error containsString:@"the folder is missing: caches/play"], @"only the default may lack its cache");
+  g_root = was;
+}
+
 static int runNeg(void) {
   XlPlan p = plan(XL_PROFILE_PLAY, nil, nil, nil, nil, nil), b = plan(XL_PROFILE_BENCH, nil, nil, nil, nil, nil);
   CHECK([p.launch.argv isEqual:b.launch.argv], @"neg: play and bench are identical");
@@ -705,6 +736,7 @@ int main(int argc, char **argv) {
       testFlagTable();
       makeRoot();
       testVersionFile();
+    testPlainCheckout();
     testCacheInUse();
       testPlayIsTheScript();
     testSlots();

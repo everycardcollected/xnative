@@ -34,6 +34,8 @@ This makes `build/xnative_run` and `build/xnative_launcher`. To play you also ne
 - `data/game/`: your own copy of the game
 - `data/msc/libmetalirconverter.dylib`: from Apple's Metal shader converter
 
+Then open `build/xnative_launcher` and press Play. Without saves it begins a new game. The settings come from `default-play.txt`; a `play.txt` of your own beside it goes first. The first session is slower: the shaders are translated while you play.
+
 FSR 4 is left out of a plain build. With a copy of fsr4-native-macos in `data/fsr4`, add `XNATIVE_BUILD_FSR4=1` to the `make` command.
 
 Some tests need recordings of the game that are not in the repository. The scripts in `tools/bench`, `tools/picture`, `tools/play` and `tools/sign` are the project's own test setup: they expect local folders such as `runs/` and `caches/` and are not made for use elsewhere.

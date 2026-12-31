@@ -77,7 +77,8 @@ XlVersionFile xlReadVersionFile(NSString *path, NSString *root, NSDictionary<NSS
         const BOOL place = [@[@"cache", @"pack", @"folder"] containsObject:kind];
         const BOOL none = [kind isEqual:@"pack"] && [value isEqual:@"none"];   // every shader is our own translation
         if (place && !none && !insideProject(value)) BAD(@"not a folder inside the project: %@", value);
-        if (place && !none && !isFolder([root stringByAppendingPathComponent:value])) BAD(@"the folder is missing: %@", value);
+        const BOOL later = [kind isEqual:@"cache"] && [path.lastPathComponent isEqual:@XL_DEFAULT_PLAY];   // the first start makes it
+        if (place && !none && !later && !isFolder([root stringByAppendingPathComponent:value])) BAD(@"the folder is missing: %@", value);
         [sets addObject:[kind isEqual:@"folder"] ? [@"folder " stringByAppendingString:value] : kind];
         one[kind] = value;
       } else if ([kind isEqual:@"flag"]) {

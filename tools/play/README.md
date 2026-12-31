@@ -8,6 +8,10 @@
 
 `play.txt` must be written before the version is played: without it, or with a fault in it, nothing starts and the line is named.
 
+A checkout without a `play.txt` starts with `default-play.txt`, which is in the repository: the settings of the newest version without its folders, a cache in
+`caches/play` and, when there are no saves, a new game. After writing a version's `play.txt`, run `tools/play/default_play.py runs/play/version-N/play.txt` and
+commit the result; `--check` only says whether it is up to date.
+
 `play-best.sh` is copied to `runs/play/`, with the number in its `N=` line set to the version that is played. Other scripts look for that line and for the words
 `--temp $T --frames-tsv`, so both stay as they are. `play_of.sh` reads versions with and without a `play.txt`; `proof_play_of.sh OLD NEW` compares two forms of it
 and copies nothing. `test_launch` starts the script and the Play button against a stand-in for the game and compares every argument and variable; what may differ is

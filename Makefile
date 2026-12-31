@@ -255,7 +255,7 @@ $(BUILD)/test_fsr4_gpu: tests/unit/test_fsr4_gpu.m src/exec/exec_fsr4.h $(OBJ)/e
 $(BUILD)/test_fsr4_lamp_gpu: tests/unit/test_fsr4_lamp_gpu.m src/exec/exec_fsr4.h $(OBJ)/exec_fsr4.o | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec $< $(OBJ)/exec_fsr4.o $(FRAMEWORKS) -lc++ -o $@
 
-$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/shader_pack.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h include/xn_rt.h include/xn_rt_retire.h include/xn_rt_exec.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/exec_rt_alias.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_pack_pref.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
+$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/shader_pack.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h include/xn_rt.h include/xn_rt_retire.h include/xn_rt_exec.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/exec_rt_alias.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_pack_pref.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -I$(GPUC_DIR) -c $< -o $@
 
 $(OBJ)/exec_native_bind.o: src/exec/exec_native_bind.c src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
@@ -1183,6 +1183,20 @@ $(BUILD)/test_usage_loop_gpu_neg: tests/unit/test_usage_loop_gpu.m tests/unit/me
 	python3 tests/unit/usage_loop_mutant.py $(BUILD)/exec_metal_usage_mutant.m
 	$(CC) $(OBJC_ARC) -Wno-unused -Isrc/mem -Isrc/gpuc -Isrc/exec -c $(BUILD)/exec_metal_usage_mutant.m -o $(BUILD)/exec_metal_usage_mutant.o
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem tests/unit/test_usage_loop_gpu.m $(BUILD)/exec_metal_usage_mutant.o $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+
+# Plain targets and TILES 9, under xn_lock.py gpu. The nocopy, norows, late, format and tiles variants must fail.
+$(BUILD)/plain_targets_%.metallib: tests/unit/plain_targets.metal | $(BUILD)
+	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -DKIND=$* -c $< -o $(BUILD)/plain_targets_$*.air
+	xcrun --sdk macosx metallib $(BUILD)/plain_targets_$*.air -o $@
+PLAIN_TARGETS_DEPS := tests/unit/test_plain_targets_gpu.m tests/unit/mem_limit.h include/mem.h include/exec.h include/gpu_abi.h \
+                      src/exec/exec_dev.h src/exec/xn_ahead.h src/exec/xn_ticket_count.h src/exec/xn_fill_whole.h src/exec/xn_plain_targets.inc \
+                      $(BUILD)/plain_targets_0.metallib $(BUILD)/plain_targets_1.metallib $(BUILD)/plain_targets_2.metallib $(BUILD)/libxnative_core.a $(RA_LIB)
+$(BUILD)/test_plain_targets_gpu: $(PLAIN_TARGETS_DEPS) | $(BUILD)
+	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+$(BUILD)/test_plain_targets_gpu_%: $(PLAIN_TARGETS_DEPS) tests/unit/plain_targets_mutant.py src/exec/exec_metal.m $(OBJ)/exec_metal.o | $(BUILD)
+	python3 tests/unit/plain_targets_mutant.py $* $(BUILD)/exec_metal_plain_$*.m
+	$(CC) $(OBJC_ARC) -Wno-unused -Isrc/mem -Isrc/gpuc -Isrc/exec -c $(BUILD)/exec_metal_plain_$*.m -o $(BUILD)/exec_metal_plain_$*.o
+	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/exec_metal_plain_$*.o $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
 # Textures that start at the finest named level (execTextureLazyByLevel). Run it through xn_lock.py gpu, with XNATIVE_TM_DIRECT=1 and without; --neg too.
 # Does any frame show an empty or wrong level while a texture is made anew? See test_tm_frames.m; GPU, under xn_lock.py gpu.

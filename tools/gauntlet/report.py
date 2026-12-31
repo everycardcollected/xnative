@@ -117,15 +117,15 @@ def short_name(name, version=""):
 
 
 def headline(sides):
-    """Report the first game's change relative to the second, or its own rate."""
-    if any(not s["typical"] for s in sides): return "No valid run"
-    a = sides[0]["typical"]
-    if len(sides) != 2: return f"{a['fps']:.1f} FPS in typical play"
-    b = sides[1]["typical"]
+    """The first game against the second where it's hardest, or its own rate there: slow moments decide how a game feels."""
+    if any(not s["worst"] for s in sides): return "No valid run"
+    a = sides[0]["worst"]
+    if len(sides) != 2: return f"{a['fps']:.1f} FPS in the hard places"
+    b = sides[1]["worst"]
     if verdict(a, b)["close"]: return "Too close to call"
     percent = 100 * (a["fps"] / b["fps"] - 1)
     size = f"{abs(percent):.0f}%" if abs(percent) >= 1 else "under 1%"
-    return f"{sides[0]['short']} is {size} {'faster' if percent > 0 else 'slower'} in typical play"
+    return f"{sides[0]['short']} is {size} {'faster' if percent > 0 else 'slower'} in the hard places"
 
 
 def side(name, runs, route=None):

@@ -14,7 +14,7 @@ import publish
 import youtube
 
 
-METRICS = (("typical", "Typical play"), ("worst", "Hard places"))
+METRICS = (("worst", "Hard places"), ("typical", "Typical play"))
 
 
 def game_named(games, name):
@@ -35,7 +35,7 @@ def summary(name, data, unlisted=False):
     return dict(name=name, version=ours["version"] or name, commit=ours["commit"],
                 date=data.get("made", ""), route=data.get("version"), hero=f"{name}/cover.jpg",
                 headline=data["headline"], link=f"{name}/index.html", games=games, video=data["video"], unlisted=unlisted,
-                label=data.get("label"), note=data.get("note"))
+                label=data.get("label"), note=data.get("note"), state=data.get("state"))
 
 
 def text(value):
@@ -62,13 +62,14 @@ def detail(score):
 
 def scores(entry):
     groups = []
+    state = f", frame generation {entry['state']}" if entry.get("state") in ("on", "off") else ""
     for key, title in METRICS:
         rows = []
         for i, game in enumerate(entry["games"]):
             score = game[key]
             rows.append(f'<div class="score" style="--color:var(--c{i})" title="{detail(score)}">'
                         f'<b>{number(score)}</b><span>{text(game["short"])}</span></div>')
-        groups.append(f'<section><h2>{title} <small>Native FPS</small></h2>'
+        groups.append(f'<section><h2>{title} <small>Native FPS{state}</small></h2>'
                       f'<div class="values">{"".join(rows)}</div></section>')
     return "".join(groups)
 
@@ -79,7 +80,7 @@ def card(entry):
       <img src="{entry['hero']}" alt="" loading="lazy">
       <div><span>{label(entry)} · Route {text(entry['route'])} · {text(entry['date'])}</span>
       <h3>{text(entry['headline'])}</h3>
-      <span>{number(game['typical'])} typical · {number(game['worst'])} hard · FPS</span></div></a>"""
+      <span>{number(game['worst'])} hard · {number(game['typical'])} typical · FPS</span></div></a>"""
 
 
 def plot(entries, games, reference, key, title):
@@ -152,10 +153,10 @@ def progress(entries):
     for entry in reversed(same):
         for game in entry["games"]:
             rows.append(f'<tr><th>{label(entry)}</th><td>{text(game["short"])}</td>'
-                        f'<td>{detail(game["typical"])}</td><td>{detail(game["worst"])}</td></tr>')
+                        f'<td>{detail(game["worst"])}</td><td>{detail(game["typical"])}</td></tr>')
     return f"""<p>{caption}</p><div class="plots">{charts}</div>
     <details><summary>Scores and 95% ranges</summary><div class="scroll"><table>
-    <thead><tr><th>Report</th><th>Game</th><th>Typical play</th><th>Hard places</th></tr></thead>
+    <thead><tr><th>Report</th><th>Game</th><th>Hard places</th><th>Typical play</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table></div></details>"""
 
 

@@ -106,7 +106,7 @@ XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString
 // over as long as no preset has been chosen in the launcher (path: its settings file).
 void xlSmallerPicture(NSMutableDictionary *settings, NSString *path, NSString *root);
 XlRequest xlPlayRequest(NSDictionary *settings, XlVersionFile version, NSString *root);
-NSString *xlVersionFilePath(void);                         // <folder of the version>/play.txt, seen from its build folder
+NSString *xlVersionFilePath(void);                         // <folder of the version>/play.txt, seen from its build folder; in a checkout without one, its default-play.txt
 NSString *xlRoot(void);                                    // the project folder
 
 typedef enum { XL_FLAG_UNKNOWN, XL_FLAG_OWNED, XL_FLAG_INPUT, XL_FLAG_OUTPUT, XL_FLAG_SAVE, XL_FLAG_RUN, XL_FLAG_TEST, XL_FLAG_REFUSED } XlFlagClass;

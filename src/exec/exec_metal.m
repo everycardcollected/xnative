@@ -10043,9 +10043,12 @@ static BOOL rk_try_append(__unsafe_unretained ExecMetal *d, const ExecStream *s,
 // Mode 4 selects 16x16 by colour format, 5 limits it to decals and 7 combines modes 4 and 6.
 // Mode 6 splits the light and fog grids across tiles because their bit, min and max writes are order independent.
 // With 16x16 the GPU now and then loses pieces of tiles of compressed targets (black blocks), and no wait helps: never 4, 5 or 7 in play.
-// Mode 8 is mode 7 with 32x16 for passes with targets. No piece was lost in 9,353 test pictures and 20,000 repeats of recorded passes.
+// Mode 8 is mode 7 with 32x16 for passes with targets. The game showed one suspicious piece in 2,595 pictures, so it stays off too.
+// Mode 9 is mode 7 for the passes whose targets are all plain (xn_plain_targets.inc) and mode 6 for the others. That is the form for play.
 uint32_t g_xn_tiles, g_xn_twice_tiles = 3;
-__attribute__((constructor)) static void tiles_env(void) { const char *v = getenv("XNATIVE_TILES"); if (v && v[0] >= '0' && v[0] <= '8' && !v[1]) g_xn_tiles = (uint32_t)(v[0] - '0'); }
+__attribute__((constructor)) static void tiles_env(void) { const char *v = getenv("XNATIVE_TILES"); if (v && v[0] >= '0' && v[0] <= '9' && !v[1]) g_xn_tiles = (uint32_t)(v[0] - '0'); }
+// The first colour's format of the passes that small tiles made shorter: the main scene, the decals, half floats.
+static BOOL small_tiles_help(MTLPixelFormat f) { return f == MTLPixelFormatRG8Unorm || f == MTLPixelFormatRGBA8Unorm_sRGB || f == MTLPixelFormatR32Float || f == MTLPixelFormatRGBA16Float; }
 static BOOL tile_size(MTL4RenderPassDescriptor *q, uint32_t n) {
   const BOOL wide = n == 8u;
   if (wide) n = 7u;
@@ -10069,7 +10072,7 @@ static BOOL tile_size(MTL4RenderPassDescriptor *q, uint32_t n) {
   }
   if (n == 4u || n == 5u) {
     const MTLPixelFormat f = q.colorAttachments[0].texture.pixelFormat;
-    n = f == MTLPixelFormatRG8Unorm || (n == 4u && (f == MTLPixelFormatRGBA8Unorm_sRGB || f == MTLPixelFormatR32Float || f == MTLPixelFormatRGBA16Float)) ? 3u : 0u;
+    n = (n == 4u ? small_tiles_help(f) : f == MTLPixelFormatRG8Unorm) ? 3u : 0u;
   }
   if (n < 1u || n > 3u) return NO;
   const NSUInteger w = n == 3u && !wide ? 16u : 32u, h = n == 1u ? 32u : 16u;
@@ -10087,6 +10090,7 @@ static BOOL tile_size(MTL4RenderPassDescriptor *q, uint32_t n) {
   q.tileWidth = w; q.tileHeight = h;
   return YES;
 }
+#include "xn_plain_targets.inc"
 static BOOL tw_begin(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h);   // xn_pass_twice.inc
 static void tw_runs(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, BOOL use_direct_ind, uint64_t clamped_base);
 static BOOL gc_begin(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_t from, uint32_t to, uint32_t w, uint32_t h, uint32_t mode, BOOL *layers_first);   // xn_grid_check.inc
@@ -10107,6 +10111,7 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
       ExecHandle th = target(p0, k)->texture;
       if (th) (void)texture_mat(d, th);
     }
+    if (__builtin_expect((__atomic_load_n(&g_xn_plain_targets, __ATOMIC_RELAXED) | g_plain_made) != 0u, 0)) plain_targets(d, p0);
     break;
   }
   flush_pending_tex_upgrades(d);
@@ -10322,7 +10327,10 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
   if (tw == UINT32_MAX) q.defaultRasterSampleCount = 1;
   q.renderTargetWidth = w; q.renderTargetHeight = h; if (a->layers > 1) q.renderTargetArrayLength = a->layers;
   const BOOL twice = pd_on && atomic_load_explicit(&g_pd_twice, memory_order_acquire), again = twice && tw_begin(d, s, a, q, from, to, w, h);
-  if (!pd_on) tile_size(q, __atomic_load_n(&g_xn_tiles, __ATOMIC_RELAXED));
+  if (!pd_on) {
+    const uint32_t tiles = __atomic_load_n(&g_xn_tiles, __ATOMIC_RELAXED);
+    tile_size(q, tiles != 9u ? tiles : small_tiles_pass(a) && targets_plain(d, a) ? 7u : 6u);
+  }
   // xn_grid_layers.inc, behind tile_size: TILES 6 looks for a pass without any target, and the depth image of the layers comes after it. gl_n: the layers this pass is drawn in.
   // gc_n (xn_grid_check.inc): the pass is drawn twice, once in so many layers and once as always, gc_layers_first says in which order, and what it wrote is compared.
   uint32_t gl_n = 0u, gc_n = 0u; BOOL gl_depth = NO, gc_layers_first = NO;
@@ -23227,6 +23235,7 @@ static MTLTextureDescriptor *make_real_tex_desc(__unsafe_unretained ExecMetal *d
   t.storageMode = MTLStorageModePrivate;
   t.cpuCacheMode = MTLCPUCacheModeDefaultCache;
   t.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+  if (o->plain == 1u) t.allowGPUOptimizedContents = NO;   // xn_plain_targets.inc
   return t;
 }
 static id<MTLTexture> alloc_real_tex(__unsafe_unretained ExecMetal *d, const ExecObject *o) {
@@ -23365,8 +23374,9 @@ static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, 
   if (!atomic_load_explicit(&o->alive, memory_order_acquire)) { [d->lock unlock]; return NO; }
   // Until it stays the same: another flag can come each time the lock is open below. Every writer holds the lock while o is lazy.
   uint32_t cur_usage;
-  while ((cur_usage = __atomic_load_n(&o->usage, __ATOMIC_ACQUIRE)) != snap.usage) {
+  while ((cur_usage = __atomic_load_n(&o->usage, __ATOMIC_ACQUIRE)) != snap.usage || o->plain != snap.plain) {
     snap.usage = cur_usage;
+    snap.plain = o->plain;   // tex_plain
     [d->lock unlock];
     realTex = alloc_real_tex(d, &snap);
     if (!realTex) { execFault(d->e, "device-lost", "lazy texture materialize OOM %ux%u fmt=%u", o->width, o->height, o->format); return NO; }
@@ -25261,12 +25271,17 @@ static BOOL upgrade_tex_usage(__unsafe_unretained ExecMetal *d, ExecHandle paren
   }
   return upgrade_tex_usage_ex(d, parent, add_usage, NO);
 }
+static __thread uint32_t t_plain_ask;   // tex_plain: this upgrade changes no usage, the new storage is 1 plain, 2 compressed
+static BOOL tex_is_so(const ExecObject *o, MTLTextureUsage add, BOOL to_private) {   // nothing to do
+  if (t_plain_ask) return (o->plain == 1u) == (t_plain_ask == 1u);
+  return (o->usage & add) == add && !(to_private && o->shared_lin);
+}
 static void usage_put(uint32_t *u, uint32_t add) {
   if (add) __atomic_fetch_or(u, add, __ATOMIC_RELEASE);
 }
 static BOOL upgrade_tex_usage_ex(__unsafe_unretained ExecMetal *d, ExecHandle parent, MTLTextureUsage add_usage,
                                  BOOL to_private) { @autoreleasepool {
-  if (!add_usage && !to_private) return YES;
+  if (!add_usage && !to_private && !t_plain_ask) return YES;
   ExecObject *bo = execObject(parent);
   if (!bo || bo->kind != EXEC_TEXTURE || bo->view || bo->samples > 1) return NO;
   if (to_private && !bo->shared_lin && (__atomic_load_n(&bo->usage, __ATOMIC_ACQUIRE) & add_usage) == add_usage) return YES;
@@ -25294,7 +25309,7 @@ retry_upgrade:;
     [d->lock unlock];
     return NO;
   }
-  if ((bo->usage & add_usage) == add_usage && !(to_private && bo->shared_lin)) {
+  if (tex_is_so(bo, add_usage, to_private)) {
     [d->lock unlock];
     return YES;
   }
@@ -25308,6 +25323,7 @@ retry_upgrade:;
   }
   if (bo->lazy || !bo->object) {
     usage_put(&bo->usage, (uint32_t)add_usage);
+    if (t_plain_ask) bo->plain = t_plain_ask == 1u;
     for (uint32_t vh = bo->head_view; vh;) {
       ExecObject *vo = execObjectRaw(vh);
       uint32_t next_vh = vo ? vo->next_view : 0;
@@ -25322,6 +25338,7 @@ retry_upgrade:;
   }
   desc = *bo;
   desc.usage = desc.usage | (uint32_t)add_usage;
+  if (t_plain_ask) desc.plain = t_plain_ask == 1u;
   desc.shared_lin = 0; desc.lin = NULL;   // R86-63D: alloc_real_tex makes a private texture either way
   void *snapRta = __atomic_load_n(&bo->rt_alias, __ATOMIC_ACQUIRE);
   const uint64_t snapHeapId = snapRta ? ((ExecRtAliasLease *)snapRta)->heap_id : 0ull;
@@ -25413,7 +25430,7 @@ retry_upgrade:;
     }
     return NO;
   }
-  if ((bo->usage & add_usage) == add_usage && !(to_private && bo->shared_lin)) {
+  if (tex_is_so(bo, add_usage, to_private)) {
     [d->lock unlock];
     if (newRtaLease) {
       xnRtAliasHeapRefRelease(newRtaLease->href);
@@ -25429,6 +25446,7 @@ retry_upgrade:;
   oldU = bo->usage;   // before this upgrade
   if (bo->lazy || !bo->object) {
     usage_put(&bo->usage, (uint32_t)add_usage);
+    if (t_plain_ask) bo->plain = t_plain_ask == 1u;
     for (uint32_t vh = bo->head_view; vh;) {
       ExecObject *vo = execObjectRaw(vh);
       uint32_t next_vh = vo ? vo->next_view : 0;
@@ -25577,6 +25595,7 @@ retry_upgrade:;
   }
   if (newM2) xnLedgerAddMtl(d->ledger, newM2, XN_LEDGER_TEX_STORAGE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
   usage_put(&bo->usage, (uint32_t)add_usage);
+  if (t_plain_ask) bo->plain = desc.plain;
   bo->object = (void *)CFBridgingRetain(newTex);
   if (bo->msc_m2) {
     id oldM2 = CFBridgingRelease(bo->msc_m2);
@@ -25717,6 +25736,12 @@ retry_upgrade:;
   }
   return YES;
 } }
+static BOOL tex_plain(__unsafe_unretained ExecMetal *d, ExecHandle root, BOOL on) {
+  t_plain_ask = on ? 1u : 2u;
+  const BOOL ok = upgrade_tex_usage_ex(d, root, 0, NO);
+  t_plain_ask = 0u;
+  return ok;
+}
 static void game_writes(__unsafe_unretained ExecMetal *d, ExecObject *o) {   // o: a storage
   __atomic_store_n(&o->game_writes, 1, __ATOMIC_SEQ_CST);
   if (__atomic_exchange_n(&o->let, 0, __ATOMIC_SEQ_CST)) atomic_fetch_add(&d->oursWritten, 1);

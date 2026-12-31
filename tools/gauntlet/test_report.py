@@ -62,14 +62,14 @@ class Report(unittest.TestCase):
 
     def test_headlines(self):
         def game(fps):
-            return {"short":"Ours 1","typical":{"fps":fps,"range":[fps-.5,fps+.5],"each":[fps,fps]}}
-        self.assertEqual(report.headline([game(35.7)]), "35.7 FPS in typical play")
-        self.assertEqual(report.headline([game(42.4),game(40)]), "Ours 1 is 6% faster in typical play")
-        self.assertEqual(report.headline([game(37.2),game(40)]), "Ours 1 is 7% slower in typical play")
+            return {"short":"Ours 1","worst":{"fps":fps,"range":[fps-.5,fps+.5],"each":[fps,fps]}}
+        self.assertEqual(report.headline([game(35.7)]), "35.7 FPS in the hard places")
+        self.assertEqual(report.headline([game(42.4),game(40)]), "Ours 1 is 6% faster in the hard places")
+        self.assertEqual(report.headline([game(37.2),game(40)]), "Ours 1 is 7% slower in the hard places")
         self.assertEqual(report.headline([game(41),game(40)]), "Too close to call")
         b = game(40)
-        b["typical"]["range"] = None
-        self.assertTrue(report.verdict(game(20)["typical"],b["typical"])["close"])
+        b["worst"]["range"] = None
+        self.assertTrue(report.verdict(game(20)["worst"],b["worst"])["close"])
 
     def test_excluded_runs(self):
         bad,good = fake("ours",lambda p:70),fake("ours",lambda p:25)
@@ -340,7 +340,7 @@ class Report(unittest.TestCase):
         self.assertIsNone(d["sides"][0]["typical"]["shown_range"])
         self.assertAlmostEqual(a["sides"][0]["typical"]["fps"], d["sides"][0]["typical"]["fps"], 1)
         t = (self.out/"index.html").read_text()
-        order = [t.index('id="'+k+'"') for k in ("totals","watch","places","faster","slow","smooth","rare","history","steps","details")]
+        order = [t.index('id="'+k+'"') for k in ("totals","watch","slow","places","smooth","rare","history","steps","details")]
         self.assertEqual(order,sorted(order))
         for marker in ("prefers-reduced-motion","@media(max-width:600px)","overflow-x:auto","pointerdown","pointermove","popovertarget","showModal","--c0:#257de0","--c1:#f47230"):
             self.assertIn(marker,t)

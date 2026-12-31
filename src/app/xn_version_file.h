@@ -9,12 +9,15 @@
 // fixed XNATIVE_STAGED_WHOLE = 1          always passed
 // switch PLAY_TILES XNATIVE_TILES = 6     the variable PLAY_TILES changes it for one start of the play script; "-": not passed unless PLAY_TILES is
 // set
+// default-play.txt, in the repository, is the same for a plain checkout (tools/play/default_play.py): there the cache folder need not be there yet.
 // "#" starts a comment. Anything unknown, given twice or missing stops the start and names the line: a version never starts half configured. What the
 // player chooses (console, resolution, preset, HDR, frame generation, sound, Kid Mode, faster settings) and what belongs to one session may not stand
 // here.
 #ifndef XN_VERSION_FILE_H
 #define XN_VERSION_FILE_H
 #import <Foundation/Foundation.h>
+
+#define XL_DEFAULT_PLAY "default-play.txt"
 
 typedef struct {
   NSString *error;                          // nil: everything below is there
