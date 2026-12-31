@@ -1,0 +1,1231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Gauntlet</title>
+<style>
+:root{
+  color-scheme:dark;--page:#0b0e11;--card:#14191e;--ink:#f3f6f8;--quiet:#9aa7b1;--line:#ffffff14;
+  --c0:#338ced;--c1:#e76624;--c2:#00a888;--c3:#d28e05;--c4:#e24d8b;--c5:#0aac23;--c6:#9887ef;--c7:#eb6263;
+  --tint:34%;--shade:11 14 17;--well:#20282f;--warm:#ffb675;--cut:50%;
+  --round:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;
+}
+:root.light{
+  color-scheme:light;--page:#f5f6f8;--card:#fff;--ink:#111b25;--quiet:#4f6070;--line:#1325391a;--well:#e3e9ee;
+  --c0:#257de0;--c1:#f47230;--c2:#00b894;--c3:#f2a600;--c4:#ee7fac;--c5:#008a17;--c6:#6a4ce2;--c7:#ec4647;
+  --shade:245 246 248;--tint:32%;--warm:#8e470e
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit;accent-color:var(--c0);max-width:100%}
+button,select{cursor:pointer;background:var(--well);border:none;font-size:14px;font-weight:600;border-radius:24px;padding:9px 16px}
+button:hover,select:hover{filter:brightness(1.15)}
+button[aria-pressed=true]{color:var(--page);background:var(--ink)}
+:focus-visible{outline:3px solid var(--warm)!important;outline-offset:3px}
+[hidden]{display:none!important}
+a{color:inherit;text-underline-offset:4px}
+h1,h2,h3,h4{margin:0;line-height:1.1;text-wrap:balance;letter-spacing:-.04em}
+h1{font-size:clamp(40px,5.7vw,86px);letter-spacing:-.058em;line-height:1.02}
+h2{font-size:clamp(30px,3.2vw,48px);letter-spacing:-.048em}
+h3{font-size:clamp(19px,1.7vw,24px)}
+h4{font-size:17px;letter-spacing:-.02em}
+small,.small{font-size:13px}
+.dim,small{color:var(--quiet)}
+.row,.split,.legend,.buttons,.heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.split,.heading{justify-content:space-between}
+.heading{margin-bottom:26px;gap:16px}
+.legend{gap:10px 24px;font-size:14px}
+.label{display:inline-flex;align-items:center;gap:8px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+.dot{display:inline-block;width:10px;height:10px;background:var(--side);border-radius:50%;flex:none}
+.num{font-family:var(--round);font-weight:650;letter-spacing:-.055em;line-height:1}
+.tint{color:color-mix(in srgb,var(--side),var(--ink) var(--tint))}
+.wrap{width:min(1240px,90%);margin-inline:auto}
+main>section:not(:empty){margin-top:96px;scroll-margin-top:28px}
+main{padding-bottom:96px}
+.buttons{gap:4px;padding:4px;background:var(--card);border-radius:26px;width:fit-content}
+.buttons button{background:transparent;padding:8px 14px;color:var(--quiet)}
+.buttons button[aria-pressed=true]{background:var(--ink);color:var(--page)}
+.info{border-radius:50%;padding:0;width:26px;height:26px;font:600 15px/1 Georgia,serif;background:var(--well);flex:none;position:relative}
+.info:before{position:absolute;inset:-6px;content:""}
+[popover]{position:fixed;inset:auto;margin:0;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:16px;box-shadow:0 12px 52px #0005;padding:20px;width:min(400px,94vw);max-height:70dvh;overflow:auto;font-size:14px;text-align:left;font-weight:400;letter-spacing:normal;line-height:1.55;overflow-wrap:anywhere;top:12px;left:3vw}
+[popover] h4{margin-bottom:10px}
+[popover] .label{margin-top:8px}
+.scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.pane{padding:clamp(14px,2.3vw,32px);background:var(--card);border-radius:18px;min-width:0}
+.art,.shade{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:-1}
+.art{background:linear-gradient(150deg,hsl(var(--hue) 29% 42%),#1d2a39 63%,#141820)}
+/* Leave the horizon clear above the result. */
+#opening{min-height:92vh;min-height:92svh;position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:space-between;gap:clamp(90px,20vh,300px)}
+/* The game draws its compass and a frame counter along the top edge: zoom past them. */
+#opening .art{object-position:center 60%;transform:scale(1.2);transform-origin:35% 100%}
+.photo .art{transform:scale(1.13);transform-origin:25% 100%;transition:transform .5s cubic-bezier(.2,.65,.3,1)}
+.photo:hover .art{transform:scale(1.18)}
+#opening .shade{background:linear-gradient(#040910a8,transparent 130px)}
+.mast{padding-top:28px;color:white;gap:6px;font-size:13px;letter-spacing:.19em;font-weight:750}
+.mast .row{gap:18px;letter-spacing:0;font-weight:600}
+.mast a{text-decoration:none;text-shadow:0 1px 4px black}
+.mast a:hover{text-decoration:underline}
+#theme{width:40px;height:40px;display:grid;place-items:center;background:#080f19a8;color:white;padding:0}
+#lead{position:relative;isolation:isolate;padding-top:64px}
+#lead:before{content:"";position:absolute;inset:-110px calc(50% - 50vw) 0;z-index:-1;background:linear-gradient(transparent,rgb(var(--shade)/.5) 150px,rgb(var(--shade)/.86) 58%,var(--page) 96%)}
+#opening{overflow:hidden}
+#match{margin:0 0 14px;gap:8px 14px;color:var(--ink)}
+#match .label{font-size:15px}
+#totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6%;margin:44px 0 32px}
+.scores{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:24px;margin-top:20px}
+.score{min-width:0}
+.score .label{font-size:14px}
+.digits{margin:2px 0 14px}
+.digits .num{font-size:clamp(48px,6.8vw,112px);letter-spacing:-.075em;line-height:1.05}
+.digits small{display:block;margin-top:4px;font-size:14px}
+.meter{display:block;height:7px;background:var(--line);border-radius:8px;position:relative}
+.meter:after{content:"";position:absolute;left:var(--mark);width:2px;top:-3px;bottom:-3px;border-radius:1px;background:var(--ink);box-shadow:0 0 0 1px #0b0e1133}
+.fill{display:block;height:100%;border-radius:inherit;background:var(--side);transform-origin:left}
+.band{position:absolute;inset-block:0;border-radius:inherit;background:color-mix(in srgb,var(--side),white 45%);opacity:.6}
+.chips{font-size:13px;color:var(--quiet);gap:6px}
+.chips span{border-radius:24px;background:var(--well);padding:7px 12px}
+#tag{width:fit-content;margin-bottom:16px;padding:8px 14px;border-radius:24px;background:#070b11c9;color:white;font-size:14px;font-weight:600}
+#note{max-width:78ch;margin:22px 0 0;color:var(--quiet);font-size:16px;line-height:1.55}
+.chips a{margin-left:8px;color:var(--ink);font-weight:600}
+.chips a.hasNotes{color:var(--warm)}
+/* Film, route and moving playhead */
+#player{position:relative;isolation:isolate}
+#player:fullscreen{background:#080a0e;display:flex;justify-content:center;flex-direction:column}
+#stage{display:grid;grid-template-columns:repeat(var(--films),minmax(0,1fr));border-radius:18px;overflow:hidden;gap:2px;background:#06080b;position:relative;max-height:100%}
+.frame,.compare{aspect-ratio:16/9;position:relative;overflow:hidden;min-width:0;background:#080a0c}
+.frame video{display:block;width:100%;object-fit:fill;position:absolute;bottom:0;left:0}
+#screen{isolation:isolate;position:relative;aspect-ratio:16/9;background:#080a0c;border-radius:18px;overflow:hidden;display:grid;place-items:center}
+#screen iframe{border:0;width:100%;height:100%;position:absolute;inset:0}
+#screen button{padding:14px 24px;color:white;background:#090e17ec;font-weight:700}
+#notice{text-align:center;margin:10px 0;color:var(--quiet)}
+#notice a{color:var(--ink)}
+.plate{position:absolute;bottom:14px;left:14px;display:flex;gap:10px;align-items:center;background:#05090edb;border-radius:14px;color:white;padding:9px 12px}
+.plate .num{font-size:clamp(24px,2.8vw,42px)}
+.plate .info,.moment .info{background:#080d15e0;color:white}
+.plate .label{font-size:13px}
+#stage.single,#stage.wipe{display:block}
+#stage.single .frame:not(.active){display:none}
+#stage.wipe .frame:nth-child(2),.compare .second{position:absolute;inset:0;background:transparent}
+#stage.wipe .frame:nth-child(2) video,.compare .second{clip-path:inset(0 0 0 var(--cut))}
+#stage.wipe .frame:nth-child(2) .plate{left:auto;right:14px}
+.divider{position:absolute;inset:0 auto 0 var(--cut);transform:translateX(-50%);width:3px;background:white;box-shadow:0 0 6px #0006;pointer-events:none}
+.divider:after{content:"‹  ›";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#071020;background:white;border-radius:50%;height:36px;width:36px;text-align:center;font:bold 21px/34px system-ui;white-space:pre}
+.wiper{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+.wiper:focus-visible+.divider:after{outline:3px solid #49aeff}
+#stage:not(.wipe) :is(.wiper,.divider){display:none}
+#stage.wipe .plate{z-index:1}
+#controls{position:relative;display:flex;gap:6px;align-items:center;justify-content:center;margin:-18px auto 0;width:fit-content;max-width:100%;border-radius:32px;padding:5px 10px 5px 5px;background:#171e26f7;color:white;box-shadow:0 6px 20px #0003;z-index:2;font-size:13px}
+#controls button,#controls select{font-size:13px;color:inherit;padding:8px;background:transparent;min-width:0}
+#controls #play{background:white;color:#101720;min-width:66px}
+#controls option{background:#171e26}
+#time{white-space:nowrap;margin-inline:5px}
+#map{width:132px;margin-top:-34px;aspect-ratio:1.06;background:radial-gradient(ellipse at top left,#203041ec,#090f18f5);border-radius:16px;overflow:hidden;color:white}
+#map svg{width:100%;height:100%;display:block}
+#map g[role]{cursor:pointer;color:#849ab2}
+#map g[role]:is(:focus-visible,:hover,[aria-current=true]){color:#f7fbff;filter:drop-shadow(0 0 5px #68ccff)}
+#map g[aria-current=true] polyline:last-child{stroke-width:5}
+#readout{margin:24px 0 14px}
+#readout .num{font-size:18px;letter-spacing:-.035em}
+#rail{border-radius:16px;background:var(--card)}
+#strip{position:relative;min-width:840px;cursor:crosshair;user-select:none;outline-offset:-4px}
+#strip:focus-visible{outline-offset:-4px!important}
+#reel{display:flex;height:clamp(54px,5vw,80px)}
+#reel>span{position:relative;isolation:isolate}
+#curves{height:156px;display:block;width:100%;touch-action:pan-y}
+#needle{position:absolute;inset-block:0;width:2px;background:var(--ink);box-shadow:0 0 4px #000b;pointer-events:none;transform:translateX(-50%)}
+#needle:before{content:"";position:absolute;top:0;left:-6px;width:14px;height:10px;clip-path:polygon(0 0,100% 0,50% 100%);background:var(--ink)}
+.axis{position:absolute;font:600 12px/1.2 var(--round);background:var(--card);padding:3px 5px;border-radius:5px;color:var(--quiet);left:5px;pointer-events:none}
+.shading{position:absolute;inset:0;pointer-events:none}
+.shading i{position:absolute;inset-block:0;background:color-mix(in srgb,var(--quiet) 9%,transparent);border-left:1px solid var(--line)}
+/* Places and slow seconds */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.photo{position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;aspect-ratio:16/9;text-align:left;width:100%;color:white;border-radius:18px;overflow:hidden;padding:clamp(14px,1.55vw,24px);background:#17202d;break-inside:avoid}
+.photo .shade{background:linear-gradient(to top,#03070cf0 0%,#03070ca8 calc(var(--dark,52%)*.62),transparent calc(var(--dark,52%)*1.25))}
+.photo:hover{filter:none;box-shadow:0 5px 20px #0003}
+.photo:hover .name{text-decoration:underline;text-underline-offset:4px}
+.photo .name{font-size:clamp(18px,1.5vw,24px);letter-spacing:-.035em;font-weight:650;line-height:1.1;margin-bottom:8px}
+.hard,.moment .info{position:absolute;right:12px;top:12px}
+.hard{background:#150c05dc;color:#ffd6ac;border-radius:16px;font-weight:600;font-size:12px;padding:5px 10px}
+.placebar{display:flex;align-items:center;gap:10px;font:650 16px/1.35 var(--round)}
+.placebar .fill{height:5px;border-radius:3px}
+.grid.many{grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr))}
+.grid.many .photo{--dark:76%}
+.grid.many .rates{display:grid;grid-template-columns:1fr 1fr;column-gap:20px}
+.grid.many .placebar{font-size:14px}
+.gallery{display:flex;gap:16px;scroll-snap-type:x proximity;padding-bottom:8px}
+.moment{width:min(300px,85%);flex:none;scroll-snap-align:start;padding:0}
+.moment .shade{--dark:44%}
+.moment>button:first-of-type{background:none;color:inherit;text-align:left;padding:18px;width:100%;border-radius:inherit;height:100%;display:flex;justify-content:flex-end;flex-direction:column;gap:4px}
+.moment .num{font-size:46px}
+.moment .small{font-size:13px}
+.galleryTitle{margin:24px 0 14px;min-height:40px}
+.galleryTitle .label{font-size:18px}
+.galleryTitle button{padding:8px 14px}
+dialog{width:min(980px,96vw);max-width:100vw;max-height:94dvh;padding:0;background:var(--card);color:var(--ink);border:none;border-radius:22px;overscroll-behavior:contain}
+dialog::backdrop{background:#030609cf}
+body:has(dialog[open]){overflow:hidden}
+#dialogTop{position:sticky;top:0;background:var(--card);z-index:3;padding:14px 20px;flex-wrap:nowrap}
+#dialogTop h2{font-size:clamp(21px,3vw,32px)}
+#close{font:24px/1 system-ui;padding:6px 12px}
+#placeBody{padding:0 clamp(14px,3vw,32px) 32px}
+#placeBody h3{margin:28px 0 12px}
+#placeBody .row{margin-block:12px}
+.compare,.compare .second{isolation:isolate;border-radius:18px}
+.compare .label{position:absolute;bottom:10px;left:10px;color:white;background:#070d14d9;padding:7px 12px;border-radius:18px;font-size:13px}
+.compare .second .label{left:auto;right:10px}
+.stills{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:10px}
+#photos.actual{overflow:auto;max-height:70dvh;overscroll-behavior:contain;border-radius:16px}
+#photos.actual .compare{width:1920px;height:1080px;border-radius:0}
+#photos.actual .stills{grid-template-columns:1920px}
+#photos.actual .wiper{touch-action:auto;pointer-events:none}
+#photos.actual .divider{pointer-events:auto;touch-action:none;cursor:ew-resize;width:10px}
+#photos.actual .compare .art{object-fit:fill}
+#zoom{margin:10px 0 0}
+#picturePlot{position:relative;cursor:crosshair}
+#picturePlot svg{height:200px;width:100%;display:block}
+#sample{min-height:26px;font-size:14px}
+.clipped{fill:var(--warm)}
+
+/* Comparisons and distributions */
+#gapLabels{margin:8px 0 18px}
+.gap{display:grid;grid-template-columns:minmax(120px,22%) 1fr;align-items:center;gap:16px;text-align:left;background:none;border-radius:0;padding:0;width:100%;min-height:38px}
+.gap:hover{background:var(--line)}
+.gapTrack{display:block;position:relative;height:100%;min-height:38px}
+.gapTrack:before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;background:var(--quiet)}
+.gapTrack .bar,.gapTrack .band{position:absolute;top:calc(50% - 6px);height:12px;border-radius:3px}
+.gapTrack .band{background:var(--side);opacity:.35;height:6px;top:calc(50% - 3px)}
+.gapTrack b{position:absolute;top:50%;transform:translateY(-50%);font:650 15px var(--round)}
+.gapTrack.faint .bar{opacity:.4}
+.gapTrack.faint .band{opacity:.16}
+#gapLabels{margin-left:calc(22% + 16px)}
+.hist,.historyPlot{width:100%;height:190px;display:block;overflow:visible}
+.multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px}
+.multiples .hist{height:108px}
+.histogram{margin-top:18px;position:relative}
+.histogram .peak{position:absolute;right:0;top:30px;color:var(--quiet);font-size:12px;background:var(--card);padding-left:5px}
+.ticks{display:flex;justify-content:space-between;color:var(--quiet);font-size:12px;margin-top:6px}
+.ticks.at{position:relative;height:18px}
+.ticks.at span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.ticks.at span:first-child{transform:none}
+.ticks.at span:last-child{transform:translateX(-100%)}
+.figures{display:grid;grid-template-columns:1.1fr repeat(5,1fr);gap:14px;align-items:center;margin-top:30px}
+.figures strong{font-size:clamp(32px,3.4vw,50px);display:block}
+.figures small{display:block;margin-top:9px}
+.stackRow{display:grid;grid-template-columns:minmax(110px,22%) 1fr 70px;gap:16px;align-items:center;width:100%;text-align:left;padding:10px 0;background:none}
+.stack{height:18px;display:flex;overflow:hidden;border-radius:5px}
+.stack i+i{border-left:1px solid var(--card)}
+/* Supporting data */
+details{border-top:1px solid var(--line);padding-block:6px;scroll-margin-top:24px}
+details[open]{padding-bottom:26px}
+summary{cursor:pointer;list-style:none;display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:17px;font-weight:600;padding-block:14px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";font:22px/1 var(--round);color:var(--quiet)}
+details[open]>summary:after{content:"−"}
+summary small{margin-left:auto;font-weight:500}
+details h3{margin:24px 0 12px}
+ul{padding-left:1.3em;max-width:85ch}
+li+li{margin-top:9px}
+table{border-collapse:collapse;font-size:14px;width:100%;text-align:right}
+td,th{padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+th{color:var(--quiet);font-weight:550;font-size:13px}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+table small{display:block;font-size:12px}
+.long td,.long th{text-align:left;min-width:130px;white-space:normal;overflow-wrap:anywhere}
+.long tr.diff{background:var(--line)}
+input[type=search]{padding:10px;border-radius:12px;border:0;background:var(--card)}
+pre{overflow-wrap:anywhere;white-space:pre-wrap;padding:16px;background:var(--card);border-radius:14px}
+a:focus-visible,.scroll:focus-visible{outline-offset:-3px!important}
+@media(max-width:1040px){
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #totals{gap:4%}.scores{gap:14px}
+  .figures{grid-template-columns:repeat(4,1fr)}
+  .figures>.label{grid-column:1/-1}
+  #stage:not(.single):not(.wipe) .plate{gap:6px;font-size:12px;padding:6px;bottom:12px;left:10px}
+  .plate .label{font-size:12px}
+}
+@media(max-width:760px){
+  #totals{grid-template-columns:1fr;gap:28px;margin:30px 0}
+  #opening{min-height:80vh;min-height:80svh;gap:9vh}
+  .digits .num{font-size:clamp(46px,12.6vw,80px)}
+  #lead{padding-top:54px}
+  #stage{grid-template-columns:1fr}
+  #map{width:104px;margin-top:0}
+  .heading{margin-bottom:18px}
+  #controls{margin-top:8px;font-size:12px;gap:2px;padding-right:5px}
+  #controls button,#controls select{font-size:12px;padding:7px 4px}
+  #controls #play{min-width:54px}
+  #time{margin-inline:3px}
+  #modes{max-width:110px}
+  .gap{grid-template-columns:28% 1fr;gap:6px;font-size:13px;line-height:1.16;min-height:46px}
+  #gapLabels{margin-left:0;font-size:13px}
+  .gapTrack b{font-size:13px}
+  #readout{align-items:start;gap:6px}
+  .legend{gap:6px 14px;font-size:13px}
+  .photo .name{font-size:18px}
+  .grid{gap:12px}
+  .figures{grid-template-columns:1fr 1fr}
+  .mast nav a:nth-child(n+2){display:none}
+  .stackRow{gap:8px;font-size:13px;grid-template-columns:32% 1fr 54px}
+}
+@media(max-width:600px){
+  main>section:not(:empty){margin-top:56px}
+  main{padding-bottom:56px}
+  .wrap{width:92%}
+  .grid{grid-template-columns:1fr}
+  .photo{padding:18px}
+  .moment{padding:0}
+  .photo .name{font-size:21px}
+  .grid.many .photo{padding:10px;--dark:82%}
+  .grid.many .name{font-size:17px;margin-bottom:5px}
+  .grid.many .placebar{line-height:1.2;gap:4px}
+  .mast{padding-top:12px;font-size:12px}
+  #lead:before{inset-block-start:-50px;background:linear-gradient(transparent,rgb(var(--shade)/.78) 104px,var(--page) 93%)}
+  #match{gap:6px 10px}
+  #match .label{font-size:13px}
+  #match .dot{width:8px;height:8px}
+  #totals{margin-top:26px;gap:24px}
+  .scores{margin-top:10px}
+  .score .label{font-size:13px}
+  .chips{font-size:12px;gap:5px}
+  .chips span{padding:5px 8px}
+  .buttons{flex-wrap:nowrap;gap:0}
+  .buttons button{font-size:13px;padding:9px 10px}
+  .plate{padding:6px 8px;bottom:8px;left:8px;gap:6px}
+  .plate .label{gap:5px}
+  #stage.wipe .plate{display:grid;gap:2px;grid-template-columns:1fr auto}
+  #stage.wipe .plate .label{grid-column:1/-1}
+  #stage.wipe .frame:nth-child(2) .plate{right:8px}
+  #stage.wipe .plate .unit{display:none}
+  .plate .num{font-size:23px}
+  .compare .label{font-size:12px;padding:5px 8px}
+  summary{font-size:15px}
+  summary small{font-size:12px}
+  dialog td,dialog th{white-space:normal;padding:11px 5px}
+}
+@media(prefers-reduced-motion:no-preference) and (scripting:enabled){
+  .grow .num{animation:rise .55s ease-out}
+  .grow .fill{animation:extend .6s cubic-bezier(.2,.65,.3,1)}
+  @keyframes rise{from{transform:scale(.86);transform-origin:left bottom}}
+  @keyframes extend{from{transform:scaleX(.12)}}
+}
+@media print{
+  *{print-color-adjust:exact;animation:none!important}
+  #theme,#controls,nav{display:none}
+  #opening{gap:7vh}
+  main>section:not(:empty){margin-top:36px}
+  .gallery,.scroll{overflow:visible;flex-wrap:wrap}
+  #strip{min-width:0}
+}
+</style>
+</head>
+<body>
+<header id="opening">
+  <div class="wrap split mast">THE GAUNTLET
+    <nav class="row"><a href="#watch" id="watchLink">Watch</a><a href="#places">Places</a><a href="#details">Details</a>
+      <button id="theme" aria-label="Light mode" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 4l3 3m10 10 3 3M4 20l3-3M17 7l3-3"/></svg></button>
+    </nav>
+  </div>
+  <div class="wrap" id="lead">
+    <div id="tag" hidden></div>
+    <div id="match" class="row"></div>
+    <h1 id="result"></h1>
+    <div id="totals"></div>
+    <div class="row chips" id="chips"></div>
+    <div id="note" hidden></div>
+  </div>
+</header>
+<main class="wrap">
+  <section id="watch"></section>
+  <section id="places"></section>
+  <section id="faster"></section>
+  <section id="slow"></section>
+  <section id="smooth"></section>
+  <section id="rare"></section>
+  <section id="history"></section>
+  <section id="steps"></section>
+  <section id="details"></section>
+</main>
+<dialog id="placeDialog" aria-labelledby="placeTitle">
+  <div id="dialogTop" class="split"><h2 id="placeTitle"></h2><button id="close" aria-label="Close place" autofocus>×</button></div>
+  <div id="placeBody"></div>
+</dialog>
+<script>
+const D=/*DATA*/null;
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const S=D.sides, P=D.places, F=S.map((s,i)=>i).filter(i=>S[i].film);
+const youtube=D.video&&/^[\w-]{11}$/.test(D.video)?D.video:null;
+const onOff=D.state==='on'&&D.off_state==='off';
+const secondHeading=onOff?'<h3>Frame generation off</h3>':'<h3>Second set</h3>';
+const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const n=(v,d=1)=>Number.isFinite(v)?v.toFixed(d):'–', signed=(v,d=1)=>(v>0?'+':'')+n(v,d);
+const band=r=>r?`${n(r[0],2)}–${n(r[1],2)}`:'unknown';
+const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
+const scores={typical:'Typical play',worst:'Hard places'}, keys=Object.keys(scores);
+const side=i=>`--side:var(--c${i})`, label=(i,full=false)=>`<span class="label" style="${side(i)}"><i class="dot"></i>${esc(full?S[i].name:S[i].short)}</span>`;
+const legend=(group=S)=>`<div class="legend">${group.map((s,i)=>label(s.i??i)).join('')}</div>`;
+const title=p=>esc(p.title||p.name), clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
+const table=(cols,rows,cls='')=>`<div class="scroll" tabindex="0"><table class="${cls}"><thead><tr>${cols.map(t=>`<th scope="col">${t}</th>`).join('')}</tr></thead><tbody>${rows.map(cells=>`<tr>${cells.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+const list=items=>`<ul>${items.filter(Boolean).map(t=>`<li>${t}</li>`).join('')}</ul>`;
+const fold=(id,text,content,extra='')=>`<details id="${id}"><summary>${text}${extra?`<small>${extra}</small>`:''}</summary>${content}</details>`;
+let nextTip=0;
+function info(name,body){
+  const id='note'+(++nextTip);
+  return `<button class="info" aria-label="About ${esc(name)}" popovertarget="${id}">i</button><div popover id="${id}"><h4>${esc(name)}</h4>${body}</div>`
+}
+document.addEventListener('toggle',e=>{
+  const box=e.target;
+  if(e.newState!=='open'||!box.hasAttribute('popover'))return;
+  const r=box.previousElementSibling.getBoundingClientRect();
+  box.style.left=clamp(r.left-18,8,innerWidth-box.offsetWidth-8)+'px';
+  box.style.top=clamp(r.bottom+10+box.offsetHeight>innerHeight?r.top-box.offsetHeight-10:r.bottom+10,8,innerHeight-box.offsetHeight-8)+'px'
+},true);
+const heading=(text,tip='',right='')=>`<div class="heading"><div class="row"><h2>${text}</h2>${tip?info(text,tip):''}</div>${right}</div>`;
+function art(p,image){
+  if(image)return `<img class="art" src="${esc(image)}" alt="">`;
+  const hour=Number.parseInt(p.clock,10)||0;
+  const hue=hour<6||hour>=20?232:hour<10?181:hour<17?205:24;
+  return `<span class="art" style="--hue:${hue}"></span>`
+}
+const photo=(p,group=S)=>group.map((s,i)=>S[s.i??i].stills?.[p.name]).find(Boolean);
+const finding=d=>!d?'No valid run':d.limit==null?'Too close to call · no repeat or range':d.close?'Too close to call':d.fps>0?'Faster':'Slower';
+const change=d=>d?`${signed(d.fps,2)} FPS · ${finding(d)}<small>Gap range ${band(d.range).replace('–',' to ')} FPS${d.limit!=null?' · needs more than '+n(d.limit,2)+' FPS':''}</small>`:'–';
+const measure=r=>r?`${n(r.fps,2)}<small>95% range ${band(r.range)}</small>`:'No valid run';
+let total=0;
+for(const p of P){p.at=total;total+=p.seconds}
+const hard=P.filter(p=>p.worst),hero=P.find(p=>p.name===D.hero);
+$('#opening').insertAdjacentHTML('afterbegin',art(hero,D.cover||photo(hero))+'<div class="shade"></div>');
+$('#theme').onclick=()=>{
+  const light=document.documentElement.classList.toggle('light');
+  $('#theme').setAttribute('aria-pressed',light)
+};
+$('#match').innerHTML=S.map((s,i)=>label(i,true)).join(S.length===2?'<span>vs</span>':'<span>·</span>');
+$('#result').textContent=D.headline;
+const topMax=Math.ceil(Math.max(35,...S.flatMap(s=>keys.map(k=>s[k]?.range?.[1]??s[k]?.fps??0)))/5)*5;
+const pos=v=>100*v/topMax+'%';
+function score(r,i){
+  if(!r)return `<div class="score">${label(i)}<div>No valid run</div></div>`;
+  const [a,b]=r.range||[r.fps,r.fps];
+  return `<div class="score" style="${side(i)}">${label(i)}
+    <div class="digits"><strong class="num tint">${n(r.fps)}</strong>${r.shown!=null?`<small>${n(r.shown)} shown</small>`:''}</div>
+    <span class="meter" style="--mark:${pos(30)}"><span class="fill" style="width:${pos(r.fps)}"></span><span class="band" style="left:${pos(a)};width:${pos(b-a)}"></span></span></div>`
+}
+const method={
+  typical:'Driving counts for 51%, walking for 27.5% and standing for 21.5%. Places in each group share its weight equally.',
+  worst:`All ${hard.length} hard places count equally. ${hard.map(title).join(', ')}.`
+};
+function scoreTip(k){
+  return method[k]+` Native FPS counts pictures the game draws. Shown FPS includes generated pictures. Bars start at zero, mark 30 FPS and end at ${topMax} FPS. The soft part shows the 95% range.`+
+    S.map((s,i)=>{
+      const r=s[k];
+      return `<div>${label(i)}<br>${r?`${n(r.fps,2)} FPS · 95% range ${band(r.range)}<br>${r.each.length} run(s) · ${n(r.below30,2)}% below 30
+        ${r.shown==null?'':`<br>${n(r.shown,2)} shown · 95% range ${band(r.shown_range)}`}`:'No valid run'}
+        ${i?`<br>Against ${esc(S[0].short)} · ${change(D.diff[k][i])}`:''}</div>`
+    }).join('')
+}
+$('#totals').innerHTML=keys.map(k=>`<div><div class="row"><h3>${scores[k]}</h3><small>Native FPS</small>${info(scores[k],scoreTip(k))}</div><div class="scores" style="--cols:${Math.min(S.length,2)}">${S.map((s,i)=>score(s[k],i)).join('')}</div></div>`).join('');
+const setting=(g,k)=>[...new Set(S.map(s=>s.details[g][k]||'unknown'))].join(' / ');
+const size=k=>setting('What was drawn',k+' size').replaceAll('x','×');
+const limits=D.unfair.length;
+for(const [id,text] of [['#tag',D.label],['#note',D.note]])if(text){$(id).textContent=text;$(id).hidden=false}
+$('#chips').innerHTML=[setting('Machine','Chip'),size('Drawn')+' drawn',size('Shown')+' shown','Frame generation '+D.state,D.made,clock(Math.round(total))+' route'].map(x=>`<span>${esc(x)}</span>`).join('')+
+  `<a class="${limits?'hasNotes':''}" href="#fair">${limits?limits+(limits===1?' thing':' things')+' to know':'Fair comparison?'}</a>`;
+
+// The strip and the film share the same clock. Discard pictures beyond each cut.
+const strokes=['','8 3','2 3','12 3 2 3','14 4','4 2 1 2','9 2 2 2 2 2','1 2'];
+function trace(points,i,width=2){
+  return `<polyline fill="none" stroke="var(--c${i})" stroke-width="${width}" stroke-linejoin="round" stroke-dasharray="${strokes[i]||'none'}" vector-effect="non-scaling-stroke" points="${points.map(([x,y])=>n(x,3)+','+n(y,3)).join(' ')}"/>`
+}
+function samples(s,p){
+  return s.frames[p.name].map(run=>{
+    let t=0;
+    const pairs=[];
+    for(const ms of run){
+      t+=ms/1000;
+      if(t>p.seconds+1e-7)break;
+      pairs.push([t,ms])
+    }
+    return pairs
+  })
+}
+function halfSeconds(s,p){
+  const sums=[];
+  for(const run of samples(s,p))for(const [t,ms] of run){
+    const k=Math.max(0,Math.ceil(t*2-1e-7)-1);
+    const slot=sums[k]??={ms:0,count:0};
+    slot.ms+=ms;slot.count++
+  }
+  return Array.from(sums,x=>x?1000*x.count/x.ms:null)
+}
+const half=S.map(s=>P.map(p=>halfSeconds(s,p)));
+const peak=Math.ceil(Math.max(40,...half.flat(2))/10)*10;
+const low=Math.max(0,Math.floor(Math.min(25,...half.flat(2).filter(v=>v!=null))/5)*5);
+function curves(){
+  const y=f=>150-140*(f-low)/(peak-low), x=t=>1000*t/total;
+  const paths=half.map((places,i)=>places.map((values,j)=>{
+    const p=P[j],points=[];
+    values.forEach((v,k)=>{
+      if(v==null)return;
+      const t=k/2;
+      if(!k)points.push([x(p.at),y(v)]);
+      points.push([x(p.at+Math.min(t+.25,p.seconds)),y(v)]);
+      if(k===values.length-1)points.push([x(p.at+Math.min(t+.5,p.seconds)),y(v)])
+    });
+    return trace(points,i)
+  }).join('')).join('');
+  return `<svg id="curves" viewBox="0 0 1000 156" preserveAspectRatio="none" aria-hidden="true">
+    <rect y="${y(30)}" width="1000" height="${156-y(30)}" fill="#ee893c" opacity=".07"/>
+    <path d="M0 ${y(30)}H1000" stroke="var(--quiet)" stroke-opacity=".6" stroke-dasharray="4 4"/>
+    ${paths}</svg>${[[peak,''],[30,' FPS'],[low,'']].map(([v,u])=>`<span class="axis" style="bottom:${Math.max(3,Math.min(136,156-y(v)))}px">${v}${u}</span>`).join('')}`
+}
+function divider(){
+  return '<input class="wiper" type="range" min="0" max="100" value="50" aria-label="Move the divider"><span class="divider"></span>'
+}
+document.addEventListener('input',e=>{
+  if(e.target.matches('.wiper'))e.target.parentNode.style.setProperty('--cut',e.target.value+'%')
+});
+const liveTip='Native FPS averages half a second of the timed runs. Each film comes from a different run. Traffic and people can change.';
+const routeTip=liveTip+' Drag to seek. On a phone, swipe the pictures to scroll. The first shaded second of each place is left out of scores. The warm area is below 30 FPS. Arrow keys step through the strip.'+
+  (D.paths?' The map uses camera positions. Short tracks are enlarged in place. Tap again to cycle through overlapping tracks.':'');
+const canWipe=F.length===2&&S.length===2;
+function player(){
+  if(youtube)return '<div id="screen"></div><div id="notice">Playing loads YouTube.</div>';
+  if(!F.length)return '';
+  return `<div id="stage" style="--films:${F.length===1?1:F.length<=4?2:3}">${F.map(i=>{
+    const s=S[i], f=s.film_info;
+    const h=f.height?100*f.height/(f.height-f.crop):100;
+    return `<div class="frame"><video muted playsinline preload="metadata" style="height:${h}%" aria-label="${esc(s.short)}"></video>
+      <div class="plate">${label(i)}<strong class="num" id="live${i}">–</strong><span class="unit">FPS</span>${info('Live FPS',liveTip)}</div></div>`
+  }).join('')}${canWipe?divider():''}</div>`
+}
+const modes=F.length>1?`<select id="modes" aria-label="Film view"><option value="all">Together</option>${canWipe?'<option value="wipe">Divider</option>':''}${F.map((i,j)=>`<option value="${j}">${esc(S[i].short)}</option>`).join('')}</select>`:'';
+$('#watchLink').textContent=(F.length||youtube)?'Watch':'Route';
+$('#watch').innerHTML=heading((F.length||youtube)?'Watch':'Route',routeTip)+`
+  <div id="player">${player()}
+    <div id="controls" ${F.length?'':'hidden'}>
+      <button id="play">Play</button><span id="time"></span>
+      <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value=".5">½×</option><option value=".25">¼×</option></select>
+      ${modes}<button id="full" aria-label="Full screen" hidden>⛶</button>
+    </div>
+  </div>
+  <div class="split" id="readout"><h4 id="now"></h4><div class="legend">${S.map((s,i)=>`<span>${label(i)} <b class="num" id="rate${i}"></b></span>`).join('')}</div></div>
+  <div class="scroll" id="rail">
+    <div id="strip" role="slider" aria-label="Position on route" aria-valuemin="0" aria-valuemax="${total}" tabindex="0">
+      <div id="reel">${P.map(p=>`<span style="width:${100*p.seconds/total}%">${art(p,photo(p))}</span>`).join('')}</div>
+      ${curves()}<div class="shading">${P.map(p=>`<i style="left:${100*p.at/total}%;width:${100*Math.min(1,p.seconds)/total}%"></i>`).join('')}</div>
+      <div id="needle"></div>
+    </div>
+  </div>`;
+const V=all('video'), strip=$('#strip'),rail=$('#rail');
+let T=0, current=-1, playing=false, failed=false, speed=1, tickId, dragging=false, lastSlot=-1;
+let near=false;
+const indexAt=t=>P.findLastIndex(p=>p.at<=t);
+const videosReady=()=>V.length&&!failed&&P[current].film;
+function updateReadout(follow=true){
+  const p=P[current], offset=T-p.at, slot=Math.floor(offset*2);
+  const at=T/total;
+  $('#needle').style.left=at*100+'%';
+  strip.setAttribute('aria-valuenow',Math.min(T,total).toFixed(3));
+  if(follow&&!dragging){
+    const x=at*strip.offsetWidth-rail.scrollLeft;
+    if(x<0||x>=rail.clientWidth-2)rail.scrollLeft=at*strip.offsetWidth-rail.clientWidth*.25
+  }
+  $('#time').textContent=clock(T>=total-.01?Math.round(total):T)+' / '+clock(Math.round(total));
+  $('#now').textContent=(p.title||p.name)+' · '+n(offset)+' s';
+  if(slot===lastSlot)return;
+  lastSlot=slot;
+  const spoken=[];
+  S.forEach((s,i)=>{
+    const value=n(half[i][current][slot]);
+    $('#rate'+i).textContent=value+' FPS';
+    if($('#live'+i))$('#live'+i).textContent=value;
+    spoken.push(s.short+' '+value+' FPS')
+  });
+  strip.setAttribute('aria-valuetext',$('#now').textContent+', '+spoken.join(', '))
+}
+function unavailable(){
+  if(failed)return;
+  failed=true;
+  setPlaying(false);
+  $('#stage').hidden=true;
+  $('#controls').hidden=true;
+  $('#player').insertAdjacentHTML('afterend','<div class="dim">Film unavailable. The route still works.</div>')
+}
+function startVideo(v){
+  v.playbackRate=speed;
+  v.play().catch(e=>{if(e.name!=='AbortError')setPlaying(false)})
+}
+function seek(t,follow=true,fromFilm=false){
+  T=clamp(t,0,total-.001);
+  const j=indexAt(T),p=P[j];
+  if(j!==current){
+    current=j;lastSlot=-1;
+    all('#map [data-jump]').forEach(b=>b.setAttribute('aria-current',+b.dataset.jump===j));
+    if(V.length)$('#stage').hidden=failed||!p.film;
+    remote?.poster()
+  }
+  if(!fromFilm&&!dragging)remote?.move();
+  V.forEach((v,k)=>{
+    if(!videosReady()){v.pause();return}
+    if(v.readyState){
+      v.currentTime=p.film[k]+(T-p.at);
+      if(playing&&v.paused)startVideo(v)
+    }
+  });
+  updateReadout(follow)
+}
+let lastTick=0;
+function tick(now){
+  if(!playing)return;
+  const p=P[current];
+  const live=V;
+  if(videosReady()&&live.length){
+    const first=live[0];
+    if(first.readyState>=2&&!first.seeking){
+      const local=first.ended?p.seconds:Math.max(0,first.currentTime-p.film[0]);
+      T=p.at+local;
+      live.slice(1).forEach((v,k)=>{
+        if(v.seeking||!v.readyState)return;
+        const d=v.currentTime-p.film[k+1]-local;
+        if(Math.abs(d)>.25)v.currentTime=p.film[k+1]+local;
+        else v.playbackRate=Math.max(.25,speed*(Math.abs(d)<.01?1:1-clamp(d,-.1,.1)))
+      })
+    }
+  }else T+=(now-lastTick)/1000*speed;
+  lastTick=now;
+  if(T>=p.at+p.seconds-.005){
+    if(current===P.length-1){setPlaying(false);T=total;updateReadout();return}
+    seek(P[current+1].at)
+  }else updateReadout();
+  tickId=requestAnimationFrame(tick)
+}
+function setPlaying(on){
+  cancelAnimationFrame(tickId);
+  playing=on;
+  $('#play').textContent=on?'Pause':'Play';
+  if(remote){remote.play(on);return}
+  if(!on){V.forEach(v=>v.pause());return}
+  if(T>=total-.02)seek(0);
+  if(videosReady()&&near)V.forEach(startVideo);
+  lastTick=performance.now();
+  tickId=requestAnimationFrame(tick)
+}
+$('#play').onclick=()=>setPlaying(!playing);
+$('#speed').onchange=e=>{speed=+e.target.value;V.forEach(v=>v.playbackRate=speed)};
+if(modes)$('#modes').onchange=e=>{
+  const view=e.target.value;
+  $('#stage').className=view==='all'?'':view==='wipe'?'wipe':'single';
+  V.forEach((v,j)=>v.parentNode.classList.toggle('active',j===+view))
+};
+if($('#player').requestFullscreen){
+  $('#full').hidden=false;
+  $('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('#player').requestFullscreen()
+}
+function jump(j,offset=0,scroll=false){
+  setPlaying(false);
+  seek(P[j].at+Math.min(offset,P[j].seconds-.001));
+  if(scroll){strip.focus({preventScroll:true});$('#watch').scrollIntoView()}
+}
+function scrub(e){
+  const r=strip.getBoundingClientRect();
+  seek((e.clientX-r.left)/r.width*total,false)
+}
+strip.onpointerdown=e=>{
+  if(e.button||!e.isPrimary)return;
+  dragging=true;setPlaying(false);
+  strip.setPointerCapture(e.pointerId);
+  scrub(e)
+};
+strip.onpointermove=e=>{
+  if(!dragging||!strip.hasPointerCapture(e.pointerId))return;
+  const r=rail.getBoundingClientRect();
+  if(e.clientX>r.right-18)rail.scrollLeft+=14;
+  if(e.clientX<r.left+18)rail.scrollLeft-=14;
+  scrub(e)
+};
+strip.onlostpointercapture=()=>{dragging=false;remote?.move()};
+strip.onkeydown=e=>{
+  const times={ArrowRight:T+.5,ArrowLeft:T-.5,ArrowUp:T+.5,ArrowDown:T-.5,Home:0,End:total,PageDown:P[Math.min(P.length-1,current+1)].at,PageUp:P[Math.max(0,current-1)].at};
+  if(Object.hasOwn(times,e.key)){e.preventDefault();setPlaying(false);seek(times[e.key])}
+};
+document.addEventListener('keydown',e=>{
+  if($('#placeDialog').open||e.altKey||e.ctrlKey||e.metaKey||e.target.closest('button,select,input,summary,a,[popover],[role=button]'))return;
+  if(e.key===' '&&V.length&&!failed){e.preventDefault();setPlaying(!playing)}
+  if(e.target===document.body&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();setPlaying(false);seek(T+(e.key==='ArrowRight'?1:-1)/30)
+  }
+});
+// Use one scale for the whole map. Only very short paths grow around their midpoint.
+function routeMap(){
+  const map=document.createElement('div');map.id='map';
+  const [xs,ys]=[0,1].map(i=>D.paths.flat().map(pair=>pair[i]));
+  const bounds=v=>[Math.min(...v),Math.max(...v)];
+  const [left,right]=bounds(xs),[bottom,top]=bounds(ys);
+  function draw(){
+    $('#watch .heading').append(map);
+    const w=map.clientWidth,h=map.clientHeight;
+    const scale=Math.min((w-32)/(right-left||1),(h-32)/(top-bottom||1));
+    const paths=D.paths.map((points,j)=>{
+      const route=points.map(([x,y])=>[w/2+(x-(left+right)/2)*scale,h/2-(y-(top+bottom)/2)*scale]);
+      const [a,b]=bounds(route.map(p=>p[0])),[c,d]=bounds(route.map(p=>p[1]));
+      const factor=Math.max(1,14/(Math.hypot(b-a,d-c)||1));
+      const wide=a===b&&c===d?[[a-7,c],[a+7,c]]:route.map(([x,y])=>[(a+b)/2+(x-(a+b)/2)*factor,(c+d)/2+(y-(c+d)/2)*factor]);
+      const path=wide.map(p=>p.map(v=>n(v,2)).join(',')).join(' ');
+      return `<g tabindex="0" role="button" aria-label="${title(P[j])}" aria-current="${current===j}" data-jump="${j}">
+        <title>${title(P[j])}</title><polyline points="${path}" stroke="transparent" stroke-width="12"/>
+        <polyline points="${path}" stroke="currentColor" stroke-width="3"/></g>`
+    }).join('');
+    map.innerHTML=`<svg viewBox="0 0 ${w} ${h}" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-label="Route map">
+      <defs><pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r=".8" fill="#fff2"/></pattern></defs>
+      <rect width="100%" height="100%" fill="url(#dots)"/>${paths}</svg>`
+  }
+  map.onkeydown=e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();jump(+e.target.dataset.jump)}};
+  map.onclick=e=>{
+    const g=e.target.closest('[data-jump]');
+    if(!g)return;
+    const hits=document.elementsFromPoint(e.clientX,e.clientY).map(el=>el.closest('[data-jump]')).filter(Boolean);
+    const choices=[...new Set(hits.map(el=>+el.dataset.jump))];
+    jump(choices.length?choices[(choices.indexOf(current)+1)%choices.length]:+g.dataset.jump)
+  };
+  addEventListener('resize',draw);draw()
+}
+// Only the play button can start a request to YouTube.
+function youtubePlayer(){
+  let player, timer, poll, ready=false, loading=false, waitingUntil=0;
+  const screen=$('#screen'),notice=$('#notice');
+  function poster(){
+    if(loading||ready)return;
+    const p=P[current];
+    screen.innerHTML=art(p,photo(p)||D.cover)+(failed?'':'<button type="button">▶　Play film</button>');
+    if(!failed)screen.querySelector('button').onclick=load
+  }
+  function fallback(){
+    if(failed)return;
+    failed=true;ready=loading=playing=false;
+    clearTimeout(timer);clearInterval(poll);
+    player?.destroy?.();
+    poster();
+    const link=document.createElement('a');
+    link.href='https://www.youtube.com/watch?v='+youtube;
+    link.textContent='Watch on YouTube';
+    notice.replaceChildren(link)
+  }
+  function sync(){
+    if(!ready||dragging)return;
+    const time=player.getCurrentTime();
+    if(!Number.isFinite(time))return;
+    // A seek can briefly return the time before the jump.
+    if(performance.now()<waitingUntil&&Math.abs(time-T)>.25)return;
+    waitingUntil=0;
+    if(Math.abs(T-time)>.0005)seek(time,true,true)
+  }
+  function move(){
+    if(!ready)return;
+    waitingUntil=performance.now()+1200;
+    player.seekTo(T,true)
+  }
+  function attach(){
+    if(failed)return;
+    try{
+      screen.innerHTML='<div id="embed"></div>';
+      player=new YT.Player('embed',{
+        host:'https://www.youtube-nocookie.com',videoId:youtube,
+        playerVars:{controls:1,playsinline:1,origin:location.origin,start:Math.floor(T)},
+        events:{
+          onReady:()=>{
+            if(failed)return;
+            clearTimeout(timer);ready=true;loading=false;
+            notice.hidden=true;
+            move();
+            if(playing)player.playVideo();
+            poll=setInterval(sync,100)
+          },
+          onStateChange:e=>{
+            if(!ready)return;
+            if([0,1,2].includes(e.data))playing=e.data===1;
+            sync()
+          },
+          onError:()=>{notice.hidden=false;fallback()}
+        }
+      })
+    }catch{fallback()}
+  }
+  function load(){
+    if(loading||failed)return;
+    if(!['http:','https:'].includes(location.protocol)||navigator.onLine===false){fallback();return}
+    playing=loading=true;
+    notice.textContent='Loading YouTube…';
+    timer=setTimeout(fallback,12000);
+    if(window.YT?.Player){attach();return}
+    window.onYouTubeIframeAPIReady=attach;
+    const script=document.createElement('script');
+    script.src='https://www.youtube.com/iframe_api';
+    script.onerror=fallback;
+    document.head.append(script)
+  }
+  return {poster,move,play(on){
+    if(ready){if(on)player.playVideo();else player.pauseVideo()}
+  }}
+}
+function loadFilms(){
+  if(near)return;
+  near=true;
+  V.forEach((v,j)=>{
+    v.onerror=unavailable;
+    v.onloadedmetadata=()=>{
+      if(videosReady()){
+        v.currentTime=P[current].film[j]+(T-P[current].at);
+        if(playing)startVideo(v)
+      }
+    };
+    v.src=S[F[j]].film
+  })
+}
+const remote=youtube?youtubePlayer():null;
+if(D.paths)routeMap();
+seek(0);
+if(V.length){
+  if('IntersectionObserver' in window){
+    const approach=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)){approach.disconnect();loadFilms()}
+    },{rootMargin:'160px'});
+    approach.observe($('#player'))
+  }else loadFilms()
+}
+
+// Use the same scale for the two halves of a distribution.
+function histogram(series,step,end,threshold,unit){
+  const multiple=series.length>2;
+  const groups=multiple?series.map(s=>[s]):[series];
+  const peak=Math.max(.01,...series.flatMap(s=>s.values));
+  const bins=end/step, dx=1000/bins, cuts=end%50?4:5;
+  return `<div class="${multiple?'multiples':''}">${groups.map(group=>{
+    const mirror=group.length===2,base=mirror?100:200;
+    const bars=group.map(({values,i},index)=>values.map((v,k)=>{
+      const height=(base-5)*v/peak;
+      return v?`<rect x="${k*dx}" y="${index?base:base-height}" width="${dx*.88}" height="${height}" rx="1.5" fill="var(--c${i})"><title>${esc(S[i].short)} · ${k*step} ${unit} · ${n(v)}%</title></rect>`:''
+    }).join('')).join('');
+    const mark=threshold*1000/end;
+    return `<div class="histogram">${group.map(({i},k)=>`<span>${label(i)}${mirror?(k?' ↓':' ↑'):''}　</span>`).join('')}
+      <span class="peak">${n(peak)}%</span>
+      <svg class="hist" viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="Distribution by ${unit}">
+        <path d="M0 5H1000${mirror?'M0 195H1000':''}" stroke="var(--line)"/>
+        <path d="M0 ${base}H1000" stroke="var(--quiet)" stroke-opacity=".7"/>${bars}
+        <path d="M${mark} 0V200" stroke="var(--ink)" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-dasharray="5 4"/>
+      </svg><div class="ticks at">${Array.from({length:cuts+1},(_,k)=>`<span style="left:${100*k/cuts}%">${k*end/cuts}${k===cuts?' '+unit:''}</span>`).join('')}</div></div>`
+  }).join('')}</div>`
+}
+const metrics=[
+  ['fps','Native FPS'],['shown','Shown FPS'],['made','Added pictures %'],['uneven','Uneven by ms'],['gap99','99th percentile gap ms'],
+  ['ms','ms per picture'],['below30','Time below 30 %'],['low1','Slowest 1% FPS'],['stutters','Stutters per minute'],
+  ['gpu_ms','GPU ms'],['cpu_ms','CPU ms'],['pictures','Pictures per run'],['longest_ms','Longest picture ms']
+];
+function metricsTable(rows,base=0){
+  const columns=metrics.filter(([k])=>rows.some(x=>x.r?.[k]!=null));
+  return table(['Place','Game',...columns.map(c=>c[1]),...(S.length>1?['Against '+esc(S[base].short)]:[])],
+    rows.map(({p,i,r,d})=>[p,label(i),...columns.map(([k])=>{
+      if(!r)return k==='fps'?'No valid run':'–';
+      const key=k==='fps'?'range':k+'_range';
+      return n(r[k],2)+(key in r?`<small>95% range ${band(r[key])}</small>`:'')
+    }),...(S.length>1?[change(d)]:[])]))
+}
+const entries=(p,group)=>group.map((s,k)=>({i:s.i??k,r:s.places[p.name],h:s.spread?.[p.name]}));
+function gap(a,b){
+  if(!a||!b)return null;
+  const range=a.range&&b.range?[b.range[0]-a.range[1],b.range[1]-a.range[0]]:null;
+  const repeat=Math.min(a.each.length,b.each.length)>1;
+  const fps=b.fps-a.fps;
+  return {fps,range,limit:range&&repeat?Math.abs(fps)-(fps>0?range[0]:-range[1]):null,
+    close:!range||!repeat||range[0]<=0&&range[1]>=0}
+}
+function placeRows(p,group){
+  const rows=entries(p,group);
+  return rows.map(({i,r},k)=>({i,r,p:title(p),d:k?(p.diff?.[k]??gap(rows[0].r,r)):null}))
+}
+const placeNumbers=(p,group)=>entries(p,group).map(x=>x.r?.fps).filter(Number.isFinite);
+const fastest=(places,group)=>Math.max(30,...places.flatMap(p=>placeNumbers(p,group)));
+function placeCard(p,index,group,max,extra=false){
+  const rows=entries(p,group);
+  const winner=rows.length>1&&rows.find(a=>a.r&&rows.every(b=>a===b||b.r&&!gap(a.r,b.r).close&&a.r.fps>b.r.fps));
+  const outline=winner?`outline:2px solid var(--c${winner.i});outline-offset:-2px`:'';
+  return `<button class="photo" data-place="${index}" data-extra="${extra}" style="${outline}" aria-haspopup="dialog">
+    ${art(p,photo(p,group))}<span class="shade"></span>${p.worst?'<span class="hard">Hard</span>':''}
+    <span class="name">${title(p)}</span>
+    <span class="rates">${rows.map(({i,r})=>`<span class="placebar" style="${side(i)}" aria-label="${esc(S[i].short)} ${n(r?.fps)} FPS">
+      <span class="fill" style="width:${r?68*r.fps/max:0}%"></span>${r?n(r.fps):'No valid run'}</span>`).join('')}</span>
+    </button>`
+}
+const sortModes=['Route order','Slowest first','Biggest gap'];
+$('#places').innerHTML=heading('Places','Bars show native FPS from zero. A thin outline marks a clear lead over every other game. Slowest first uses the lowest rate here. Biggest gap uses the fastest and slowest rates.',
+  `<div class="buttons" id="sort">${sortModes.map((t,i)=>`<button aria-pressed="${!i}">${t}</button>`).join('')}</div>`)+legend()+
+  `<div class="grid ${S.length>2?'many':''}" id="placegrid" style="margin-top:18px"></div>`;
+function placeGrid(mode){
+  const order=P.map((p,j)=>{
+    const v=placeNumbers(p,S);
+    return {j,slow:Math.min(...v),gap:v.length?Math.max(...v)-Math.min(...v):0}
+  });
+  if(mode)order.sort((a,b)=>mode===1?a.slow-b.slow:b.gap-a.gap);
+  const max=fastest(P,S);
+  $('#placegrid').innerHTML=order.map(({j})=>placeCard(P[j],j,S,max)).join('');
+  all('#sort button').forEach((b,i)=>b.setAttribute('aria-pressed',i===mode));
+  animate('#placegrid .photo')
+}
+all('#sort button').forEach((b,i)=>b.onclick=()=>placeGrid(i));
+const modal=$('#placeDialog');
+$('#close').onclick=()=>modal.close();
+modal.onclick=e=>{if(e.target===modal){
+  const r=modal.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
+}};
+function compare(p,group){
+  const images=group.map((s,i)=>{
+    const j=s.i??i, image=S[j].stills?.[p.name];
+    const full=S[j].pictures?.[p.name];
+    const layer=full?'<img class="art" alt="" src="'+esc(full)+'">':'';
+    return {image:image||full,html:art(p,image)+layer+label(j)}
+  });
+  if(images.length===2&&S.length===2&&images.every(x=>x.image))
+    return `<div class="compare">${images[0].html}<div class="second">${images[1].html}</div>${divider()}</div>`;
+  return `<div class="stills">${images.map(x=>`<div class="compare">${x.html}</div>`).join('')}</div>`
+}
+function bindZoom(){
+  const box=$('#photos'),button=$('#zoom'),range=box.querySelector('.wiper');
+  button.onclick=()=>{
+    const actual=box.classList.toggle('actual');
+    button.setAttribute('aria-pressed',actual);
+    button.textContent=actual?'Fit picture':'Full size · 1:1';
+    box.scrollLeft=actual?(box.scrollWidth-box.clientWidth)*(range?+range.value/100:.5):0;
+    box.scrollTop=actual?(1080-box.clientHeight)/2:0
+  };
+  if(!range)return;
+  const handle=box.querySelector('.divider');
+  handle.onpointerdown=e=>handle.setPointerCapture(e.pointerId);
+  handle.onpointermove=e=>{
+    if(!handle.hasPointerCapture(e.pointerId))return;
+    const r=range.getBoundingClientRect();
+    range.value=clamp(100*(e.clientX-r.left)/r.width,0,100);
+    range.dispatchEvent(new Event('input',{bubbles:true}))
+  }
+}
+function pictureTimes(p,group){
+  const series=group.map((s,i)=>({i:s.i??i,runs:samples(s,p)}));
+  let high=60;
+  for(const s of series)for(const run of s.runs)for(const [,ms] of run)high=Math.max(high,ms);
+  const roof=Math.min(200,Math.ceil(high/20)*20);
+  const x=t=>1000*t/p.seconds,y=v=>196-188*Math.min(roof,v)/roof;
+  const lines=series.map(({i,runs})=>runs.map(run=>trace(run.map(([t,v])=>[x(t),y(v)]),i,1.35)+
+    run.filter(([,v])=>v>200).map(([t,v])=>`<path class="clipped" d="M${x(t)} 0l7 12h-14Z"><title>${n(v)} ms</title></path>`).join('')).join('')).join('');
+  const graph=`<div class="row"><h3>Picture times</h3>${info('Picture times','Each line follows one run. The shaded first second is left out of scores. The dashed line marks 33.3 ms per picture. Triangles mark times over 200 ms. Use the arrow keys or touch the plot to read values.')}</div>
+    ${legend(group)}<div id="picturePlot" tabindex="0" role="slider" aria-label="Time in this place" aria-valuemin="0" aria-valuemax="${p.seconds}">
+    <svg viewBox="0 0 1000 200" preserveAspectRatio="none">
+      <rect width="${x(1)}" height="200" fill="var(--quiet)" opacity=".15"/>
+      <path d="M0 ${y(1000/30)}H1000" stroke="var(--quiet)" stroke-dasharray="5 5"/>${lines}
+      <path id="cursor" d="M0 0V200" stroke="var(--ink)" vector-effect="non-scaling-stroke"/>
+    </svg><span class="axis" style="top:0">${roof} ms</span><span class="axis" style="top:${y(1000/30)-20}px">33.3 ms</span></div>
+    <div class="ticks"><span>0 s</span><span>${n(p.seconds/2)} s</span><span>${n(p.seconds)} s</span></div><div id="sample"></div>`;
+  function bind(){
+    const plot=$('#picturePlot');let t=0;
+    function point(v){
+      t=clamp(v,0,p.seconds);
+      $('#cursor').setAttribute('transform',`translate(${x(t)} 0)`);
+      $('#sample').innerHTML=n(t,2)+' s　'+series.map(({i,runs})=>label(i)+' '+runs.map(run=>n(run.find(q=>q[0]>=t)?.[1],2)).join(' / ')+' ms').join('　');
+      plot.setAttribute('aria-valuenow',n(t,3));
+      plot.setAttribute('aria-valuetext',$('#sample').textContent)
+    }
+    plot.onpointerdown=plot.onpointermove=e=>{const b=plot.getBoundingClientRect();point((e.clientX-b.left)/b.width*p.seconds)};
+    plot.onkeydown=e=>{
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();point(t+(e.key==='ArrowRight'? .02 : -.02))}
+    };
+    point(p===P[current]?T-p.at:1)
+  }
+  return {graph,bind}
+}
+function stepsTable(rows){
+  return table(['GPU step','ms'],rows.map(([name,ms])=>[esc(name),n(ms,2)]))
+}
+function openPlace(j,extra=false){
+  setPlaying(false);
+  const p=(extra?D.extra.places:P)[j],group=extra?D.extra.sides:S;
+  const rows=entries(p,group),measured=placeRows(p,group);
+  const hist=rows.map(({i,h})=>({i,values:h?h.counts.map(v=>100*v/h.counts.reduce((a,b)=>a+b,0)):[]}));
+  const plot=pictureTimes(p,group);
+  const stepDetails=extra?'':S.map((s,i)=>s.steps?.[p.name]?`<h3>${label(i)} · GPU steps</h3>${stepsTable(s.steps[p.name])}`:'').join('');
+  $('#placeTitle').textContent=p.title||p.name;
+  const zoom=group.some((s,i)=>S[s.i??i].pictures?.[p.name]);
+  $('#placeBody').innerHTML='<div id="photos">'+compare(p,group)+'</div>'+
+    (zoom?'<button id="zoom" aria-pressed="false">Full size · 1:1</button>':'')+`<div class="split" style="margin:18px 0"><span>${esc(p.what||'')}</span>
+    ${extra?'':`<button id="jumpHere">${(youtube||V.length&&p.film)&&!failed?'Watch it':'View on route'}</button>`}</div>
+    ${table(['Game','Native FPS','Against '+esc(S[rows[0].i].short)],measured.map(({i,r,d})=>[label(i),measure(r),change(d)]))}
+    <div class="row"><h3>Time per picture</h3>${info('Time per picture','Each bar counts the share of pictures in two milliseconds. The final bar includes all times from 80 ms. The dashed line marks 33.3 ms. The 95th percentile is the time within which 95% of pictures finished. It describes individual pictures.')}</div>
+    ${histogram(hist,2,82,1000/30,'ms')}
+    ${table(['Game','Median','95th percentile','Pictures'],rows.map(({i,h})=>[label(i),n(h?.median,2)+' ms',n(h?.p95,2)+' ms',h?h.counts.reduce((a,b)=>a+b,0):'–']))}
+    ${plot.graph}${stepDetails}
+    <h3>All numbers</h3>${metricsTable(measured,rows[0].i)}
+    ${table(['Run',...rows.map(({i})=>label(i))],Array.from({length:Math.max(...group.map(s=>s.started.length))},(_,k)=>[k+1,...group.map(s=>runScore(s,s.places[p.name],k))]))}
+    ${!extra&&D.off?secondHeading+metricsTable(placeRows({...p,diff:p.offdiff},D.off)):''}
+    ${fold('bands','Picture counts by time',table(['ms',...rows.map(({i})=>label(i))],Array.from({length:41},(_,k)=>[k===40?'80+':k*2+'–'+(k*2+2),...rows.map(({h})=>h?.counts[k]??'–')])))}
+    ${fold('samples','Every picture in milliseconds',group.map((s,k)=>`<h4>${label(s.i??k)}</h4>`+s.frames[p.name].map((run,i)=>`<div>Run ${i+1}</div><pre>${run.map(x=>n(x)).join(' ')||'No valid run'}</pre>`).join('')).join(''))}`;
+  if(!extra)$('#jumpHere').onclick=()=>{
+    modal.close();jump(j,0,true);
+    if(videosReady())setPlaying(true)
+  };
+  if(zoom)bindZoom();
+  plot.bind();modal.showModal();modal.scrollTop=0
+}
+document.addEventListener('click',e=>{
+  const card=e.target.closest('[data-place]');
+  if(card)openPlace(+card.dataset.place,card.dataset.extra==='true')
+});
+
+// A positive difference means the second game is faster.
+function faster(){
+  const selector=S.length>2?`<select id="opponent" aria-label="Compare with">${S.slice(1).map((s,i)=>`<option value="${i+1}">${esc(s.short)}</option>`).join('')}</select>`:'';
+  const toggle=D.off?`<div class="buttons" id="switch"><button aria-pressed="true">${onOff?'Frame generation on':'Main set'}</button><button aria-pressed="false">${onOff?'Off':'Second set'}</button></div>`:'';
+  $('#faster').innerHTML=heading('Where each is faster','Bars point to the faster game. Soft ends show the smallest and largest differences allowed by the two 95% score ranges. Pale bars mean the ranges overlap or a run lacks a repeat. Tap a place for the numbers.',selector+toggle)+
+    '<div class="pane"><div id="gapLabels" class="split"></div><div id="gaps"></div></div>';
+  let off=false;
+  function draw(){
+    const i=+($('#opponent')?.value||1);
+    const rows=P.map((p,j)=>({p,j,d:(off?p.offdiff:p.diff)[i]})).sort((a,b)=>Math.abs(b.d?.fps||0)-Math.abs(a.d?.fps||0));
+    const max=Math.max(1,...rows.flatMap(({d})=>[...(d?.range||[]),d?.fps||0]).map(Math.abs));
+    const percent=v=>34*v/max;
+    $('#gapLabels').innerHTML=`${label(0)}<small>FPS</small>${label(i)}`;
+    $('#gaps').innerHTML=rows.map(({j,p,d})=>{
+      const v=d?.fps||0, [lo,hi]=d?.range||[v,v];
+      return `<button class="gap" data-place="${j}" aria-label="${title(p)} · ${d?esc(S[i].short)+' '+signed(v)+' FPS · '+finding(d):'No valid run'}">
+        <span>${title(p)}</span><span class="gapTrack ${d?.close?'faint':''}" style="${side(v>0?i:0)}">
+          <span class="band" style="left:${50+percent(lo)}%;width:${percent(hi-lo)}%"></span>
+          <span class="bar fill" style="left:${50+percent(Math.min(v,0))}%;width:${percent(Math.abs(v))}%;transform-origin:${v<0?'right':'left'}"></span>
+          <b style="${v<0?'right':'left'}:calc(${50+percent(Math.abs(v))}% + 6px)">${d?n(Math.abs(v)):'–'}</b>
+        </span></button>`
+    }).join('');
+    animate('#gaps')
+  }
+  if(selector)$('#opponent').onchange=draw;
+  all('#switch button').forEach((b,k)=>b.onclick=()=>{
+    off=!!k;
+    all('#switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()
+  });
+  draw()
+}
+function slowest(){
+  $('#slow').innerHTML=heading('Slowest moments','The slowest full seconds in the timed runs, up to two per place. Overlapping seconds count once. Times start when the camera arrives. Pictures come from separate runs. Select a picture to find it on the route.')+
+    S.map((s,i)=>`<div class="split galleryTitle">${label(i)}${s.slow.length>4?`<button aria-controls="slow${i}" aria-expanded="false">Show all</button>`:''}</div>
+      <div class="gallery scroll" id="slow${i}">${s.slow.map((m,k)=>{
+        const j=P.findIndex(p=>p.name===m.place),p=P[j],u=m.same;
+        const details=`Run ${m.run} · ${n(m.second,4)} s · ${n(m.fps,2)} native FPS · ${n(m.ms,2)} ms per picture.<br>
+          Same second across ${u.runs} run(s) · ${n(u.fps,2)} FPS. The 95% range (${band(u.range)}) is rough. Only two half seconds go into it per run.
+          ${m.others.map(o=>`<div>${label(o.side)} · ${o.runs?o.slow+' of '+o.runs+' below 30 FPS':'No full second'}</div>`).join('')}`;
+        return `<div class="photo moment" ${k>=4?'hidden':''}>${art(p,m.still)}<span class="shade"></span>
+          <button data-go="${j}" data-time="${m.second}"><span><strong class="num">${n(m.fps)}</strong> FPS</span>
+          <span class="small">${title(p)} · ${n(m.second)} s</span></button>${info('Slow second',details)}</div>`
+      }).join('')||'No complete seconds'}</div>`).join('');
+  all('.galleryTitle button').forEach(b=>b.onclick=()=>{
+    const expand=b.getAttribute('aria-expanded')==='false';
+    b.setAttribute('aria-expanded',expand);b.textContent=expand?'Show four':'Show all';
+    const id=b.getAttribute('aria-controls');
+    all('#'+id+' .moment').slice(4).forEach(el=>el.hidden=!expand);
+    if(expand)$('#'+id).scrollLeft=$('#'+id).children[4].offsetLeft-$('#'+id).children[0].offsetLeft
+  });
+  all('[data-go]').forEach(b=>b.onclick=()=>jump(+b.dataset.go,+b.dataset.time,true))
+}
+function smooth(){
+  const end=Math.max(40,...S.map(s=>10*Math.ceil(((s.smooth.shares.at(-1)?.[0]||0)+1)/10)));
+  const series=S.map((s,i)=>{
+    const values=Array(end).fill(0);
+    for(const [k,v] of s.smooth.shares)values[k]=v;
+    return {i,values}
+  });
+  const body='Bars show the share of measured route time in each one-FPS band. The dashed line marks 30 FPS. Half seconds stay within one run and one place. The chart covers every second of the route, and the hard places are a large part of it. The shares below 30 are given apart for typical play and hard places. The slowest 1% and the stutters use typical play. The last figure is the longest continuous time below 30 anywhere on the route.';
+  $('#smooth').innerHTML=heading('Smoothness',body)+`<div class="pane"><h4>Share of time at each FPS <small>whole route, hard places included</small></h4>${histogram(series,1,end,30,'FPS')}</div>`+
+    S.map((s,i)=>{
+      const r=s.typical;
+      return `<div class="figures" style="${side(i)}">${label(i)}${!r?'No valid run':[
+        [n(r.below30)+'%','Below 30 FPS · typical play'],[n(s.worst?.below30)+'%','Below 30 FPS · hard places'],[n(r.low1),'Slowest 1% · FPS'],[n(r.stutters),'Stutters per minute'],[n(s.smooth.longest)+' s','Longest below 30 FPS']
+      ].map(([value,name])=>`<div><strong class="num tint">${value}</strong><small>${name}</small></div>`).join('')}</div>`
+    }).join('')
+}
+function extras(){
+  const a=D.extra;
+  if(a){
+    const max=fastest(a.places,a.sides);
+    const notes=`Separate runs on route ${esc(a.version)}. Each place counts equally here. None affects the main scores.${list(a.notes.map(esc))}`+
+      metricsTable(a.sides.map(s=>({p:'Average',i:s.i,r:s.score})),a.sides[0].i);
+    $('#rare').innerHTML=heading('Rarer, harder moments',notes)+`<div class="legend">${a.sides.map(s=>`<span>${label(s.i)} · ${n(s.score?.fps)} FPS</span>`).join('')}</div>
+      <div class="grid ${a.sides.length>2?'many':''}" style="margin-top:16px">${a.places.map((p,j)=>placeCard(p,j,a.sides,max,true)).join('')}</div>`
+  }
+  const H=D.history;
+  if(H.length||D.omitted.length){
+    const omitted=D.omitted.length?'Different route, left out of the line · '+D.omitted.map(esc).join(', '):'';
+    const notes=`${label(0)} · Route ${esc(D.version)}. In history file order. Vertical marks show the 95% range when available. ${omitted}`+
+      table(['Version','Date','Commit',...Object.values(scores)],H.map(r=>[esc(r.version),esc(r.date),esc(r.commit),...keys.map(k=>n(r[k],2)+'<small>'+band(r[k+'_range'])+'</small>')]));
+    const values=H.flatMap(r=>keys.flatMap(k=>r[k+'_range']||[r[k]]));
+    const low=Math.floor(Math.min(...values,29)), high=Math.ceil(Math.max(...values,31));
+    const x=i=>H.length===1?500:10+980*i/(H.length-1),y=v=>180-160*(v-low)/(high-low);
+    $('#history').innerHTML=heading('Versions',notes)+(H.length?`<div class="multiples">${keys.map(k=>`<div class="pane">
+      <h4>${scores[k]} · ${n(H.at(-1)[k])} FPS</h4>
+      <svg class="historyPlot" viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="${scores[k]} over versions">
+        <path d="M0 ${y(30)}H1000" stroke="var(--quiet)" stroke-dasharray="5 5"/>
+        ${trace(H.map((r,i)=>[x(i),y(r[k])]),0,3)}
+        ${H.map((r,i)=>{
+          const [a,b]=r[k+'_range']||[r[k],r[k]];
+          return `<path d="M${x(i)} ${y(a)}V${y(b)}" stroke="var(--quiet)" stroke-width="2"/><path d="M${x(i)} ${y(r[k])}h.1" stroke="var(--c0)" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-width="8"/>`
+        }).join('')}</svg><div class="ticks"><span>${esc(H[0].version)}</span><span>${esc(H.at(-1).version)}</span></div></div>`).join('')}</div>`:'No versions on this route')
+  }
+  const sum=rows=>rows.reduce((a,b)=>a+b[1],0);
+  const steps=S.flatMap((s,i)=>P.flatMap((p,j)=>s.steps?.[p.name]?[{j,i,rows:s.steps[p.name]}]:[]));
+  if(steps.length){
+    const top=Math.max(.01,...steps.map(s=>sum(s.rows)));
+    $('#steps').innerHTML=heading('Where the GPU time goes',`These measurements come from a different run. Bars share a scale from zero to ${n(top,2)} ms. The seven longest steps come first, followed by the rest combined. Select a place for times.`)+
+      S.map((s,i)=>s.steps?`<h3 class="galleryTitle">${label(i)}</h3>`+steps.filter(x=>x.i===i).map(({j,rows})=>`<button data-place="${j}" class="stackRow">
+        <span>${title(P[j])}</span><span class="stack">${rows.map(([key,v],k)=>`<i title="${esc(key)} · ${n(v)} ms" style="width:${v/top*100}%;background:var(--c${(i+k)%8})"></i>`).join('')}</span>
+        <b>${n(sum(rows))} ms</b></button>`).join(''):'').join('')
+  }
+}
+
+// Supporting tables use the original run order, including gaps for rejected runs.
+function runScore(s,r,k){
+  if(k>=s.started.length)return '–';
+  if(!s.valid[k])return 'Does not count';
+  if(!r)return '–';
+  const j=s.valid.slice(0,k).filter(Boolean).length;
+  return n(r.each[j],2)+`<small>95% range ${band(r.each_range[k])}</small>`
+}
+function runTable(group){
+  const runs=group.flatMap((s,i)=>s.started.map((t,k)=>({s,i,k,t}))).sort((a,b)=>(a.t||0)-(b.t||0));
+  return table(['Game','Run','Started','Typical play · FPS','Hard places · FPS'],runs.map(({s,i,k,t})=>[
+    label(i),k+1,t?esc(new Date(t*1000).toLocaleString()):'unknown',...keys.map(key=>runScore(s,s[key],k))
+  ]))
+}
+function fair(){
+  const old=D.also;
+  let body=limits?list(D.unfair.map(esc)):'No differences were flagged. Unrecorded settings may still differ.';
+  if(old){
+    const routes=[[old.version,old.count,old.sides],[D.version,P.length,S]];
+    body+='<h3>The same laps on both routes</h3>'+
+      table(['Route','Places','Game','Typical play · FPS','Hard places · FPS'],routes.flatMap(([v,count,group])=>group.map((s,i)=>[
+        esc(v),count,label(i),measure(s.typical),measure(s.worst)
+      ])))+list(old.sides.flatMap((s,i)=>s.bad.map(b=>label(i)+' · '+esc(b))))
+  }
+  return body
+}
+function confidence(){
+  return list([
+    'Each estimate uses 400 new samples. For each place and run, we group neighbouring pictures until they cover half a second. We keep the last short group. We draw groups with replacement and score them with the same weights.',
+    'The 95% range spans both the middle 95% of those scores and a two-sided 95% Student’s t interval from the run averages. Taking the outer ends avoids counting the same variation twice.',
+    'The same method covers the slowest 1% and gaps between shown pictures when available. A missing range means there was too little information.',
+    'We need repeats on both sides and ranges that stay apart to call a difference. The headline compares the first game with the second. With more games it gives the first game’s rate.',
+    'The ranges describe variation in these runs. They cannot account for differences in test conditions.'
+  ])+S.map((s,i)=>{
+    const k=s.valid.filter(Boolean).length;
+    return `<div>${label(i)} · ${k===0?'No valid run':k===1?'One run. The range only covers variation within it.':k===2?'Only 2 runs. The estimate of variation between runs is rough.':k+' valid runs'}</div>`
+  }).join('')
+}
+function methods(){
+  return list([
+    `Route ${esc(D.version)} · ${P.length} places · ${n(total,2)} seconds. ${method.typical} ${method.worst} A place can count in both scores.`,
+    'Native FPS counts the pictures the game draws each second. Shown FPS counts pictures delivered to the screen, including generated pictures. Weights reflect time spent playing. We average the scores of valid runs.',
+    ...S.map((s,i)=>label(i)+' · Frame generation '+esc(s.details['What was drawn']['Frame generation']??'unknown')+' · '+esc(D.kinds[i])),
+    'The camera has just arrived during the first second of each place. That second is shaded in the graphs and left out of scores. Shown measurements also omit the last 0.3 seconds because labels may arrive late.',
+    'Below 30 counts the time in complete groups of at least half a second averaging under 30 native FPS. The longest stretch stops when the rate recovers, the place ends or the run changes.',
+    'Slowest 1% uses the mean duration of the slowest hundredth of pictures. The totals use the lowest such rate among the places in the score. A stutter takes at least 50 ms and at least 1.8 times the median picture time at that place.',
+    'Unevenness measures the average absolute difference between consecutive shown gaps. The 99th percentile gap is the threshold for the longest 1% of gaps. Score totals use the largest such threshold.',
+    'The route curves average pictures finishing in each half second. The picture plot stops at the shorter film’s cut. Scores and distributions use the full measured runs. Picture times in this file are rounded to 0.1 ms.',
+    'A slow moment covers one second. Pictures crossing its ends count in proportion to their time inside. The selected seconds are extremes, so their ranges are only a guide.',
+    'macOS samples GPU and CPU use once a second when available. CPU time adds up all cores. Processor times in the tables are per native picture.',
+    'Only unrecorded runs supply measurements. Recording takes time away from the game. Traffic and people may differ between a film and its timed run.',
+    ...S.map((s,i)=>s.film_info?`${label(i)} · Film at ${n(s.film_info.rate)} FPS on average · Frame generation ${esc(s.film_info.fg)} · ${esc(s.film_info.kind)}`:'')
+  ])+table(['Place','Activity','Time','Weather','Typical weight %','Hard places','Length (s)'],P.map(p=>[title(p),esc(p.kind),esc(p.clock),esc(p.weather),n(100*p.weight,3),p.worst?'Yes':'–',n(p.seconds,3)]))
+}
+function scoreRows(group,diffs,off=false){
+  return [...keys.flatMap(k=>group.map((s,i)=>({p:scores[k],i,r:s[k],d:diffs[k][i]}))),
+    ...P.flatMap(p=>placeRows(off?{...p,diff:p.offdiff}:p,group))]
+}
+function allNumbers(){
+  const rates=[...new Set(S.flatMap(s=>s.smooth.shares.map(([k])=>k)))].sort((a,b)=>a-b);
+  return metricsTable(scoreRows(S,D.diff))+
+    '<h3>Share of measured time by native FPS</h3>'+
+    table(['FPS',...S.map((s,i)=>label(i))],rates.map(k=>[k+'–'+(k+1),...S.map(s=>s.typical?n(s.smooth.shares.find(x=>x[0]===k)?.[1]||0,3)+'%':'–')]))+
+    '<h3>Half seconds on the route</h3>'+
+    table(['Place','Start (s)',...S.map((s,i)=>label(i))],P.flatMap((p,j)=>Array.from({length:Math.ceil(p.seconds*2)},(_,k)=>[title(p),n(k/2),...half.map(s=>n(s[j][k],2))])))
+}
+function cost(){
+  const rows=scoreRows(S,D.diff),other=scoreRows(D.off,D.offdiff,true);
+  const note=onOff?'A negative change means fewer native pictures with generation on.':
+    `Frame generation is ${esc(D.state)} in the main set and ${esc(D.off_state)} in the second. The change cannot isolate the cost of frame generation.`;
+  return note+
+    table(['Place','Game',...(onOff?['On · native FPS','Off · native FPS','On minus off']:['Main · native FPS','Second · native FPS','Main minus second'])],
+      rows.map(({i,r,p},k)=>[p,label(i),measure(r),measure(other[k].r),change(gap(other[k].r,r))]))+
+    secondHeading+metricsTable(other)
+}
+const different=v=>new Set(v).size>1;
+function settingsTable(rows){
+  const head=S.map((s,i)=>`<th>${label(i,true)}</th>`).join('');
+  return `<div class="scroll" tabindex="0"><table class="long"><thead><tr><th>Setting</th>${head}</tr></thead><tbody>`+
+    rows.map(({k,v})=>`<tr class="${different(v)?'diff':''}"><td>${esc(k)}</td>${v.map(x=>`<td>${esc(x)}</td>`).join('')}</tr>`).join('')+
+    '</tbody></table></div>'
+}
+function machine(){
+  return 'Shaded rows differ. Unknown means the setting could not be read.'+
+    Object.keys(S[0].details).map(g=>{
+      const fields=[...new Set(S.flatMap(s=>Object.keys(s.details[g])))];
+      return fields.length?`<h3>${esc(g)}</h3>`+settingsTable(fields.map(k=>({k,v:S.map(s=>s.details[g][k]??'unknown')}))):''
+    }).join('')
+}
+function flags(){
+  const q=$('#find').value.toLowerCase();
+  const family=k=>k.match(/^(XNATIVE_|WINMAC_|--|menu:|setting:)/)?.[0];
+  const names=[...new Set(S.flatMap(s=>Object.keys(s.flags)))].sort();
+  const rows=names.map(k=>({k,v:S.map(s=>{
+    if(Object.hasOwn(s.flags,k))return s.flags[k];
+    return family(k)&&!Object.keys(s.flags).some(x=>family(x)===family(k))?'Does not have it':'Not set'
+  })})).filter(({k,v})=>(!$('#only').checked||different(v))&&(k+' '+v.join(' ')).toLowerCase().includes(q));
+  $('#flagRows').innerHTML=rows.length?settingsTable(rows):'Nothing to show'
+}
+function repeat(){
+  const quoted=s=>"'"+s.name.replaceAll("'","'\\''")+"'";
+  const game=S.map(s=>'--game '+quoted(s)+' RUN,RUN'+(s.film||s.pictures?' FILM.mov':'')).join(' ');
+  const off=D.off?S.map(s=>' --without-frame-generation '+quoted(s)+' OFF_RUN,OFF_RUN').join(''):'';
+  const base='python3 tools/gauntlet/gauntlet.py run NAME --save YOUR_SAVE_FOLDER';
+  const run=base+(D.state==='off'?' --frame-generation Off':'')+(D.off_state==='off'?'\n'+base+' --frame-generation Off':'');
+  const command='python3 tools/gauntlet/report.py OUT '+game+off+(D.cover&&S.some(s=>s.film||s.pictures)?' --stills':'')+(D.also?' --also-places tools/gauntlet/places-1.json':'');
+  return list([
+    D.small||D.has_data===false?'This copy includes the numbers and charts. The full report also has the source files.':'The data folder beside this page holds the picture times, screen summaries, usage samples and settings for each run.',
+    'Use your own game and a save beside a car. Use a different name for each run. Match the settings above and substitute your own run folders and films.',
+    'See tools/gauntlet/README.md for the recording steps and file formats.'
+  ])+`<pre>${esc(run)}\n${esc(command)}</pre>`
+}
+function details(){
+  $('#details').innerHTML=heading('Everything behind it')+
+    fold('fair','Is it a fair comparison?',fair(),limits+' '+(limits===1?'note':'notes'))+
+    fold('sure','How sure is it?',confidence())+
+    fold('how','How it is measured',methods())+
+    fold('numbers','All places in numbers',allNumbers())+
+    (D.off?fold('cost','Frame generation cost',cost()):'')+
+    fold('machine','Machine and build',machine())+
+    fold('flags','Every flag',`<div class="row"><input id="find" type="search" placeholder="Filter flags" aria-label="Filter flags">
+      <label ${S.length<2?'hidden':''}><input type="checkbox" id="only"> Only differences</label></div><div id="flagRows"></div>`)+
+    fold('runs','Runs','These 95% ranges cover variation within each run.'+runTable(S)+(D.off?secondHeading+runTable(D.off):''))+
+    fold('again','Data and how to repeat it',repeat());
+  $('#find').oninput=$('#only').onchange=flags;flags();
+  $('#chips a').onclick=()=>{$('#fair').open=true};
+  if(location.hash==='#fair')$('#fair').open=true
+}
+const observer='IntersectionObserver' in window&&!matchMedia('(prefers-reduced-motion:reduce)').matches?
+  new IntersectionObserver(items=>{
+    for(const {target,isIntersecting} of items)if(isIntersecting){
+      target.classList.add('grow');observer.unobserve(target)
+    }
+  }):null;
+function animate(selector){if(observer)all(selector).forEach(e=>observer.observe(e))}
+placeGrid(0);
+if(S.length>1)faster();
+slowest();
+smooth();
+extras();
+details();
+animate('.score,.figures,.moment');
+</script>
+</body>
+</html>

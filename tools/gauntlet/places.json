@@ -1,0 +1,148 @@
+{
+ "version": 2,
+ "places": [
+  {
+   "name": "fast-road",
+   "kind": "driving",
+   "weight": 0.1275,
+   "worst": false,
+   "clock": "13 0 0",
+   "weather": "am_mixed",
+   "what": "At midday, the drive brings new stretches of road into view.",
+   "seconds": 12.0,
+   "title": "Fast road",
+   "still": 3.6
+  },
+  {
+   "name": "hill-road",
+   "kind": "driving",
+   "weight": 0.1275,
+   "worst": false,
+   "clock": "15 8 0",
+   "weather": "am_mixed",
+   "what": "The afternoon drive opens up a long view across the hills.",
+   "seconds": 12.0,
+   "title": "Hill road",
+   "still": 5.4
+  },
+  {
+   "name": "streets",
+   "kind": "driving",
+   "weight": 0.1275,
+   "worst": false,
+   "clock": "13 19 0",
+   "weather": "am_mixed",
+   "what": "Midday traffic fills the streets through town.",
+   "seconds": 12.0,
+   "title": "Town streets",
+   "still": 3.6
+  },
+  {
+   "name": "west-dusk",
+   "kind": "driving",
+   "weight": 0.1275,
+   "worst": true,
+   "clock": "18 15 0",
+   "weather": "am_mixed",
+   "what": "Long shadows cross the road west of town.",
+   "seconds": 12.0,
+   "title": "West of town at dusk",
+   "still": 1.4
+  },
+  {
+   "name": "hill",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "16 20 0",
+   "weather": "am_mixed",
+   "what": "Low sun lights the hillside, plants and clouds above the site.",
+   "seconds": 12.0,
+   "title": "Building site hill",
+   "still": 7.2
+  },
+  {
+   "name": "lamps",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "4 0 0",
+   "weather": "am_mixed",
+   "what": "Street lamps cast shadows through the fog.",
+   "seconds": 12.0,
+   "title": "Street lamps at night",
+   "still": 5.4
+  },
+  {
+   "name": "storm",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "22 0 0",
+   "weather": "am_heavyrain",
+   "what": "Lights reflect off wet streets in heavy rain.",
+   "seconds": 12.0,
+   "title": "Rainy night downtown",
+   "still": 5.4
+  },
+  {
+   "name": "walk-high",
+   "kind": "on foot",
+   "weight": 0.09166666666666667,
+   "worst": false,
+   "clock": "17 13 0",
+   "weather": "am_mixed",
+   "what": "The path overlooks the valley in the afternoon.",
+   "seconds": 8.0,
+   "title": "Walk in the hills",
+   "still": 7.4
+  },
+  {
+   "name": "walk-day",
+   "kind": "on foot",
+   "weight": 0.09166666666666667,
+   "worst": false,
+   "clock": "13 12 0",
+   "weather": "am_mixed",
+   "what": "A short walk in the midday sun.",
+   "seconds": 8.0,
+   "title": "Midday walk",
+   "still": 2.4
+  },
+  {
+   "name": "walk-night",
+   "kind": "on foot",
+   "weight": 0.09166666666666667,
+   "worst": false,
+   "clock": "4 4 0",
+   "weather": "am_mixed",
+   "what": "Through the town's nightclub at four in the morning, when the guests have gone.",
+   "seconds": 8.0,
+   "title": "Nightclub after closing",
+   "still": 6.0
+  },
+  {
+   "name": "stand-easy",
+   "kind": "standing",
+   "weight": 0.1075,
+   "worst": false,
+   "clock": "8 56 0",
+   "weather": "am_mixed",
+   "what": "The camera stands in the open in morning light.",
+   "seconds": 8.0,
+   "title": "Quiet morning",
+   "still": 1.0
+  },
+  {
+   "name": "stand-dusk",
+   "kind": "standing",
+   "weight": 0.1075,
+   "worst": true,
+   "clock": "18 25 0",
+   "weather": "am_mixed",
+   "what": "The camera looks across the rocks as the sun sets.",
+   "seconds": 8.0,
+   "title": "Red rocks at dusk"
+  }
+ ]
+}

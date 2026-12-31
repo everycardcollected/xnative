@@ -1,0 +1,165 @@
+{
+ "version": 1,
+ "places": [
+  {
+   "name": "coast-road",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": false,
+   "clock": "17 52 0",
+   "weather": "am_mixed",
+   "what": "Fast open road in the evening sun",
+   "seconds": 12.0
+  },
+  {
+   "name": "fast-road",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": false,
+   "clock": "13 0 0",
+   "weather": "am_mixed",
+   "what": "Fastest drive of the route, midday: new country has to load",
+   "seconds": 12.0
+  },
+  {
+   "name": "hill-road",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": false,
+   "clock": "15 8 0",
+   "weather": "am_mixed",
+   "what": "Hill road in the afternoon: ground, plants, far view",
+   "seconds": 12.0
+  },
+  {
+   "name": "morning-road",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": false,
+   "clock": "8 13 0",
+   "weather": "am_mixed",
+   "what": "Fast road in the morning",
+   "seconds": 12.0
+  },
+  {
+   "name": "streets",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": false,
+   "clock": "13 19 0",
+   "weather": "am_mixed",
+   "what": "Town streets at midday, with traffic",
+   "seconds": 12.0
+  },
+  {
+   "name": "west-dusk",
+   "kind": "driving",
+   "weight": 0.085,
+   "worst": true,
+   "clock": "18 15 0",
+   "weather": "am_mixed",
+   "what": "West of the town at dusk: long shadows. The largest slow place of real play",
+   "seconds": 12.0
+  },
+  {
+   "name": "hill",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "16 20 0",
+   "weather": "am_mixed",
+   "what": "Over the hill in low sun: much ground, plants and clouds in one view",
+   "seconds": 12.0
+  },
+  {
+   "name": "lamps",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "4 0 0",
+   "weather": "am_mixed",
+   "what": "Night road under many street lamps: lamp shadows and lit fog",
+   "seconds": 12.0
+  },
+  {
+   "name": "downtown",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "17 45 0",
+   "weather": "am_mixed",
+   "what": "Downtown street before dusk: people, dense traffic, ray traced light on glass",
+   "seconds": 12.0
+  },
+  {
+   "name": "storm",
+   "kind": "driving",
+   "weight": 0,
+   "worst": true,
+   "clock": "22 0 0",
+   "weather": "am_heavyrain",
+   "what": "Downtown at night in heavy rain: wet roads, reflections, lamps",
+   "seconds": 12.0
+  },
+  {
+   "name": "walk-high",
+   "kind": "on foot",
+   "weight": 0.0917,
+   "worst": false,
+   "clock": "17 13 0",
+   "weather": "am_mixed",
+   "what": "Walking high above the land",
+   "seconds": 8.0
+  },
+  {
+   "name": "walk-day",
+   "kind": "on foot",
+   "weight": 0.0917,
+   "worst": false,
+   "clock": "13 12 0",
+   "weather": "am_mixed",
+   "what": "Walking at midday",
+   "seconds": 8.0
+  },
+  {
+   "name": "walk-night",
+   "kind": "on foot",
+   "weight": 0.0917,
+   "worst": false,
+   "clock": "4 4 0",
+   "weather": "am_mixed",
+   "what": "Walking in the town before dawn, many lamps",
+   "seconds": 8.0
+  },
+  {
+   "name": "stand-easy",
+   "kind": "standing",
+   "weight": 0.0717,
+   "worst": false,
+   "clock": "8 56 0",
+   "weather": "am_mixed",
+   "what": "Standing in the open in the morning: the easy end of play",
+   "seconds": 8.0
+  },
+  {
+   "name": "stand-night",
+   "kind": "standing",
+   "weight": 0.0717,
+   "worst": false,
+   "clock": "2 57 0",
+   "weather": "am_mixed",
+   "what": "Standing in the west at night",
+   "seconds": 8.0
+  },
+  {
+   "name": "stand-dusk",
+   "kind": "standing",
+   "weight": 0.0717,
+   "worst": false,
+   "clock": "18 25 0",
+   "weather": "am_mixed",
+   "what": "Standing in the hills at dusk: the dear end of standing",
+   "seconds": 8.0
+  }
+ ]
+}
