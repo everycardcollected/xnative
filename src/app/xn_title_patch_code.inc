@@ -1,0 +1,7 @@
+// Made by tools/title/gen.py from tools/title/patches.s. Do not edit.
+static const XnTpEdit kEdit_real_step[] = {
+    {0x222605a, 8, "\xc5\xfa\x10\x25\xe2\x37\x62\x04",
+     "\xc5\xfa\x10\x25\xfe\x15\x62\x04"},
+    {0x2226854, 8, "\xc5\xfa\x10\x0d\xe8\x2f\x62\x04",
+     "\xc5\xfa\x10\x0d\x04\x0e\x62\x04"},
+};
