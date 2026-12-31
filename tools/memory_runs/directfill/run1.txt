@@ -1,0 +1,178 @@
+Placed texture layouts on Apple M5 Pro
+order: L<level> <tile>x|y = which bit comes first, *tiles in a row, @start (hex). wrong: both places together, filled by the order of the first
+     order: L0 8x8x*1@0 L1 4x4x*1@200 L2 2x2x*1@280 L3 1x1x*1@300 L4 1x1x*1@380 L5 1x1x*1@400; size 480
+BC1        placed   32x32   x1 m6       87 blocks, fp=94de4d97, other place same, wrong 0 copied 0 sampled
+BC4        placed   32x32   x1 m6       87 blocks, fp=94de4d97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   32x32   x1 m6       87 blocks, fp=119f47e7, other place same, wrong 0 copied 0 sampled
+BC5        placed   32x32   x1 m6       87 blocks, fp=119f47e7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 8x8x*1@0 L1 4x4x*1@400 L2 2x2x*1@500 L3 1x1x*1@580 L4 1x1x*1@600 L5 1x1x*1@680; size 700
+BC7        placed   32x32   x1 m6       87 blocks, fp=119f47e7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 16x16x*1@0 L1 8x8x*1@800 L2 4x4x*1@a00 L3 2x2x*1@a80 L4 1x1x*1@b00 L5 1x1x*1@b80 L6 1x1x*1@c00; size c80
+BC1        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled
+BC4        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled
+BC5        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 16x16x*1@0 L1 8x8x*1@1000 L2 4x4x*1@1400 L3 2x2x*1@1500 L4 1x1x*1@1580 L5 1x1x*1@1600 L6 1x1x*1@1680; size 1700
+BC7        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*1@0 L1 16x16x*1@2000 L2 8x8x*1@2800 L3 4x4x*1@2a00 L4 2x2x*1@2a80 L5 1x1x*1@2b00 L6 1x1x*1@2b80 L7 1x1x*1@2c00; size 2c80
+BC1        placed  128x128  x1 m8     1367 blocks, fp=ed91ed97, other place same, wrong 0 copied 0 sampled
+BC4        placed  128x128  x1 m8     1367 blocks, fp=ed91ed97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  128x128  x1 m8     1367 blocks, fp=c6ebcfe7, other place same, wrong 0 copied 0 sampled
+BC5        placed  128x128  x1 m8     1367 blocks, fp=c6ebcfe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*1@0 L1 16x16x*1@4000 L2 8x8x*1@5000 L3 4x4x*1@5400 L4 2x2x*1@5500 L5 1x1x*1@5580 L6 1x1x*1@5600 L7 1x1x*1@5680; size 5700
+BC7        placed  128x128  x1 m8     1367 blocks, fp=c6ebcfe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*1@0 L1 32x32x*1@8000 L2 16x16x*1@a000 L3 8x8x*1@a800 L4 4x4x*1@aa00 L5 2x2x*1@aa80 L6 1x1x*1@ab00 L7 1x1x*1@ab80 L8 1x1x*1@ac00; size ac80
+BC1        placed  256x256  x1 m9     5463 blocks, fp=1b5ccd97, other place same, wrong 0 copied 0 sampled
+BC4        placed  256x256  x1 m9     5463 blocks, fp=1b5ccd97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  256x256  x1 m9     5463 blocks, fp=c3606fe7, other place same, wrong 0 copied 0 sampled
+BC5        placed  256x256  x1 m9     5463 blocks, fp=c3606fe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*2@0 L1 32x32x*1@10000 L2 16x16x*1@14000 L3 8x8x*1@15000 L4 4x4x*1@15400 L5 2x2x*1@15500 L6 1x1x*1@15580 L7 1x1x*1@15600 L8 1x1x*1@15680; size 15700
+BC7        placed  256x256  x1 m9     5463 blocks, fp=c3606fe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*2@0 L1 64x32x*1@20000 L2 32x32x*1@28000 L3 16x16x*1@2a000 L4 8x8x*1@2a800 L5 4x4x*1@2aa00 L6 2x2x*1@2aa80 L7 1x1x*1@2ab00 L8 1x1x*1@2ab80 L9 1x1x*1@2ac00; size 2ac80
+BC1        placed  512x512  x1 m10   21847 blocks, fp=493ccd97, other place same, wrong 0 copied 0 sampled
+BC4        placed  512x512  x1 m10   21847 blocks, fp=493ccd97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  512x512  x1 m10   21847 blocks, fp=478defe7, other place same, wrong 0 copied 0 sampled
+BC5        placed  512x512  x1 m10   21847 blocks, fp=478defe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*4@0 L1 32x32x*2@40000 L2 32x32x*1@50000 L3 16x16x*1@54000 L4 8x8x*1@55000 L5 4x4x*1@55400 L6 2x2x*1@55500 L7 1x1x*1@55580 L8 1x1x*1@55600 L9 1x1x*1@55680; size 55700
+BC7        placed  512x512  x1 m10   21847 blocks, fp=478defe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*4@0 L1 64x32x*2@80000 L2 64x32x*1@a0000 L3 32x32x*1@a8000 L4 16x16x*1@aa000 L5 8x8x*1@aa800 L6 4x4x*1@aaa00 L7 2x2x*1@aaa80 L8 1x1x*1@aab00 L9 1x1x*1@aab80 L10 1x1x*1@aac00; size aac80
+BC1        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled
+BC4        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled
+BC5        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*8@0 L1 32x32x*4@100000 L2 32x32x*2@140000 L3 32x32x*1@150000 L4 16x16x*1@154000 L5 8x8x*1@155000 L6 4x4x*1@155400 L7 2x2x*1@155500 L8 1x1x*1@155580 L9 1x1x*1@155600 L10 1x1x*1@155680; size 155700
+BC7        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*8@0 L1 64x32x*4@200000 L2 64x32x*2@280000 L3 64x32x*1@2a0000 L4 32x32x*1@2a8000 L5 16x16x*1@2aa000 L6 8x8x*1@2aa800 L7 4x4x*1@2aaa00 L8 2x2x*1@2aaa80 L9 1x1x*1@2aab00 L10 1x1x*1@2aab80 L11 1x1x*1@2aac00; size 2aac80
+BC1        placed 2048x2048 x1 m12  349527 blocks, fp=52bbcd97, other place same, wrong 0 copied 0 sampled
+BC4        placed 2048x2048 x1 m12  349527 blocks, fp=52bbcd97, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed 2048x2048 x1 m12  349527 blocks, fp=405aefe7, other place same, wrong 0 copied 0 sampled
+BC5        placed 2048x2048 x1 m12  349527 blocks, fp=405aefe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*16@0 L1 32x32x*8@400000 L2 32x32x*4@500000 L3 32x32x*2@540000 L4 32x32x*1@550000 L5 16x16x*1@554000 L6 8x8x*1@555000 L7 4x4x*1@555400 L8 2x2x*1@555500 L9 1x1x*1@555580 L10 1x1x*1@555600 L11 1x1x*1@555680; size 555700
+BC7        placed 2048x2048 x1 m12  349527 blocks, fp=405aefe7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 16x8x*1@0 L1 8x4x*1@400 L2 4x2x*1@500 L3 2x1x*1@580 L4 1x1x*1@600 L5 1x1x*1@680 L6 1x1x*1@700; size 780
+BC1        placed   64x32   x1 m7      173 blocks, fp=630f0947, other place same, wrong 0 copied 0 sampled
+BC4        placed   64x32   x1 m7      173 blocks, fp=630f0947, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   64x32   x1 m7      173 blocks, fp=201c451f, other place same, wrong 0 copied 0 sampled
+BC5        placed   64x32   x1 m7      173 blocks, fp=201c451f, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 16x8x*1@0 L1 8x4x*1@800 L2 4x2x*1@a00 L3 2x1x*1@a80 L4 1x1x*1@b00 L5 1x1x*1@b80 L6 1x1x*1@c00; size c80
+BC7        placed   64x32   x1 m7      173 blocks, fp=201c451f, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 8x32x*1@0 L1 4x16x*1@800 L2 2x8x*1@a00 L3 1x4x*1@a80 L4 1x2x*1@b00 L5 1x1x*1@b80 L6 1x1x*1@c00 L7 1x1x*1@c80; size d00
+BC1        placed   32x128  x1 m8      345 blocks, fp=032a94e7, other place same, wrong 0 copied 0 sampled
+BC4        placed   32x128  x1 m8      345 blocks, fp=032a94e7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   32x128  x1 m8      345 blocks, fp=a616bfcf, other place same, wrong 0 copied 0 sampled
+BC5        placed   32x128  x1 m8      345 blocks, fp=a616bfcf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 8x32x*1@0 L1 4x16x*1@1000 L2 2x8x*1@1400 L3 1x4x*1@1500 L4 1x2x*1@1580 L5 1x1x*1@1600 L6 1x1x*1@1680 L7 1x1x*1@1700; size 1780
+BC7        placed   32x128  x1 m8      345 blocks, fp=a616bfcf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x16x*1@0 L1 32x8x*1@2000 L2 16x4x*1@2800 L3 8x2x*1@2a00 L4 4x1x*1@2a80 L5 2x1x*1@2b00 L6 1x1x*1@2b80 L7 1x1x*1@2c00 L8 1x1x*1@2c80; size 2d00
+BC1        placed  256x64   x1 m9     1369 blocks, fp=f7dc1fe7, other place same, wrong 0 copied 0 sampled
+BC4        placed  256x64   x1 m9     1369 blocks, fp=f7dc1fe7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  256x64   x1 m9     1369 blocks, fp=0c4efecf, other place same, wrong 0 copied 0 sampled
+BC5        placed  256x64   x1 m9     1369 blocks, fp=0c4efecf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x16x*1@0 L1 32x8x*1@4000 L2 16x4x*1@5000 L3 8x2x*1@5400 L4 4x1x*1@5500 L5 2x1x*1@5580 L6 1x1x*1@5600 L7 1x1x*1@5680 L8 1x1x*1@5700; size 5780
+BC7        placed  256x64   x1 m9     1369 blocks, fp=0c4efecf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*8@0 L1 64x32x*4@80000 L2 64x32x*2@a0000 L3 64x16x*1@a8000 L4 32x8x*1@aa000 L5 16x4x*1@aa800 L6 8x2x*1@aaa00 L7 4x1x*1@aaa80 L8 2x1x*1@aab00 L9 1x1x*1@aab80 L10 1x1x*1@aac00 L11 1x1x*1@aac80; size aad00
+BC1        placed 2048x512  x1 m12   87385 blocks, fp=a7075fe7, other place same, wrong 0 copied 0 sampled
+BC4        placed 2048x512  x1 m12   87385 blocks, fp=a7075fe7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed 2048x512  x1 m12   87385 blocks, fp=a41e1ecf, other place same, wrong 0 copied 0 sampled
+BC5        placed 2048x512  x1 m12   87385 blocks, fp=a41e1ecf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*16@0 L1 32x32x*8@100000 L2 32x32x*4@140000 L3 64x16x*1@150000 L4 32x8x*1@154000 L5 16x4x*1@155000 L6 8x2x*1@155400 L7 4x1x*1@155500 L8 2x1x*1@155580 L9 1x1x*1@155600 L10 1x1x*1@155680 L11 1x1x*1@155700; size 155780
+BC7        placed 2048x512  x1 m12   87385 blocks, fp=a41e1ecf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x64x*1@0 L1 16x32x*1@4000 L2 8x16x*1@5000 L3 4x8x*1@5400 L4 2x4x*1@5500 L5 1x2x*1@5580 L6 1x1x*1@5600 L7 1x1x*1@5680; size 5700
+BC1        placed   96x160  x1 m8     1285 blocks, fp=83452cd7, other place same, wrong 0 copied 0 sampled
+BC4        placed   96x160  x1 m8     1285 blocks, fp=83452cd7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   96x160  x1 m8     1285 blocks, fp=713b5b7f, other place same, wrong 0 copied 0 sampled
+BC5        placed   96x160  x1 m8     1285 blocks, fp=713b5b7f, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*1@0 L1 16x32x*1@8000 L2 8x16x*1@a000 L3 4x8x*1@a800 L4 2x4x*1@aa00 L5 1x2x*1@aa80 L6 1x1x*1@ab00 L7 1x1x*1@ab80; size ac00
+BC7        placed   96x160  x1 m8     1285 blocks, fp=713b5b7f, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*2@0 L1 64x32x*1@10000 L2 32x16x*1@14000 L3 16x8x*1@15000 L4 8x4x*1@15400 L5 4x2x*1@15500 L6 1x1x*1@15580 L7 1x1x*1@15600 L8 1x1x*1@15680; size 15700
+BC1        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled
+BC4        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled
+BC5        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*3@0 L1 32x32x*2@18000 L2 32x16x*1@20000 L3 16x8x*1@22000 L4 8x4x*1@22800 L5 4x2x*1@22a00 L6 1x1x*1@22a80 L7 1x1x*1@22b00 L8 1x1x*1@22b80; size 22c00
+BC7        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*3@0 L1 64x32x*2@60000 L2 64x32x*1@88000 L3 32x32x*1@90000 L4 16x16x*1@92000 L5 8x8x*1@92800 L6 4x4x*1@92a00 L7 2x2x*1@92a80 L8 1x1x*1@92b00 L9 1x1x*1@92b80 L10 1x1x*1@92c00; size 92c80
+BC1        placed  768x1024 x1 m11   65539 blocks, fp=b52f06e7, other place same, wrong 0 copied 0 sampled, no whole rule
+BC4        placed  768x1024 x1 m11   65539 blocks, fp=b52f06e7, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC1
+BC3        placed  768x1024 x1 m11   65539 blocks, fp=c5e98bf7, other place same, wrong 0 copied 0 sampled, no whole rule
+BC5        placed  768x1024 x1 m11   65539 blocks, fp=c5e98bf7, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC3
+     order: L0 32x32x*6@0 L1 32x32x*3@c0000 L2 32x32x*2@f0000 L3 32x32x*1@104000 L4 16x16x*1@108000 L5 8x8x*1@109000 L6 4x4x*1@109400 L7 2x2x*1@109500 L8 1x1x*1@109580 L9 1x1x*1@109600 L10 1x1x*1@109680; size 109700
+BC7        placed  768x1024 x1 m11   65539 blocks, fp=c5e98bf7, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC3
+     order: L0 64x32x*4@0 L1 64x32x*2@80000 L2 64x32x*1@a0000 L3 32x32x*1@a8000 L4 16x16x*1@aa000 L5 8x8x*1@aa800 L6 4x4x*1@aaa00 L7 2x2x*1@aaa80 L8 1x1x*1@aab00 L9 1x1x*1@aab80; size aac00
+BC1        placed 1000x1000 x1 m10   83460 blocks, fp=8fa942dd, other place same, wrong 0 copied 0 sampled
+BC4        placed 1000x1000 x1 m10   83460 blocks, fp=8fa942dd, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed 1000x1000 x1 m10   83460 blocks, fp=0a26ee85, other place same, wrong 0 copied 0 sampled
+BC5        placed 1000x1000 x1 m10   83460 blocks, fp=0a26ee85, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*8@0 L1 32x32x*4@100000 L2 32x32x*2@140000 L3 32x32x*1@150000 L4 16x16x*1@154000 L5 8x8x*1@155000 L6 4x4x*1@155400 L7 2x2x*1@155500 L8 1x1x*1@155580 L9 1x1x*1@155600; size 155680
+BC7        placed 1000x1000 x1 m10   83460 blocks, fp=0a26ee85, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*6@0 L1 64x32x*3@90000 L2 64x32x*2@b4000 L3 64x32x*1@c8000 L4 32x16x*1@cc000 L5 16x8x*1@cd000 L6 8x4x*1@cd400 L7 4x2x*1@cd500 L8 2x1x*1@cd580 L9 1x1x*1@cd600 L10 1x1x*1@cd680; size cd700
+BC1        placed 1500x700  x1 m11   87703 blocks, fp=61974b6f, other place same, wrong 0 copied 0 sampled, no whole rule
+BC4        placed 1500x700  x1 m11   87703 blocks, fp=61974b6f, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC1
+BC3        placed 1500x700  x1 m11   87703 blocks, fp=180371d7, other place same, wrong 0 copied 0 sampled, no whole rule
+BC5        placed 1500x700  x1 m11   87703 blocks, fp=180371d7, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC3
+     order: L0 32x32x*12@0 L1 32x32x*6@120000 L2 32x32x*3@168000 L3 32x32x*2@184000 L4 32x16x*1@18c000 L5 16x8x*1@18e000 L6 8x4x*1@18e800 L7 4x2x*1@18ea00 L8 2x1x*1@18ea80 L9 1x1x*1@18eb00 L10 1x1x*1@18eb80; size 18ec00
+BC7        placed 1500x700  x1 m11   87703 blocks, fp=180371d7, other place same, wrong 0 copied 0 sampled, no whole rule, same as BC3
+     order: L0 16x16x*1@0 L1 8x8x*1@800 L2 4x4x*1@a00 L3 2x2x*1@a80 L4 1x1x*1@b00 L5 1x1x*1@b80 L6 1x1x*1@c00; next slice +c80; size 3e80
+BC1        placed   64x64   x5 m7     1715 blocks, fp=ed4d74c7, other place same, wrong 0 copied 0 sampled
+BC4        placed   64x64   x5 m7     1715 blocks, fp=ed4d74c7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed   64x64   x5 m7     1715 blocks, fp=572fd737, other place same, wrong 0 copied 0 sampled
+BC5        placed   64x64   x5 m7     1715 blocks, fp=572fd737, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 16x16x*1@0 L1 8x8x*1@1000 L2 4x4x*1@1400 L3 2x2x*1@1500 L4 1x1x*1@1580 L5 1x1x*1@1600 L6 1x1x*1@1680; next slice +1700; size 7300
+BC7        placed   64x64   x5 m7     1715 blocks, fp=572fd737, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*1@0 L1 16x16x*1@2000 L2 8x8x*1@2800 L3 4x4x*1@2a00 L4 2x2x*1@2a80 L5 1x1x*1@2b00 L6 1x1x*1@2b80 L7 1x1x*1@2c00; next slice +2c80; size de80
+BC1        placed  128x128  x5 m8     6835 blocks, fp=27d6a4c7, other place same, wrong 0 copied 0 sampled
+BC4        placed  128x128  x5 m8     6835 blocks, fp=27d6a4c7, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  128x128  x5 m8     6835 blocks, fp=37105537, other place same, wrong 0 copied 0 sampled
+BC5        placed  128x128  x5 m8     6835 blocks, fp=37105537, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*1@0 L1 16x16x*1@4000 L2 8x8x*1@5000 L3 4x4x*1@5400 L4 2x2x*1@5500 L5 1x1x*1@5580 L6 1x1x*1@5600 L7 1x1x*1@5680; next slice +8000; size 28000
+BC7        placed  128x128  x5 m8     6835 blocks, fp=37105537, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*2@0 L1 64x32x*1@20000 L2 32x32x*1@28000 L3 16x16x*1@2a000 L4 8x8x*1@2a800 L5 4x4x*1@2aa00 L6 2x2x*1@2aa80 L7 1x1x*1@2ab00 L8 1x1x*1@2ab80 L9 1x1x*1@2ac00; next slice +2c000; size b0000
+BC1        placed  512x512  x4 m10   87388 blocks, fp=9d645ad5, other place same, wrong 0 copied 0 sampled
+BC4        placed  512x512  x4 m10   87388 blocks, fp=9d645ad5, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  512x512  x4 m10   87388 blocks, fp=02f766b5, other place same, wrong 0 copied 0 sampled
+BC5        placed  512x512  x4 m10   87388 blocks, fp=02f766b5, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*4@0 L1 32x32x*2@40000 L2 32x32x*1@50000 L3 16x16x*1@54000 L4 8x8x*1@55000 L5 4x4x*1@55400 L6 2x2x*1@55500 L7 1x1x*1@55580 L8 1x1x*1@55600 L9 1x1x*1@55680; next slice +58000; size 160000
+BC7        placed  512x512  x4 m10   87388 blocks, fp=02f766b5, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 64x32x*2@0 L1 64x32x*1@10000 L2 32x16x*1@14000 L3 16x8x*1@15000 L4 8x4x*1@15400 L5 4x2x*1@15500 L6 1x1x*1@15580 L7 1x1x*1@15600 L8 1x1x*1@15680; next slice +18000; size 48000
+BC1        placed  300x200  x3 m9    15123 blocks, fp=dd9f3caf, other place same, wrong 0 copied 0 sampled
+BC4        placed  300x200  x3 m9    15123 blocks, fp=dd9f3caf, other place same, wrong 0 copied 0 sampled, same as BC1
+BC3        placed  300x200  x3 m9    15123 blocks, fp=38d39fa7, other place same, wrong 0 copied 0 sampled
+BC5        placed  300x200  x3 m9    15123 blocks, fp=38d39fa7, other place same, wrong 0 copied 0 sampled, same as BC3
+     order: L0 32x32x*3@0 L1 32x32x*2@18000 L2 32x16x*1@20000 L3 16x8x*1@22000 L4 8x4x*1@22800 L5 4x2x*1@22a00 L6 1x1x*1@22a80 L7 1x1x*1@22b00 L8 1x1x*1@22b80; next slice +24000; size 6c000
+BC7        placed  300x200  x3 m9    15123 blocks, fp=38d39fa7, other place same, wrong 0 copied 0 sampled, same as BC3
+BC1        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC1        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC1        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC1        placed   64x64   x1 m7      343 blocks, fp=4127bd97, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC1        placed   64x64   x1 m1      256 blocks, fp=33c005c5, other place same, wrong 0 copied 0 sampled | one mip: as the base
+BC7        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC7        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC7        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC7        placed   64x64   x1 m7      343 blocks, fp=259f4fe7, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC7        placed   64x64   x1 m1      256 blocks, fp=af53c5c5, other place same, wrong 0 copied 0 sampled | one mip: as the base
+BC1        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC1        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC1        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC1        placed  300x200  x1 m9     5041 blocks, fp=b43ac767, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC1        placed  300x200  x1 m1     3750 blocks, fp=1fd8de6d, other place same, wrong 0 copied 0 sampled | one mip: as the base
+BC7        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC7        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC7        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC7        placed  300x200  x1 m9     5041 blocks, fp=6447e6cf, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC7        placed  300x200  x1 m1     3750 blocks, fp=85f1b09d, other place same, wrong 0 copied 0 sampled | one mip: as the base
+BC1        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC1        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC1        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC1        placed 1024x1024 x1 m11   87383 blocks, fp=b977cd97, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC1        placed 1024x1024 x1 m1    65536 blocks, fp=8b4d9dc5, other place same, wrong 0 copied 0 sampled | one mip: as the base
+BC7        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled | R + view (base): as the base
+BC7        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled | R alone: as the base
+BC7        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled | no GPU optimisation: as the base
+BC7        placed 1024x1024 x1 m11   87383 blocks, fp=4d06efe7, other place same, wrong 0 copied 0 sampled | shared storage: as the base
+BC7        placed 1024x1024 x1 m1    65536 blocks, fp=21f99dc5, other place same, wrong 0 copied 0 sampled | one mip: as the base
+RGBA8      placed  256x256  x1 m9    87381 blocks, fp=1042115f, other place same, wrong 0 copied 0 sampled | R + view
+RGBA8      placed  256x256  x1 m9    87381 blocks, fp=1042115f, other place same, wrong 0 copied 0 sampled | R, no GPU optimisation
+RG32Uint   placed   64x64   x1 m7     5461 blocks, fp=6f04f87f, other place same, wrong 0 copied 0 sampled | twin of BC1, R + view: the same order
+RG32Uint   placed  512x128  x1 m10   87383 blocks, fp=1649804f, other place same, wrong 0 copied 0 sampled | twin of BC1, R + view: the same order
+RGBA32Uint placed   64x64   x1 m7     5461 blocks, fp=9138ec4f, other place same, wrong 0 copied 0 sampled | twin of BC7, R + view: the same order
+RGBA32Uint placed  512x128  x1 m10   87383 blocks, fp=6891d5f7, other place same, wrong 0 copied 0 sampled | twin of BC7, R + view: the same order
