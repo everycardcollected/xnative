@@ -1,0 +1,530 @@
+# Console vtable slot manifest. Source of truth; edit here, then run
+#   python3 tools/abi/gen_slot_manifest.py
+# which rewrites include/xn_slot_manifest.h and tools/abi/slot_recorder_schema.json.
+# `gen_slot_manifest.py --check` fails when either generated file is stale or when the bridge handles a slot
+# that this file does not admit.
+#
+# Evidence classes (field `ev`):
+#   TITLE   a call site in the title binaries (exe or guest BVH DLL) with its argument shape, from the static
+#           call-site map (exe RVAs "exe:", DLL RVAs "dll:"). The title was
+#           built with the title console ABI; this is the only evidence of that ABI we hold.
+#   LIVE    src/app/xnative_d3d12_bridge.inc handles the slot today (checked mechanically against the dispatchers).
+#   NAMEHINT the slot name as counted in the reference gen9 tables: a naming hint only, never a signature.
+# States: verified-handler (TITLE shape + LIVE decode + name agree, statically)
+#         unverified-handler (LIVE; called = "title" or "unproven")
+#         refuse (no handler: traps before typed dispatch with E_NOTIMPL + SLOT_UNKNOWN)
+# Any slot below nslots without an entry is an implicit refuse ("unknown").
+# args: "name:type@loc ..." with type u8|u32|u64|ptr|f32 and loc rcx|rdx|r8|r9|s4..s12 (stack argument index).
+
+schema = 1
+title_build = "console-gen9"
+name_hint_sdk = "console-gen9 (names only)"
+title_map = "title-callsite-map"
+
+[iface.dev]
+id = 0
+kind = "COM_KIND_D3D_DEV"
+name = "ID3D12Device11_XS"
+nslots = 160
+handler = "com_dispatch_d3d_dev"
+
+[iface.queue]
+id = 1
+kind = "COM_KIND_D3D_QUEUE"
+name = "ID3D12CommandQueue_XS"
+nslots = 64
+handler = "com_dispatch_d3d_queue"
+
+[iface.list]
+id = 2
+kind = "COM_KIND_D3D_LIST"
+name = "ID3D12GraphicsCommandList6_XS"
+nslots = 192
+handler = "com_dispatch_d3d_list"
+
+[iface.alloc]
+id = 3
+kind = "COM_KIND_D3D_ALLOC"
+name = "ID3D12CommandAllocator"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.fence]
+id = 4
+kind = "COM_KIND_D3D_FENCE"
+name = "ID3D12Fence"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.res]
+id = 5
+kind = "COM_KIND_D3D_RES"
+name = "ID3D12Resource"
+nslots = 32
+handler = "com_dispatch_d3d_child"
+
+[iface.heap]
+id = 6
+kind = "COM_KIND_D3D_HEAP"
+name = "ID3D12DescriptorHeap"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.memheap]
+id = 7
+kind = "COM_KIND_D3D_MEMHEAP"
+name = "ID3D12Heap"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.rs]
+id = 8
+kind = "COM_KIND_D3D_RS"
+name = "ID3D12RootSignature"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.pso]
+id = 9
+kind = "COM_KIND_D3D_PSO"
+name = "ID3D12PipelineState"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.cmdsig]
+id = 10
+kind = "COM_KIND_D3D_CMDSIG"
+name = "ID3D12CommandSignature"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.qheap]
+id = 11
+kind = "COM_KIND_D3D_QHEAP"
+name = "ID3D12QueryHeap"
+nslots = 16
+handler = "com_dispatch_d3d_child"
+
+[iface.blob]
+id = 12
+kind = "COM_KIND_D3D_BLOB"
+name = "ID3DBlob"
+nslots = 8
+handler = "com_dispatch_d3d_child"
+
+# Disagreements between the evidence sources.
+# `slots` = "iface:a,b-c;iface:..." ; every listed slot carries the tag (implicit refuse slots included).
+# `settle` says what a run has to show to decide it; one mismatch revokes the entry.
+[[dispute]]
+id = "D1"
+slots = "queue:20"
+issue = "ref-table PIXGpuCaptureNextFrame(this, Flags, name) vs live sret GetDesc(ret@rcx, this@rdx); no title call site"
+settle = "runtime census of queue 20 with RCX and RDX (sret vs this); a title-build header"
+
+[[dispute]]
+id = "D2"
+slots = "queue:28"
+issue = "ref-table GetDesc; live has no handler; no title call site"
+settle = "runtime census of queue 28 with RCX and RDX; any call, this-first or C-sret (ret@rcx, this@rdx), gets SLOT_UNKNOWN + E_NOTIMPL from the com_slot_trampoline pre-trap, before receiver validation"
+
+[[dispute]]
+id = "D3"
+slots = "queue:8,9,21,22,25,26,27,29,30,33,34,36,37"
+issue = "ref-table UpdateTileMappings, CopyTileMappings, PIXGpuBegin/EndCapture, SignalX, InvalidateGraphicsTLBX, KickoffX, CopyPageMappingsX, ClearPageMappingsX, SetHDRToneMapperX, Signal2X, EnableLiveDebuggingX, WaitX; unhandled; no title call sites"
+settle = "SLOT_UNKNOWN / SLOT_COUNT census; a title call to 34 or 37 is new work (Signal2X / WaitX)"
+
+[[dispute]]
+id = "D4"
+slots = "queue:23,24"
+issue = "ref-table SuspendX/ResumeX; live silent no-op; title calls 23 with (queue, EDX=0) and 24 with (queue), name unverified"
+settle = "whether 23's EDX matters: SDK signature vs call-site shape at exe:249009f / exe:24900b4; runtime census"
+
+[[dispute]]
+id = "D5"
+slots = "dev:67"
+issue = "ref-table DeserializeComputePipelineStateX; live treats 67 as PC CreatePipelineState(stream) with 86; title calls 67 at exe:24800d5 with a PS09 desc at node+0x18"
+settle = "title evidence sides with the reference name; separate handler; log what live does with the PS09 desc"
+
+[[dispute]]
+id = "D6"
+slots = "dev:70,71"
+issue = "ref-table CreatePlacedRaw{SRV,UAV}ViewX vs live CreatePlaced{SRV,UAV}(resDesc 56B, placedDesc 64B, dest)"
+settle = "compare live 56B/64B decoders with the title records (exe:4ecc81b wrapper; exe:a71ec7 0x20004 at +0x30)"
+
+[[dispute]]
+id = "D7"
+slots = "dev:74,75"
+issue = "ref-table RegisterPagePoolX/UnregisterPagePoolX; live silent no-op, pool_index out-param never written; title calls 74 at exe:1e6c2bb (VA, page_count, &pool_index); queue 31 depends on it"
+settle = "how live queue 31 resolves the pool without registration; runtime census of 74 with R8/R9 and the out-param"
+
+[[dispute]]
+id = "D8"
+slots = "dev:34,35,37,40"
+issue = "ref-table MakeResident, Evict, GetDeviceRemovedReason, SetStablePowerState; live no-op returning 0; no title call sites"
+settle = "runtime census (low risk)"
+
+[[dispute]]
+id = "D9"
+slots = "dev:68,69"
+issue = "ref-table GetGpuHardwareConfigurationX / SetDebugErrorFilterX; live stubs return 0; no title call sites"
+settle = "runtime census (name only, low risk)"
+
+[[dispute]]
+id = "D10"
+slots = "dev:101,108,119,127,132,133"
+issue = "device numbering past 83 unreliable in the reference slot count (Device9..11 not counted); live names 127 CreateCommittedResource3 and 133 CreatePlacedResourceX(barrier layout) in PC order"
+settle = "clean recount of Device1..Device11 inheritance; title shapes at exe:193e1b4 (127) and exe:1e8684c (133) match the live decode argument-for-argument"
+
+[[dispute]]
+id = "D11"
+slots = "list:107-125,126,127,128,130,131,132,133-138,140,141,143-148"
+issue = "list numbering past 107 by count only; 126-128 title shapes are state/object-binding extensions vs live RSSetShadingRate*; 131/132 title setup words (0xc280.., 0x20000.., 0, 0xffffffffff00) vs live SyncTop/BottomOfPipeX decoded as a full stage barrier"
+settle = "recount with deprecated entries; runtime census of 126-128, 131/132, 146, 148 args"
+
+[[dispute]]
+id = "D12"
+slots = ""
+doc_only = true
+issue = "include/gfx_d3d12_xs.h slot table is stale (queue 20 GetDesc, 28 trap, 31/34 traps; list 72 no-op, 74 trap)"
+settle = "retired as documentation; this manifest replaces it; live list 71-74 go to d3d_list_label_wait"
+
+[[dispute]]
+id = "D13"
+slots = "fence:12"
+issue = "ref-table Fence1 GetGpuAddressX vs live GetCpuAddressX; title: completion address X, direct caller unresolved"
+settle = "re-check fence slots; equal on console (CPU VA = GPU VA)"
+
+[[dispute]]
+id = "D14"
+slots = "list:71,72"
+issue = "title map labels 71/72 query/write-extension candidates: 71 (object, u32, 0, 0) at exe:2490030; 72 (address, u32, 0x800, flag@+0x20) at exe:2482b31; live decodes Write32/64BitValueBottomOfPipeX"
+settle = "runtime census of 71/72 args and the BOP flag word (timestamp bit)"
+
+[[dispute]]
+id = "D15"
+slots = "list:101"
+issue = "title passes explicit (2,1)/(2,0) in EDX/R8D at exe:50a6651 (stencil-extension candidate); live decodes DriverHintX(feature, value)"
+settle = "runtime census of 101 args; remaining arguments of the clear routine"
+
+[[dispute]]
+id = "D16"
+slots = "dev:55"
+issue = "title CreateDerivedGraphicsPipelineStateX(base PSO, patch count, patch*, IID, out) at exe:247a5c2 puts out at s5; live decodes a full graphics desc at RDX and writes the PSO to s4 (the IID slot)"
+settle = "runtime census of 55 args and post-call out-param; separate handler"
+
+[[dispute]]
+id = "D17"
+slots = "dev:61"
+issue = "live CreateSamplerX reads a 27-DWORD (108 B) desc; upstream reports an 84-byte variant for this title"
+settle = "caller record size at exe:12b9818; runtime census"
+
+# ---- Slots. Field order: slot, name, state, called, ev, title, sdk, args, op, flags, disputed, note.
+[slots]
+dev = [
+  { slot = 0, name = "QueryInterface", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:2481cd3 (console DXGI device IID, out)", args = "riid:ptr@rdx ppv:ptr@r8" },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:24787a4 248be42", args = "this:ptr@rcx:ignored" },
+  { slot = 3, name = "GetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "returns E_FAIL" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetNodeCount", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "CreateCommandQueue", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1e6c2ef 247878a (16-byte desc, queue IID, out)", sdk = "CreateCommandQueue", args = "desc:ptr@rdx riid:ptr@r8 ppv:ptr@r9" },
+  { slot = 9, name = "CreateCommandAllocator", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:17f6bcf 1f75d3a 2478b2d 2478c3b (type, IID, out)", sdk = "CreateCommandAllocator", args = "type:u32@rdx riid:ptr@r8:ignored ppv:ptr@r9" },
+  { slot = 10, name = "CreateGraphicsPipelineState", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreateGraphicsPipelineState" },
+  { slot = 11, name = "CreateComputePipelineState", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreateComputePipelineState" },
+  { slot = 12, name = "CreateCommandList", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreateCommandList" },
+  { slot = 13, name = "CheckFeatureSupport", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CheckFeatureSupport" },
+  { slot = 14, name = "CreateDescriptorHeap", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1c7453f 1cf32fa 1f75fb1 (desc, IID, out; CPU address tail at +0x10/+0x18 on 1cf32fa)", sdk = "CreateDescriptorHeap", args = "desc:ptr@rdx riid:ptr@r8:ignored ppv:ptr@r9" },
+  { slot = 15, name = "GetDescriptorHandleIncrementSize", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1c7456b ... 5cabb18 (heap type, UINT)", sdk = "GetDescriptorHandleIncrementSize", args = "type:u32@rdx" },
+  { slot = 16, name = "CreateRootSignature", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:fa0b34 dll:c388 (node, bytes, len, IID, out)", sdk = "CreateRootSignature", args = "node:u32@rdx blob:ptr@r8 len:u64@r9 riid:ptr@s4:ignored ppv:ptr@s5" },
+  { slot = 17, name = "CreateConstantBufferView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:6de03 247927a (desc, CPU handle)", sdk = "CreateConstantBufferView", args = "desc:ptr@rdx dest:u64@r8" },
+  { slot = 18, name = "CreateShaderResourceView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:164efb (res, view, CPU handle)", sdk = "CreateShaderResourceView", args = "res:ptr@rdx desc:ptr@r8 dest:u64@r9" },
+  { slot = 19, name = "CreateUnorderedAccessView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1647610 (res, counter, view, CPU handle)", sdk = "CreateUnorderedAccessView", args = "res:ptr@rdx counter:ptr@r8 desc:ptr@r9 dest:u64@s4" },
+  { slot = 20, name = "CreateRenderTargetView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:cc29e4 (res, desc, CPU handle)", sdk = "CreateRenderTargetView", args = "res:ptr@rdx desc:ptr@r8 dest:u64@r9" },
+  { slot = 21, name = "CreateDepthStencilView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:14a69e2 (res, desc, CPU handle)", sdk = "CreateDepthStencilView", args = "res:ptr@rdx desc:ptr@r8 dest:u64@r9" },
+  { slot = 22, name = "CreateSampler", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreateSampler" },
+  { slot = 23, name = "CopyDescriptors", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CopyDescriptors" },
+  { slot = 24, name = "CopyDescriptorsSimple", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:4ecc87e 4fd2bd6 4fd2c56 4fd2ce6 555ebf0 (n, dst, src, type)", sdk = "CopyDescriptorsSimple", args = "n:u32@rdx dst:u64@r8 src:u64@r9 type:u32@s4" },
+  { slot = 25, name = "GetResourceAllocationInfo", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:34413f 344182 1a0dce9 (C sret: out RCX, device RDX, mask, count, desc on stack)", sdk = "GetResourceAllocationInfo", args = "ret:ptr@rcx this:ptr@rdx mask:u32@r8 n:u32@r9 descs:ptr@s4" },
+  { slot = 26, name = "GetCustomHeapProperties", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:247870d 2478731 2478758 (C sret, node 1, heap type)", sdk = "GetCustomHeapProperties", args = "ret:ptr@rcx this:ptr@rdx:ignored node:u32@r8 type:u32@r9" },
+  { slot = 27, name = "CreateCommittedResource", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2481bce (hp, flags 0, desc, state 0x400, clear NULL, IID, out)", sdk = "CreateCommittedResource", args = "hp:ptr@rdx flags:u32@r8 desc:ptr@r9 state:u32@s4 clear:ptr@s5 riid:ptr@s6 ppv:ptr@s7" },
+  { slot = 28, name = "CreateHeap", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreateHeap" },
+  { slot = 29, name = "CreatePlacedResource", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreatePlacedResource" },
+  { slot = 34, name = "MakeResident", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "MakeResident", disputed = "D8", note = "no-op S_OK" },
+  { slot = 35, name = "Evict", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "Evict", disputed = "D8", note = "no-op S_OK" },
+  { slot = 36, name = "CreateFence", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1d0b2fa (initial 0, flags 1, IID, out)", sdk = "CreateFence", args = "initial:u64@rdx flags:u32@r8 riid:ptr@r9:ignored ppv:ptr@s4" },
+  { slot = 37, name = "GetDeviceRemovedReason", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetDeviceRemovedReason", disputed = "D8", note = "returns S_OK" },
+  { slot = 38, name = "GetCopyableFootprints", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetCopyableFootprints" },
+  { slot = 39, name = "CreateQueryHeap", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2481b2b ({type,count,node}, IID, out)", sdk = "CreateQueryHeap", args = "desc:ptr@rdx riid:ptr@r8:ignored ppv:ptr@r9" },
+  { slot = 40, name = "SetStablePowerState", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetStablePowerState", disputed = "D8", note = "no-op S_OK" },
+  { slot = 41, name = "CreateCommandSignature", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:247954e 247958a 24795c6 2479605 2479646 (desc, null root, IID, out)", sdk = "CreateCommandSignature", args = "desc:ptr@rdx root:ptr@r8 riid:ptr@r9:ignored ppv:ptr@s4" },
+  { slot = 43, name = "GetAdapterLuid", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetAdapterLuid", args = "ret:ptr@rcx this:ptr@rdx" },
+  { slot = 44, name = "CreatePlacedResourceX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CreatePlacedResourceX", note = "title placement goes to 133, not 44" },
+  { slot = 48, name = "CreateCommandQueueX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2478813 2478853 2478893 24788d3 (16-byte descX, IID, out)", sdk = "CreateCommandQueueX", args = "desc:ptr@rdx riid:ptr@r8 ppv:ptr@r9" },
+  { slot = 49, name = "SetDriverHintX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2478698 (0x11f, 1)", sdk = "SetDriverHintX", args = "feature:u32@rdx value:u64@r8" },
+  { slot = 50, name = "diagnostics X (unnamed)", state = "refuse", called = "title", ev = ["TITLE"], title = "exe:24745cf (after copying 0x80 bytes of diagnostic data; other args unproved)" },
+  { slot = 55, name = "CreateDerivedGraphicsPipelineStateX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:247a5c2 (base PSO, patch count, patch*, IID, out)", args = "base:ptr@rdx npatch:u32@r8 patches:ptr@r9 riid:ptr@s4 ppv:ptr@s5", disputed = "D16", note = "live: CreatePipelineStateX_Graphics1, ppv read at s4" },
+  { slot = 57, name = "DeserializeGraphicsPipelineStateX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:2477578 (PS09 desc, IID, out; negative result branch 247758b)", args = "desc:ptr@rdx:ignored riid:ptr@r8:ignored ppv:ptr@r9", note = "live: controlled E_NOTIMPL, *ppv = 0; title falls back" },
+  { slot = 60, name = "CreatePipelineStateX_GraphicsX", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 61, name = "CreateSamplerX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:12b9818 (desc, dest handle)", sdk = "CreateSamplerX", args = "desc:ptr@rdx dest:u64@r8", disputed = "D17" },
+  { slot = 62, name = "CreateComputePipelineStateX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:247fe66 dll:c4e1 (desc, ext, flags, IID, out)", sdk = "CreateComputePipelineStateX", args = "desc:ptr@rdx ext:ptr@r8 flags:u32@r9 riid:ptr@s4 ppv:ptr@s5" },
+  { slot = 67, name = "DeserializeComputePipelineStateX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:24800d5 (PS09 desc at node+0x18, IID, out)", sdk = "DeserializeComputePipelineStateX", args = "desc:ptr@rdx riid:ptr@r8 ppv:ptr@r9", disputed = "D5", note = "live: PC CreatePipelineState(stream), shared with 86" },
+  { slot = 68, name = "GetGpuHardwareConfigurationX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetGpuHardwareConfigurationX", disputed = "D9", note = "stub returns 0" },
+  { slot = 69, name = "SetDebugErrorFilterX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetDebugErrorFilterX", disputed = "D9", note = "stub returns 0" },
+  { slot = 70, name = "CreatePlacedRawShaderResourceViewX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:4d9de00 4d9f363 4e31cc5 4e3261e 4ecc81b 4eecc73 (raw resource words*, view words*, dest)", sdk = "CreatePlacedRawShaderResourceViewX", args = "res_words:ptr@rdx view_words:ptr@r8 dest:u64@r9", disputed = "D6" },
+  { slot = 71, name = "CreatePlacedRawUnorderedAccessViewX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:a71ed5 511f261 (two descriptor pointers, dest; 0x20004 at +0x30)", sdk = "CreatePlacedRawUnorderedAccessViewX", args = "res_words:ptr@rdx view_words:ptr@r8 dest:u64@r9", disputed = "D6" },
+  { slot = 73, name = "CreateCommandListX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:17f6d34 2478b71 2478c70 (desc, allocator, null PSO, IID, out)", sdk = "CreateCommandListX", args = "desc:ptr@rdx alloc:ptr@r8 pso:ptr@r9 riid:ptr@s4:ignored ppv:ptr@s5" },
+  { slot = 74, name = "RegisterPagePoolX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1e6c2bb (mapped VA, page_count, &pool_index at 71bfcc8; checked HRESULT, int3 at 1e6c2c5)", sdk = "RegisterPagePoolX", args = "va:u64@rdx pages:u32@r8 pool_index_out:ptr@r9", op = "page_pool_register", flags = ["silent-noop"], disputed = "D7" },
+  { slot = 75, name = "UnregisterPagePoolX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "UnregisterPagePoolX", args = "pool_index:u32@rdx", op = "page_pool_unregister", disputed = "D7", note = "no-op S_OK" },
+  { slot = 76, name = "CreateCommittedResourceX", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 78, name = "SetFrameIntervalX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:247abd8 (output NULL, period_us, latency, flags 0)", sdk = "SetFrameIntervalX", args = "output:ptr@rdx interval_us:u32@r8 periods:u32@r9 flags:u32@s4" },
+  { slot = 79, name = "ScheduleFrameEventX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2478de4 247abfc 24900e3 (event, offset, signals, flags)", sdk = "ScheduleFrameEventX", args = "type:u32@rdx offset_us:u32@r8 ancillary:ptr@r9 flags:u32@s4" },
+  { slot = 80, name = "WaitFrameEventX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2482405 2482448 2484637 (event, timeout, NULL, flags, &token)", sdk = "WaitFrameEventX", args = "type:u32@rdx timeout_ms:u32@r8 ancillary:ptr@r9 flags:u32@s4 token_out:ptr@s5" },
+  { slot = 81, name = "GetFrameStatisticsX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2482710 (token, mask 0x11100, count in/out, stats out)", sdk = "GetFrameStatisticsX", args = "token:u64@rdx:ignored types:u32@r8:ignored count:ptr@r9 stats:ptr@s4:ignored", note = "live returns S_FALSE, count 0" },
+  { slot = 86, name = "CreatePipelineState", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2479a87 (stream {Size, ptr}, IID, out)", sdk = "CreatePipelineState", args = "stream:ptr@rdx riid:ptr@r8 ppv:ptr@r9" },
+  { slot = 101, name = "CreateStateObject", state = "refuse", called = "title", ev = ["TITLE"], title = "exe:24813ef (desc type 3, StateObject IID, out)", disputed = "D10" },
+  { slot = 108, name = "GetResourceAllocationInfo2", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:abfda9 abfe07 (C sret: out, device, 1, 1, desc*, details* at s5)", args = "ret:ptr@rcx this:ptr@rdx mask:u32@r8 n:u32@r9 descs:ptr@s4 each:ptr@s5", disputed = "D10" },
+  { slot = 119, name = "diagnostic/inspection X (unnamed)", state = "refuse", called = "title", ev = ["TITLE"], title = "exe:247464e (global pointer, 0x80, 0)", disputed = "D10" },
+  { slot = 127, name = "CreateCommittedResource3", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:193e1b4 (hp, flags 8, desc, layout, clear, null, 0, null, IID, out)", args = "hp:ptr@rdx flags:u32@r8 desc:ptr@r9 layout:u32@s4 clear:ptr@s5 profile:ptr@s6 ncast:u32@s7 casts:ptr@s8 riid:ptr@s9 ppv:ptr@s10", disputed = "D10" },
+  { slot = 132, name = "diagnostic/setting X (unnamed)", state = "refuse", called = "title", ev = ["TITLE"], title = "exe:24745e4 (EDX = 3 after device 50)", disputed = "D10" },
+  { slot = 133, name = "CreatePlacedResourceX (barrier layout)", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:6dd85 193dff8 193e2d4 1e8684c 56f802b (mapped VA, desc, state, clear, IID, out)", args = "va:u64@rdx desc:ptr@r8 state:u32@r9 clear:ptr@s4 riid:ptr@s5 ppv:ptr@s6", disputed = "D10" },
+]
+
+queue = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:248bcc4 248bcd1 248bcde 248bceb 248bcf8", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "UpdateTileMappings", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "UpdateTileMappings", disputed = "D3" },
+  { slot = 9, name = "CopyTileMappings", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "CopyTileMappings", disputed = "D3" },
+  { slot = 10, name = "ExecuteCommandLists", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "ExecuteCommandLists", args = "count:u32@rdx lists:ptr@r8", op = "submit" },
+  { slot = 11, name = "PIXSetMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 12, name = "PIXBeginEvent", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 13, name = "PIXEndEvent", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 14, name = "PIXInsertGpuMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 15, name = "PIXInsertTimingMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 16, name = "Signal", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2482608 (fence*, UINT64 value)", sdk = "Signal", args = "fence:ptr@rdx value:u64@r8", op = "fence_signal" },
+  { slot = 17, name = "Wait", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "Wait", args = "fence:ptr@rdx value:u64@r8", op = "fence_wait" },
+  { slot = 18, name = "GetTimestampFrequency", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:24841a6 (UINT64 out)", sdk = "GetTimestampFrequency", args = "freq_out:ptr@rdx" },
+  { slot = 19, name = "GetClockCalibration", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetClockCalibration", args = "gpu_out:ptr@rdx cpu_out:ptr@r8" },
+  { slot = 20, name = "GetDesc", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIXGpuCaptureNextFrame", args = "ret:ptr@rcx this:ptr@rdx", disputed = "D1" },
+  { slot = 21, name = "PIXGpuBeginCapture", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "PIXGpuBeginCapture", disputed = "D3" },
+  { slot = 22, name = "PIXGpuEndCapture", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "PIXGpuEndCapture", disputed = "D3" },
+  { slot = 23, name = "SuspendX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:249009f (queue, EDX = 0)", sdk = "SuspendX", args = "arg:u32@rdx", flags = ["silent-noop"], disputed = "D4" },
+  { slot = 24, name = "ResumeX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:24900b4 (queue)", sdk = "ResumeX", flags = ["silent-noop"], disputed = "D4" },
+  { slot = 25, name = "SignalX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "SignalX", disputed = "D3" },
+  { slot = 26, name = "InvalidateGraphicsTLBX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "InvalidateGraphicsTLBX", disputed = "D3" },
+  { slot = 27, name = "KickoffX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "KickoffX", disputed = "D3" },
+  { slot = 28, name = "GetDesc", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "GetDesc", disputed = "D2" },
+  { slot = 29, name = "CopyPageMappingsX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "CopyPageMappingsX", disputed = "D3" },
+  { slot = 30, name = "ClearPageMappingsX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "ClearPageMappingsX", disputed = "D3" },
+  { slot = 31, name = "CopyPageMappingsBatchX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:f2cc7f (count, batch*, pool VA, pool DWORD, flags 0)", sdk = "CopyPageMappingsBatchX", args = "count:u32@rdx batches:ptr@r8 pool:u64@r9 pool_pages:u32@s4 flags:u32@s5", op = "page_map" },
+  { slot = 32, name = "PresentX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:24824c1 248b68a 248d847 (plane count, planes*, params*)", sdk = "PresentX", args = "nplanes:u32@rdx planes:ptr@r8 params:ptr@r9", op = "present" },
+  { slot = 33, name = "SetHDRToneMapperX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "SetHDRToneMapperX", disputed = "D3" },
+  { slot = 34, name = "Signal2X", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "Signal2X", op = "fence_signal", disputed = "D3" },
+  { slot = 35, name = "ExecuteCommandListsX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:24821dd 2482689 (count, list**, token qword, DWORD 3/0)", sdk = "ExecuteCommandLists2X", args = "count:u32@rdx lists:ptr@r8 token:u64@r9 flags:u32@s4", op = "submit" },
+  { slot = 36, name = "EnableLiveDebuggingX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "EnableLiveDebuggingX", disputed = "D3" },
+  { slot = 37, name = "WaitX", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "WaitX", op = "fence_wait", disputed = "D3" },
+]
+
+list = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:17f6d60 248bac4 ... 248bc9a", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "GetType", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetType" },
+  { slot = 9, name = "Close", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:17f6d48 2478bcd 2478cc2 (no args, HRESULT)", sdk = "Close", args = "this:ptr@rcx:ignored" },
+  { slot = 10, name = "Reset", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "Reset" },
+  { slot = 11, name = "ClearState", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "ClearState" },
+  { slot = 12, name = "DrawInstanced", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:bff03", sdk = "DrawInstanced", args = "vcount:u32@rdx icount:u32@r8 vfirst:u32@r9 ifirst:u32@s4" },
+  { slot = 13, name = "DrawIndexedInstanced", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:bfe71 2748d8 248cf8c", sdk = "DrawIndexedInstanced", args = "icount:u32@rdx instances:u32@r8 ifirst:u32@r9 vbase:u32@s4 instfirst:u32@s5" },
+  { slot = 14, name = "Dispatch", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:56b3f 13e415 dll:c72a 14f03", sdk = "Dispatch", args = "x:u32@rdx y:u32@r8 z:u32@r9" },
+  { slot = 15, name = "CopyBufferRegion", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:4f45fd 4f46b5 4f4ab9 fe547f 249073f", sdk = "CopyBufferRegion", args = "dst:ptr@rdx dst_off:u64@r8 src:ptr@r9 src_off:u64@s4 bytes:u64@s5" },
+  { slot = 16, name = "CopyTextureRegion", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CopyTextureRegion" },
+  { slot = 17, name = "CopyResource", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "CopyResource" },
+  { slot = 19, name = "ResolveSubresource", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "ResolveSubresource" },
+  { slot = 20, name = "IASetPrimitiveTopology", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:325ba", sdk = "IASetPrimitiveTopology", args = "topology:u32@rdx" },
+  { slot = 21, name = "RSSetViewports", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:33431", sdk = "RSSetViewports", args = "n:u32@rdx vps:ptr@r8" },
+  { slot = 22, name = "RSSetScissorRects", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:33403", sdk = "RSSetScissorRects", args = "n:u32@rdx rects:ptr@r8" },
+  { slot = 23, name = "OMSetBlendFactor", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:32a06", sdk = "OMSetBlendFactor", args = "factor:ptr@rdx" },
+  { slot = 24, name = "OMSetStencilRef", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:3299b", sdk = "OMSetStencilRef", args = "ref:u32@rdx" },
+  { slot = 25, name = "SetPipelineState", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:327b6 248c33b 248c72e dll:c5e4", sdk = "SetPipelineState", args = "pso:ptr@rdx" },
+  { slot = 26, name = "ResourceBarrier", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:bd97a7 ... 2490c81 dll:2171e", sdk = "ResourceBarrier", args = "n:u32@rdx barriers:ptr@r8" },
+  { slot = 28, name = "BeginQuery", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:4f55090 (heap, type, index)", args = "heap:ptr@rdx type:u32@r8 index:u32@r9", flags = ["silent-noop"] },
+  { slot = 29, name = "EndQuery", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:2482b99 (heap, type, index)", args = "heap:ptr@rdx type:u32@r8 index:u32@r9", flags = ["silent-noop"] },
+  { slot = 30, name = "ResolveQueryData", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:24843b0 2484434 (heap, type, first, count, dst, offset)", args = "heap:ptr@rdx type:u32@r8 first:u32@r9 count:u32@s4 dst:ptr@s5 dst_off:u64@s6", flags = ["silent-noop"] },
+  { slot = 31, name = "SetPredication", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 32, name = "SetDescriptorHeaps", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetDescriptorHeaps" },
+  { slot = 33, name = "SetComputeRootSignature", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:248c373 248c74a dll:c57a", sdk = "SetComputeRootSignature", args = "rs:ptr@rdx" },
+  { slot = 34, name = "SetGraphicsRootSignature", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:327c5", sdk = "SetGraphicsRootSignature", args = "rs:ptr@rdx" },
+  { slot = 35, name = "SetComputeRootDescriptorTable", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:248c465 248c825", sdk = "SetComputeRootDescriptorTable", args = "index:u32@rdx gpu_handle:u64@r8" },
+  { slot = 36, name = "SetGraphicsRootDescriptorTable", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:321ff 3223a", sdk = "SetGraphicsRootDescriptorTable", args = "index:u32@rdx gpu_handle:u64@r8" },
+  { slot = 37, name = "SetComputeRoot32BitConstant", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "dll:c6b2 148db 2089a ((2,0x4000,0), (0,index,0), (2,1,0))", sdk = "SetComputeRoot32BitConstant", args = "index:u32@rdx value:u32@r8 offset:u32@r9" },
+  { slot = 38, name = "SetGraphicsRoot32BitConstant", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetGraphicsRoot32BitConstant" },
+  { slot = 39, name = "SetComputeRoot32BitConstants", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:248c600 248c9b7", sdk = "SetComputeRoot32BitConstants", args = "index:u32@rdx n:u32@r8 data:ptr@r9 offset:u32@s4" },
+  { slot = 40, name = "SetGraphicsRoot32BitConstants", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:3246c", sdk = "SetGraphicsRoot32BitConstants", args = "index:u32@rdx n:u32@r8 data:ptr@r9 offset:u32@s4" },
+  { slot = 41, name = "SetComputeRootConstantBufferView", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetComputeRootConstantBufferView" },
+  { slot = 42, name = "SetGraphicsRootConstantBufferView", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetGraphicsRootConstantBufferView" },
+  { slot = 43, name = "SetComputeRootShaderResourceView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:248c528 248c8e5", sdk = "SetComputeRootShaderResourceView", args = "index:u32@rdx va:u64@r8" },
+  { slot = 44, name = "SetGraphicsRootShaderResourceView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:32321", sdk = "SetGraphicsRootShaderResourceView", args = "index:u32@rdx va:u64@r8" },
+  { slot = 45, name = "SetComputeRootUnorderedAccessView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:248c5a6 248c960 dll:c624 c667", sdk = "SetComputeRootUnorderedAccessView", args = "index:u32@rdx va:u64@r8" },
+  { slot = 46, name = "SetGraphicsRootUnorderedAccessView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:323e0", sdk = "SetGraphicsRootUnorderedAccessView", args = "index:u32@rdx va:u64@r8" },
+  { slot = 47, name = "IASetIndexBuffer", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:328b8", sdk = "IASetIndexBuffer", args = "view:ptr@rdx" },
+  { slot = 48, name = "IASetVertexBuffers", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:32960", sdk = "IASetVertexBuffers", args = "start:u32@rdx n:u32@r8 views:ptr@r9" },
+  { slot = 50, name = "OMSetRenderTargets", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:33311", sdk = "OMSetRenderTargets", args = "n:u32@rdx rtvs:ptr@r8 single:u8@r9 dsv:ptr@s4" },
+  { slot = 51, name = "ClearDepthStencilView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:50a64ad", sdk = "ClearDepthStencilView", args = "dsv:u64@rdx flags:u32@r8 depth:f32@xmm3 stencil:u8@s4 nrects:u32@s5 rects:ptr@s6" },
+  { slot = 52, name = "ClearRenderTargetView", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:50a62d8", sdk = "ClearRenderTargetView", args = "rtv:u64@rdx color:ptr@r8 nrects:u32@r9 rects:ptr@s4" },
+  { slot = 53, name = "ClearUnorderedAccessViewUint", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "ClearUnorderedAccessViewUint" },
+  { slot = 54, name = "ClearUnorderedAccessViewFloat", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "ClearUnorderedAccessViewFloat" },
+  { slot = 55, name = "DiscardResource", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "DiscardResource" },
+  { slot = 56, name = "PIXSetMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 57, name = "PIXBeginEvent", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 58, name = "PIXEndEvent", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 59, name = "PIXInsertGpuMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 60, name = "PIXInsertTimingMarker", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "PIX marker", note = "T0: 0 calls" },
+  { slot = 61, name = "ExecuteIndirect", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:94445 248cbba ... 555e976", sdk = "ExecuteIndirect", args = "sig:ptr@rdx max:u32@r8 args:ptr@r9 args_off:u64@s4 count:ptr@s5 count_off:u64@s6" },
+  { slot = 62, name = "CopyMemoryToMemoryX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:979699 (opaque ptr from object+0x50, GPU address, count/size, 0): named a candidate only", sdk = "CopyMemoryToMemoryX", args = "dst:u64@rdx src:u64@r8 bytes:u64@r9 flags:u32@s4" },
+  { slot = 69, name = "FlushPipelineX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "FlushPipelineX", op = "flush" },
+  { slot = 70, name = "OMSetDepthBoundsX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:33390 (two floats in XMM1/2)", sdk = "OMSetDepthBoundsX", args = "min:f32@xmm1 max:f32@xmm2" },
+  { slot = 71, name = "Write32BitValueBottomOfPipeX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2490030 4ed46a3 dll:f35a ... 102ed (object, u32, 0, 0)", sdk = "Write32BitValueBottomOfPipeX", args = "dst:u64@rdx value:u32@r8 flush:u32@r9 bop:u32@s4", op = "label32", disputed = "D14" },
+  { slot = 72, name = "Write64BitValueBottomOfPipeX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2482b31 6c6672 7d2192 (address, value, 0x800, flag@+0x20; flags 1 = GPU timestamp)", sdk = "Write64BitValueBottomOfPipeX", args = "dst:u64@rdx value:u64@r8 flush:u32@r9 bop:u32@s4", op = "label64", disputed = "D14" },
+  { slot = 73, name = "Wait32BitValueX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "dll:f2f4 f65d f9b6 fd23 1009b 10284 (R8D = 3 cmp, s4 = 0xffffffff mask)", sdk = "Wait32BitValueX", args = "addr:u64@rdx cmp:u32@r8 ref:u32@r9 mask:u32@s4 flags:u32@s5", op = "wait32" },
+  { slot = 74, name = "Wait64BitValueX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2484b0c 248ff7c (addr, 7 = GREATER_EQUAL, ref, flag 0/1)", sdk = "Wait64BitValueX", args = "addr:u64@rdx cmp:u32@r8 ref:u64@r9 flags:u32@s4", op = "wait64" },
+  { slot = 75, name = "SetPixelShaderDepthForceZOrderX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:3281a (one Boolean from object+0x55 bit 6)", sdk = "SetPixelShaderDepthForceZOrderX", args = "enable:u8@rdx", flags = ["silent-noop"] },
+  { slot = 80, name = "DispatchX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "dll:149ba 1525d 153b4 1d047 ((x,1,1,0x8020), (x,1,1,0x20))", sdk = "DispatchX", args = "x:u32@rdx y:u32@r8 z:u32@r9 flags:u32@s4" },
+  { slot = 85, name = "CopyTextureRegionX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:4f4574 4f4819 4f49b7 (dst*, x, y, z, src*, box*, flags)", sdk = "CopyTextureRegionX", args = "dst:ptr@rdx x:u32@r8 y:u32@r9 z:u32@s4 src:ptr@s5 box:ptr@s6 flags:u32@s7" },
+  { slot = 86, name = "CopyResourceX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:4f4b4c 248c293 (dst, src, flags 0 / 0x10)", sdk = "CopyResourceX", args = "dst:ptr@rdx src:ptr@r8 flags:u32@r9" },
+  { slot = 90, name = "builder extension X (unnamed)", state = "refuse", called = "title", ev = ["TITLE"], title = "dll:e836 (R8D = 0, final-entry Boolean in R9B)" },
+  { slot = 100, name = "DispatchMeshX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "DispatchMeshX" },
+  { slot = 101, name = "DriverHintX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:50a6651 50a666a ((2,1) / (2,0) in EDX/R8D)", sdk = "DriverHintX", args = "feature:u32@rdx value:u64@r8", disputed = "D15" },
+  { slot = 126, name = "RSSetShadingRate", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:32638 (count/selector, packed bytes*)", args = "a:u64@rdx b:ptr@r8", disputed = "D11" },
+  { slot = 127, name = "RSSetShadingRateImage", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:57629 248c1a0 (one nullable object pointer)", args = "obj:ptr@rdx", disputed = "D11" },
+  { slot = 128, name = "RSSetShadingRateX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:248c215 (pointer to {1, packed color})", args = "p:ptr@rdx", disputed = "D11" },
+  { slot = 129, name = "DispatchMesh", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:555e799 (groupX, 1, 1)", sdk = "DispatchMesh", args = "x:u32@rdx y:u32@r8 z:u32@r9" },
+  { slot = 131, name = "SyncTopOfPipeX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:1560994 2478bbf 2478cb4 ((0xc280|0xc3c0|0xc380, 0x20000|0x80020000, 0, 0xffffffffff00))", sdk = "SyncTopOfPipeX", args = "a:u64@rdx b:u64@r8 c:u64@r9 d:u64@s4", op = "sync_top", disputed = "D11", note = "live: full stage barrier" },
+  { slot = 132, name = "SyncBottomOfPipeX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2478b9e 2478c93 ((0x700000|0x100000, 0, 0, 0xffffffffff00))", sdk = "SyncBottomOfPipeX", args = "a:u64@rdx b:u64@r8 c:u64@r9 d:u64@s4", op = "sync_bottom", disputed = "D11", note = "live: full stage barrier" },
+  { slot = 139, name = "ResetX", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:2474cce (allocator*, 0, 0)", sdk = "ResetX", args = "alloc:ptr@rdx pso:ptr@r8 flags:u32@r9" },
+  { slot = 142, name = "OMSetSampleMaskX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE", "NAMEHINT"], title = "exe:329e3 (one argument from context +0x12360; name unverified)", sdk = "OMSetSampleMaskX", args = "mask:u64@rdx" },
+  { slot = 146, name = "Barrier (groups)", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:3210d 4da61d1 dll:ea99 ... 1f260 (group count, groups*)", args = "ngroups:u32@rdx groups:ptr@r8", disputed = "D11" },
+  { slot = 148, name = "AllocateFromCommandAllocatorX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "dll:114af 14afb 1ce9e 20ed6 (bytes, alignment) -> RAX", args = "bytes:u64@rdx align:u64@r8", disputed = "D11" },
+]
+
+alloc = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:17f6c65 1f75e20 248bada ... 248bcb0", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "Reset", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 9, name = "SetCustomAllocationCallbackX", state = "unverified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:1884fe 2474b5e (callback, context)", args = "callback:ptr@rdx context:ptr@r8", flags = ["silent-noop"] },
+]
+
+fence = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:1d0b332 108668", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "GetCompletedValue", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetCompletedValue", note = "title map: direct fence callers unresolved" },
+  { slot = 9, name = "SetEventOnCompletion", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "SetEventOnCompletion", args = "value:u64@rdx event:u64@r8", op = "fence_wait", note = "title map: direct fence callers unresolved" },
+  { slot = 10, name = "Signal", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "Signal", args = "value:u64@rdx", op = "fence_signal", note = "title map: direct fence callers unresolved" },
+  { slot = 11, name = "GetCreationFlags", state = "refuse", called = "none", ev = ["NAMEHINT"], sdk = "GetCreationFlags" },
+  { slot = 12, name = "GetCpuAddressX", state = "unverified-handler", called = "unproven", ev = ["LIVE", "NAMEHINT"], sdk = "GetGpuAddressX", disputed = "D13" },
+]
+
+res = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:247321f 108668", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "Map", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "title map: direct methods unresolved" },
+  { slot = 9, name = "Unmap", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "title map: direct methods unresolved" },
+  { slot = 10, name = "GetDesc", state = "unverified-handler", called = "unproven", ev = ["LIVE"], args = "ret:ptr@rcx this:ptr@rdx", note = "C sret" },
+  { slot = 11, name = "GetGPUVirtualAddress", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 14, name = "GetHeapProperties", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
+
+heap = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:108668 (receiver proven via 248b50b / 248b52e)", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 8, name = "GetDesc", state = "unverified-handler", called = "unproven", ev = ["LIVE"], args = "ret:ptr@rcx this:ptr@rdx", note = "C sret" },
+  { slot = 9, name = "GetCPUDescriptorHandleForHeapStart", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:1c74559 1cf3358 1f75fcb 2478f5a 2478f97 (64-bit scalar in RAX)", args = "this:ptr@rcx:ignored" },
+  { slot = 10, name = "GetGPUDescriptorHandleForHeapStart", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:1cf3392 (UINT64 in RAX)", args = "this:ptr@rcx:ignored" },
+]
+
+memheap = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 8, name = "GetDesc", state = "unverified-handler", called = "unproven", ev = ["LIVE"], args = "ret:ptr@rcx this:ptr@rdx", note = "C sret" },
+]
+
+rs = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
+
+pso = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:247a09e (cached base PSO reused)", args = "this:ptr@rcx:ignored" },
+  { slot = 2, name = "Release", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
+
+cmdsig = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:248b822 248b82f 248b83c 248b849 248b856", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
+
+qheap = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "verified-handler", called = "title", ev = ["TITLE", "LIVE"], title = "exe:2481bec (failure cleanup after device 39)", args = "this:ptr@rcx:ignored" },
+  { slot = 4, name = "SetPrivateData", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 5, name = "SetPrivateDataInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 6, name = "SetName", state = "unverified-handler", called = "unproven", ev = ["LIVE"], note = "no-op S_OK" },
+  { slot = 7, name = "GetDevice", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
+
+blob = [
+  { slot = 0, name = "QueryInterface", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 1, name = "AddRef", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 2, name = "Release", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 3, name = "GetBufferPointer", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+  { slot = 4, name = "GetBufferSize", state = "unverified-handler", called = "unproven", ev = ["LIVE"] },
+]
