@@ -452,7 +452,7 @@ static void linear_find_run_no_straddle(void) {
   }
 }
 
-static void linear_binding_live_gta6_32mib_extents(void) {
+static void linear_binding_live_32mib_extents(void) {
   // Two cases from the game's linear heap at 0x8e0b8c0000: 1) 0x8e2a89b200 (256x256 RG32F, 512 KiB, 9 pages: phys 7933..7941) crossed 7936 = 31 * 256
   // (16 MiB Ext 30|31) 2) 0x8eb08a9a00 (4096x64 R8U,   256 KiB, 5 pages: phys 42238..42242) crossed 42240 = 165 * 256 (16 MiB Ext 164|165)
   MemLinPage pg9[9], pg5[5];
@@ -525,7 +525,7 @@ int main(void) {
     {"linear_pitch_fmt41_4096x1", linear_pitch_fmt41_4096x1},
     {"linear_elig_negative_controls", linear_elig_negative_controls},
     {"linear_find_run_no_straddle", linear_find_run_no_straddle},
-    {"linear_binding_live_gta6_32mib_extents", linear_binding_live_gta6_32mib_extents},
+    {"linear_binding_live_32mib_extents", linear_binding_live_32mib_extents},
     {"linear_binding_pin_reports_aliased", linear_binding_pin_reports_aliased},
   };
   for (size_t i = 0; i < sizeof t / sizeof *t; i++) {

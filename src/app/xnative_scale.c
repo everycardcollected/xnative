@@ -288,7 +288,7 @@ float xnScaleSceneBias(const XnScaleConfig *cfg) {
 
 uint32_t xnScaleConfigurePlanes(XnScaleConfig *cfg, uint32_t console_mode) {
   if (!cfg || console_mode != 0x64u) return 0;
-  // Balanced targets a 1080p scene with a separate 4K HUD (GTA 6 Series X UI
+  // Balanced targets a 1080p scene with a separate 4K HUD (the game's Series X UI
   // draws at 4K coordinates on t1). Respect explicit displays, including 4K (one plane), and the
   // other presets' FG default.
   if (!cfg->display_res_set) {

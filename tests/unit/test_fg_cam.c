@@ -742,7 +742,7 @@ static void check_math(void) {
 
 // Values recorded from the game: fy, jitter, prevViewProj with the frame's jitter, the tile step (-42,91)->(-41,90); a fixed point of the world moves
 // less than 0.01 px, a jump of more than 10 m a frame starts anew, quick_check, reset_history
-static void build_cb_gta6(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, const Pose *cur, const double jndc[2],
+static void build_cb_game(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, const Pose *cur, const double jndc[2],
                           const Pose *prev, const Lens *prevL) {
   memset(cb, 0xcd, XN_FG_CAM_CB_MAX_BYTES);
   double R[3][3], c[3], P[16], V[16], Vi[16], VP[16], PVP[16];
@@ -752,11 +752,11 @@ static void build_cb_gta6(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, con
   cam_proj(L, rev, jndc[0], jndc[1], P);
   const int16_t tx = (int16_t)floor(c[0] / 32.0), ty = (int16_t)floor(c[1] / 32.0);
   const float wo[3] = {(float)(c[0] - 32.0 * tx), (float)(c[1] - 32.0 * ty), (float)c[2]};
-  vcr_of(R, V);   // live GTA6 vt = (0,0,0)
+  vcr_of(R, V);   // live vt = (0,0,0)
   xn_fg_m4d_mul(P, V, VP);
   (void)xn_fg_m4d_inverse(V, Vi);
   if (prev) {
-    // GTA6 builds prevViewProj with P_{t-1} carrying CURRENT frame jitter jndc (so prevNDC - curNDC cancels jitter).
+    // the game builds prevViewProj with P_{t-1} carrying CURRENT frame jitter jndc (so prevNDC - curNDC cancels jitter).
     double Rp[3][3], cp[3], Pp[16], M[16];
     const Lens *pL = prevL ? prevL : L;
     cam_rot(pL, prev, Rp);
@@ -784,12 +784,12 @@ static void build_cb_gta6(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, con
   put_m4(cb, XN_FG_CAM_CB_PREV_VP, PVP);
 }
 
-static void check_live_gta6_r86_68(void) {
+static void check_live_r86_68(void) {
   // Camera parameters from the game: fy=2.65180 & fy=3.32958, hand=-1, reverse-Z zn=1, 1120x624, 16:9.
   const double fov_play = 2.0 * atan(1.0 / 2.65180);
   const double fov_cut  = 2.0 * atan(1.0 / 3.32958);
-  const Lens Lplay = {"gta6-r86-68-play", 0, 1, 0, 1, 0, fov_play, 0.15, 10000.0, 16.0 / 9.0, 1120, 624, 10000.0f};
-  const Lens Lcut  = {"gta6-r86-68-cut",  0, 1, 0, 1, 0, fov_cut,  0.15, 10000.0, 16.0 / 9.0, 1120, 624, 10000.0f};
+  const Lens Lplay = {"game-r86-68-play", 0, 1, 0, 1, 0, fov_play, 0.15, 10000.0, 16.0 / 9.0, 1120, 624, 10000.0f};
+  const Lens Lcut  = {"game-r86-68-cut",  0, 1, 0, 1, 0, fov_cut,  0.15, 10000.0, 16.0 / 9.0, 1120, 624, 10000.0f};
   // Subpixel jitter in normalized device coordinates.
   static const double kLiveJit[8][2] = {
     { 0.0,       0.0      },
@@ -818,7 +818,7 @@ static void check_live_gta6_r86_68(void) {
   int saw_tile_cross = 0;
   for (int i = 0; i < 8; i++) {
     uint8_t cb[XN_FG_CAM_CB_MAX_BYTES];
-    build_cb_gta6(cb, &Lplay, &ps[i], kLiveJit[i], i ? &ps[i - 1] : NULL, &Lplay);
+    build_cb_game(cb, &Lplay, &ps[i], kLiveJit[i], i ? &ps[i - 1] : NULL, &Lplay);
     if (g_mut == 3 && i == 2) put_f(cb, XN_FG_CAM_CB_VP + 12, NAN);
     XnFgCamFfx ffx;
     memset(&ffx, 0, sizeof ffx);
@@ -830,16 +830,16 @@ static void check_live_gta6_r86_68(void) {
     ffx.render_w = Lplay.w;
     ffx.render_h = Lplay.h;
     ffx.depth_reversed = 1;
-    // Quick check must accept valid GTA6 CB (when uncorrupted).
-    if (!g_mut) CHECK(xn_fg_cam_quick_check(cb, sizeof cb) == 1, "quick_check live GTA6 f=%d", i);
+    // Quick check must accept valid the game CB (when uncorrupted).
+    if (!g_mut) CHECK(xn_fg_cam_quick_check(cb, sizeof cb) == 1, "quick_check live f=%d", i);
     XnFgCamCbStats s;
     int nr = -1;
     const int v = validate_m(&st, cb, sizeof cb, &ffx, 0, (uint64_t)i + 1u, &mats[i], &nr, &s);
-    CHECK(v == 1 && mats[i].reject_mask == 0u, "live GTA6 f=%d rejected 0x%x (pvp=%.2e)", i, mats[i].reject_mask,
+    CHECK(v == 1 && mats[i].reject_mask == 0u, "live f=%d rejected 0x%x (pvp=%.2e)", i, mats[i].reject_mask,
           (double)s.prev_closure);
     if (!v) continue;
-    CHECK(nr == (i == 0), "live GTA6 f=%d unexpected reset nr=%d (tile=%d,%d)", i, nr, s.tile_x, s.tile_y);
-    CHECK(mats[i].view_to_clip[8] == 0.0f && mats[i].view_to_clip[9] == 0.0f, "live GTA6 f=%d unstripped jitter", i);
+    CHECK(nr == (i == 0), "live f=%d unexpected reset nr=%d (tile=%d,%d)", i, nr, s.tile_x, s.tile_y);
+    CHECK(mats[i].view_to_clip[8] == 0.0f && mats[i].view_to_clip[9] == 0.0f, "live f=%d unstripped jitter", i);
     if (i == 2) CHECK(s.tile_x == -42 && s.tile_y == 91, "pre-cross tile %d,%d", s.tile_x, s.tile_y);
     if (i == 3) {
       CHECK(s.tile_x == -41 && s.tile_y == 90, "post-cross tile %d,%d", s.tile_x, s.tile_y);
@@ -847,7 +847,7 @@ static void check_live_gta6_r86_68(void) {
     }
     if (i > 0) {
       // With the frame's own jitter in C5, pvp must be < 1e-5 (1.38e-3 without it at yaw=0).
-      CHECK(s.prev_checked && s.prev_closure < 1e-5f, "live GTA6 f=%d pvp=%.2e (want <1e-5)", i, (double)s.prev_closure);
+      CHECK(s.prev_checked && s.prev_closure < 1e-5f, "live f=%d pvp=%.2e (want <1e-5)", i, (double)s.prev_closure);
       max_pvp = fmax(max_pvp, (double)s.prev_closure);
       double oc[3], op[3];
       out_cam_pos(&mats[i], oc);
@@ -856,7 +856,7 @@ static void check_live_gta6_r86_68(void) {
         max_step_err = fmax(max_step_err, fabs((oc[k] - op[k]) - (ps[i].pos[k] - ps[i - 1].pos[k])));
     }
   }
-  CHECK(saw_tile_cross && max_step_err < 1e-4, "live GTA6 tile cross=%d step_err=%.2e m", saw_tile_cross, max_step_err);
+  CHECK(saw_tile_cross && max_step_err < 1e-4, "live tile cross=%d step_err=%.2e m", saw_tile_cross, max_step_err);
 
   // A point of the world, reprojected: < 0.01 output px in ordinary motion (pair 1->2) and over the tile border (pair 2->3), with the very
   // worldToViewMatrix and viewToClipMatrix that MTL4FXFrameInterpolator is given.
@@ -871,7 +871,7 @@ static void check_live_gta6_r86_68(void) {
     XnFgCamReproj rp;
     CHECK(xn_fg_cam_reproj_init(&rp, mats[t].view_to_clip, mats[t].world_to_view,
                                 mats[t - 1].view_to_clip, mats[t - 1].world_to_view, Lplay.w, Lplay.h),
-          "live GTA6 reproj init pair %d", t);
+          "live reproj init pair %d", t);
     double pair_max = 0.0;
     for (uint32_t gy = 32; gy < Lplay.h; gy += 48)
       for (uint32_t gx = 32; gx < Lplay.w; gx += 64) {
@@ -879,12 +879,12 @@ static void check_live_gta6_r86_68(void) {
         double mv_exact[2];
         float d, pred[2];
         exact_mv(&Lplay, &ps[t], &ps[t - 1], gx, gy, dist, 0, &d, mv_exact);
-        CHECK(reproj_m(&rp, gx, gy, d, pred), "live GTA6 reproj %u,%u", gx, gy);
+        CHECK(reproj_m(&rp, gx, gy, d, pred), "live reproj %u,%u", gx, gy);
         const float exf[2] = {(float)mv_exact[0], (float)mv_exact[1]};
         const double err = xn_fg_cam_mv_residual_out(pred, exf, m2o);
         pair_max = fmax(pair_max, err);
       }
-    CHECK(pair_max < 0.01, "live GTA6 pair %d reprojection max=%.4f out px (want <0.01)", t, pair_max);
+    CHECK(pair_max < 0.01, "live pair %d reprojection max=%.4f out px (want <0.01)", t, pair_max);
     max_reproj_out = fmax(max_reproj_out, pair_max);
   }
 
@@ -892,7 +892,7 @@ static void check_live_gta6_r86_68(void) {
   {
     const Pose p149 = {{-1318.210, 2880.515, 11.394}, 0.5, -0.02};
     uint8_t cb[XN_FG_CAM_CB_MAX_BYTES];
-    build_cb_gta6(cb, &Lcut, &p149, kLiveJit[7], NULL, NULL);
+    build_cb_game(cb, &Lcut, &p149, kLiveJit[7], NULL, NULL);
     XnFgCamFfx ffx;
     memset(&ffx, 0, sizeof ffx);
     ffx.cam_near = (float)Lcut.znear; ffx.cam_far = Lcut.ffx_far;
@@ -910,7 +910,7 @@ static void check_live_gta6_r86_68(void) {
 
     // Unhinted teleport (> 10 m/frame, consistent prevViewProj): must re-anchor cleanly & set need_reset=1.
     const Pose p_tele = {{-1293.210, 2880.515, 11.394}, 0.5, -0.02};   // +25 m single-frame jump
-    build_cb_gta6(cb, &Lcut, &p_tele, kLiveJit[3], &p149, &Lcut);
+    build_cb_game(cb, &Lcut, &p_tele, kLiveJit[3], &p149, &Lcut);
     ffx.jitter[0] = (float)(0.5 * kLiveJit[3][0] * Lcut.w);
     ffx.jitter[1] = (float)(-0.5 * kLiveJit[3][1] * Lcut.h);
     const uint64_t re1 = st.reanchors, tp1 = st.teleports;
@@ -928,7 +928,7 @@ static void check_live_gta6_r86_68(void) {
     xn_fg_cam_state_reset_history(&st);
     CHECK(!st.has_prev && !st.has_anchor && !st.last_fed_valid && st.frames_ok == ok_before, "state_reset_history");
     uint8_t cb[XN_FG_CAM_CB_MAX_BYTES];
-    build_cb_gta6(cb, &Lplay, &ps[0], kLiveJit[0], NULL, NULL);
+    build_cb_game(cb, &Lplay, &ps[0], kLiveJit[0], NULL, NULL);
     CHECK(xn_fg_cam_quick_check(cb, sizeof cb) == 1, "quick_check valid");
     CHECK(xn_fg_cam_quick_check(NULL, sizeof cb) == 0, "quick_check NULL");
     CHECK(xn_fg_cam_quick_check(cb, XN_FG_CAM_CB_MIN_BYTES - 1u) == 0, "quick_check short");
@@ -946,14 +946,14 @@ static void check_live_gta6_r86_68(void) {
   }
   // prevViewProj built from the buffer's worldOrigin and this frame's jitter must close to < 1e-6 at 960x544 with the largest jitter (1.84e-3 NDC).
   if (!g_mut) {
-    const Lens L960 = {"gta6-960x544-jit", 0, 1, 0, 1, 0, fov_play, 0.15, 10000.0, 16.0 / 9.0, 960, 544, 10000.0f};
+    const Lens L960 = {"game-960x544-jit", 0, 1, 0, 1, 0, fov_play, 0.15, 10000.0, 16.0 / 9.0, 960, 544, 10000.0f};
     const Pose p0 = {{-1348.75, 2930.0, 31.75}, 0.0, 0.0};   // exact dyadic binary floats -> zero wo quantization
     const Pose p1 = {{-1348.25, 2930.0, 31.75}, 0.0, 0.0};
     const double j0[2] = {0.0, 0.0};
     const double j1[2] = {2.0 * 0.5 / 960.0, -2.0 * 0.5 / 544.0};   // 1.04e-3, -1.84e-3 NDC
     uint8_t cb0[XN_FG_CAM_CB_MAX_BYTES], cb1[XN_FG_CAM_CB_MAX_BYTES];
-    build_cb_gta6(cb0, &L960, &p0, j0, NULL, NULL);
-    build_cb_gta6(cb1, &L960, &p1, j1, &p0, &L960);
+    build_cb_game(cb0, &L960, &p0, j0, NULL, NULL);
+    build_cb_game(cb1, &L960, &p1, j1, &p0, &L960);
     XnFgCamFfx f0, f1;
     memset(&f0, 0, sizeof f0); memset(&f1, 0, sizeof f1);
     f0.cam_near = f1.cam_near = 0.15f; f0.cam_far = f1.cam_far = 10000.0f;
@@ -969,7 +969,7 @@ static void check_live_gta6_r86_68(void) {
           "960x544 max-jit cardinal pvp=%.2e rej=0x%x nr=%d", (double)st1.prev_closure, st1.reject_mask, nr1);
   }
   if (!g_quiet && !g_mut)
-    printf("  live r86_68 GTA6 (-42,91)->(-41,90): max_pvp=%.2e max_step=%.2e m max_reproj=%.4f out px (0 resets across tile)\n",
+    printf("  live r86_68 the game (-42,91)->(-41,90): max_pvp=%.2e max_step=%.2e m max_reproj=%.4f out px (0 resets across tile)\n",
            max_pvp, max_step_err, max_reproj_out);
 }
 
@@ -1103,7 +1103,7 @@ static void run_all(void) {
   check_refusals();
   check_state();
   check_paths();
-  check_live_gta6_r86_68();
+  check_live_r86_68();
   const PathCfg pa = {kA, {{-1010.3, 2047.9, 35.2}, 0.4, 0}, 0.9, 0.3, 130, 1e-3};
   const PathCfg pd = {kD, {{31.99, -0.01, 3.0}, 0.9, 0}, 0.9, 0.3, 230, 1e-3};
   const PathCfg pb = {kB, {{-1010.3, 2047.9, 35.2}, 2.2, 0}, 0.9, 0.3, 100, 1e-3};

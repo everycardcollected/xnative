@@ -2934,7 +2934,7 @@ test_fg_motion_gate: $(BUILD)/test_fg_motion_gate
 	@xcrun -sdk macosx metal -std=metal4.0 -Wall -Werror -c $(BUILD)/fg_motion_stats.metal -o $(BUILD)/fg_motion_stats.air > $(BUILD)/fg_motion_stats.log 2>&1; rc=$$?; cat $(BUILD)/fg_motion_stats.log; test "$$rc" -eq 0 && test ! -s $(BUILD)/fg_motion_stats.log && echo "fg_motion_stats: metal -std=metal4.0 -Wall -Werror: 0 warnings"
 
 # R86-67A: CPU-only. gCameraCB -> MetalFX worldToView / viewToClip validator + FFX frameTimeDelta packing
-# (src/exec/exec_fg_cam.h): synthetic GTA-like cameras over 32 m tile crossings, Criteria 1-7, --neg mutants.
+# (src/exec/exec_fg_cam.h): synthetic cameras like the game's over 32 m tile crossings, Criteria 1-7, --neg mutants.
 $(BUILD)/test_fg_cam: tests/unit/test_fg_cam.c src/exec/exec_fg_cam.h src/exec/exec_fg_math.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_fg_cam.c -o $@
 

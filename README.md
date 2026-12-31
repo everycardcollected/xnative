@@ -36,6 +36,8 @@ This makes `build/xnative_run` and `build/xnative_launcher`. To play you also ne
 
 FSR 4 is left out of a plain build. With a copy of fsr4-native-macos in `data/fsr4`, add `XNATIVE_BUILD_FSR4=1` to the `make` command.
 
+Some tests need recordings of the game that are not in the repository. The scripts in `tools/bench`, `tools/picture`, `tools/play` and `tools/sign` are the project's own test setup: they expect local folders such as `runs/` and `caches/` and are not made for use elsewhere.
+
 It is developed on one M5 Pro with 48 GB of memory and has not been tested on anything else. It is played with a controller; there is no mouse support.
 
 ## Code from other projects

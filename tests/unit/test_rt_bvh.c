@@ -12,7 +12,7 @@
   } \
 } while (0)
 
-static int test_captured_gta6_headers(int neg) {
+static int test_captured_headers(int neg) {
   ExecRtBvhHeader h;
 
   // 1. Live captured DYN_BLAS_HDR (geoms=2, tris=576=0x240):
@@ -58,7 +58,7 @@ static int test_captured_gta6_headers(int neg) {
 
 int main(int argc, char **argv) {
   int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
-  if (test_captured_gta6_headers(neg)) return 1;
+  if (test_captured_headers(neg)) return 1;
   printf("test_rt_bvh: ALL PASSED\n");
   return 0;
 }

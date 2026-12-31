@@ -2452,7 +2452,7 @@ static void com_dispatch_d3d_queue(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, u
           static _Atomic uint32_t world_dumps = 0;
           uint32_t wd = atomic_fetch_add(&world_dumps, 1);
           // Every frame through the opening cutscene's first ~60 world frames: the visual gate's golden shots (yard, window,
-          // Lucia's pans) are each only 2-4 frames long, and where the cutscene starts shifts by several frames run to run.
+          // the character's pans) are each only 2-4 frames long, and where the cutscene starts shifts by several frames run to run.
           if (wd < 60 || (wd % 5) == 0) want_dump = 1;
         } else if (atomic_load_explicit(&rt->stat_dispatches, memory_order_relaxed) > 0) {
           uint32_t ad = atomic_fetch_add(&active_dumps, 1);

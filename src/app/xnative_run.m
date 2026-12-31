@@ -2618,7 +2618,7 @@ static int rt_kid_start(XnRuntime *rt) {
 }
 
 // Opt-in Series X upscaler picker override (strictly OFF by default; armed only on Series X when
-// opt-in scaling or --frame-gen is active). Redirects kind 6 (Rockstar TAA2) -> kind 7 (FSR) so
+// opt-in scaling or --frame-gen is active). Redirects kind 6 (the game's TAA2) -> kind 7 (FSR) so
 // the title routes through ffxCreateContext/ffxDispatch -> MetalFX Temporal + Metal 4 FG
 // while retaining all Series X (.xbx) visual quality settings, lighting, RT, and LODs.
 static void dyn_upscaler_picker_fsr(cpu_ctx *ctx, void *user) {
