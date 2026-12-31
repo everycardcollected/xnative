@@ -1,0 +1,19 @@
+# test_form_versions: the number of a form in the cache key (src/gfx/gfx_pso.c), and a hash over what the translator writes for 300 small programs. Written by make form_versions
+usual compute	0	1757ec6a0c28ecbc
+usual pixel	0	1a435c9553887fc8
+usual mesh	0	c32e80ca48ff3666
+usual vertex	0	951bdac2844b137b
+PROVEN_VER	13	9e05c2d2150058c5
+ROUNDS_VER	2	dd8c1b68c2845727
+F64_VER	1	d3926723a8cb743b
+FORMAT_TABLE_VER	1	cd892a850218bb50
+GROUP_LIST_VER	1	1757ec6a0c28ecbc
+PROVEN_PIXEL_VER	8	f1b4433ffe25c7c9
+HALF_PAIRS_VER	1	dea6cb82941ffa36
+SHORT_VER	4	b7bcc20ef78863d1
+HELPERS_VER	1	cb56572410cf8cfb
+ALONE_VER	2	58568a1773d2d3a6
+QUAD_VER	1	5be0ae553f39be0b
+LEAN_VER	1	4a3e7e0c99a52cfa
+WIDE_VER	4	19ac82c0b0e6c946
+GRID_LAYERS_VER	1	e54afe6ce48bd83a
