@@ -1,0 +1,29 @@
+# Build outputs
+build/
+*.o
+*.a
+*.d
+*.air
+*.metallib
+*.mtl4a
+tests/rt/bvh_test
+tests/rt/bvh_bench
+
+# Self-contained local runtime data, shader caches, and run outputs
+data/
+caches/
+runs/
+tmp/
+.cache/
+
+# The game's shaders, put there by tests/fixtures/game_shaders.py
+tests/fixtures/mc2/**/*.bin
+
+# OS / editor / Python noise
+.DS_Store
+__pycache__/
+*.pyc
+
+# Sign-ins for publishing: never commit them
+/.youtube/
+/.gh-publish/

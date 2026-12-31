@@ -1,0 +1,54 @@
+# xnative
+
+xnative runs one Xbox Series X|S game on Apple Silicon Macs. It is a single native Arm process that translates the game's x86-64 code to Arm64 and its Direct3D 12 calls to Metal 4. It does not use Wine, Rosetta, D3DMetal or a virtual machine.
+
+It is written for this one game and is not a general Xbox emulator. The game is not included.
+
+This is a personal project, open for other developers to read. There are no plans for releases, and issues and pull requests won't be handled. The game is playable, but there are still rendering errors and other bugs.
+
+## How it works
+
+- **CPU:** x86-64 code is translated to Arm64 at run time, block by block, as it is first reached. The translated code keeps x86 memory ordering, which the game's threads rely on.
+- **System:** the Windows and Xbox APIs the game calls are reimplemented on macOS, including threads and synchronization, file I/O, DirectStorage, audio and GameInput.
+- **Memory:** the game's memory is mapped at its original addresses and shared with the GPU. Page protection catches writes to memory that backs a texture, so the Metal copy can be updated.
+- **Graphics:** D3D12 command lists are recorded into an internal command stream. One thread encodes it as Metal 4 commands for the graphics, async compute and copy queues.
+- **Shaders:** the game ships shaders as compiled AMD RDNA2 machine code. They are decoded and translated to DXIL, which Apple's Metal shader converter turns into Metal libraries. Where that route can't be used, Metal source is generated directly. Results are cached on disk.
+- **Ray tracing:** the game traverses the console's BVH format inside its own shaders. xnative's own compiler rewrites those loops to use Metal's hardware ray tracing, and the scene is built as Metal acceleration structures instead of the console's BVHs.
+
+Most of the code is C and Objective-C. Texture tracking and coherence are in Rust.
+
+## Building
+
+You need an Apple Silicon Mac with macOS 26.4 or later, Xcode 26 or later, Rust, and two Homebrew packages:
+
+```bash
+brew install opus ffmpeg
+```
+
+```bash
+make -j4 run launcher
+```
+
+This makes `build/xnative_run` and `build/xnative_launcher`. To play you also need files that are not in this repository:
+
+- `data/game/`: your own copy of the game
+- `data/msc/libmetalirconverter.dylib`: from Apple's Metal shader converter
+
+FSR 4 is left out of a plain build. With a copy of fsr4-native-macos in `data/fsr4`, add `XNATIVE_BUILD_FSR4=1` to the `make` command.
+
+It is developed on one M5 Pro with 48 GB of memory and has not been tested on anything else. It is played with a controller; there is no mouse support.
+
+## Code from other projects
+
+Code, tables or ideas in xnative come from these projects. Comments in the code say where, as far as we know.
+
+- [VIctory](https://github.com/Marvisak/VIctory), [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI), [HybridMac](https://github.com/TheHandsomeShr3k/HybridMac), [WinMac](https://github.com/sahib453/WinMac)
+- [larp-more-better](https://github.com/larp-more-better/larp-more-better), Legend, ragetools/openrage
+- [Mesa](https://gitlab.freedesktop.org/mesa/mesa) (AMD addrlib) and AMD's machine-readable GPU ISA
+- [nss-metal](https://github.com/MaximKotliar/nss-metal) and [fsr4-native-macos](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos)
+
+It also uses Apple's Metal shader converter and MetalFX, AMD's FSR 4 and Redstone, Arm's Neural Super Sampling, ANR, FFmpeg and Opus. Their network files and libraries are not included.
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). Parts by others keep their own licences, listed in [NOTICE](NOTICE).

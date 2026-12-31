@@ -1,0 +1,58 @@
+xnative
+Copyright (C) 2026 the xnative authors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License in LICENSE for more details.
+
+The parts below come from others and keep their own copyright and licence.
+
+
+Code from other ports of this game
+----------------------------------
+src/app/bcpack/bcpack.rs, bcpack-tables.bin: the decoder of the console's packed BC1 to BC7 textures.
+  From VIctory by Marvisak and contributors (https://github.com/Marvisak/VIctory). BareMetalVI (https://github.com/BareMetalVI/BareMetalVI)
+  and HybridMac (https://github.com/TheHandsomeShr3k/HybridMac) carry the same decoder, both GPL-3.0-or-later.
+  Changed here, December 2026: a C interface (lib.rs). Compared with BareMetalVI's copy, the BC7 entries of the table file and the BC7
+  rotation field are read differently, and there is one more test.
+  The tables are constants of the console's texture format.
+
+include/xn_scene.h: the scripted test camera.
+  Adapted from larp-more-better (https://github.com/larp-more-better/larp-more-better, GPL-3.0-or-later), files
+  apps/larp/src/bench_route.rs and spawn_spot.rs, and from Legend (GPL), file crates/larp-hle/src/benchflight/player_flight.rs.
+  Names and addresses from ragetools/openrage (MIT).
+  Changed here, December 2026: written anew in C, with commands of its own, camera steps on the game's clock and calls of any script
+  function.
+
+
+Other parts in this repository
+------------------------------
+src/tex/tex_layout.c, tex_equations.inc: after AMD addrlib, by way of Mesa.
+  Copyright (C) 2007-2024 Advanced Micro Devices, Inc. MIT License, text in tex_equations.inc.
+src/gpuc/isa/table.h: made from AMD's machine-readable ISA.
+  Copyright (c) 2026 Advanced Micro Devices, Inc. MIT License, text in src/gpuc/isa/LICENSE-AMD.
+src/nss: nss-metal by Maxim Kotliar, which ports parts of Arm's Neural Super Sampling reference.
+  Apache License 2.0, text in src/nss/LICENSE, more in src/nss/NOTICE. Changed here; the files say so.
+tools/redstone: turns AMD's frame generation network ("Redstone") into Metal programs, from the user's own copy of
+  amd_fidelityfx_framegeneration_vk.dll of AMD's FidelityFX SDK 2.4.0 (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK).
+  AMD's file, its weights and everything made from it are not in this repository. Some steps are written anew after AMD's.
+  AMD's docs/license.md lists that file under these terms:
+
+    Copyright (C) Advanced Micro Devices, Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
+    files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,
+    modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+    WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+    COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+    ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The network files and libraries that xnative uses from AMD, Arm, Apple, ANR, FFmpeg and Opus have their own licences and are not in this
+repository.
