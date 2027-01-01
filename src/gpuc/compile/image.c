@@ -493,20 +493,14 @@ int lowerImage(C *c) {
     if (m.dim != 1 && m.dim != 5) refuse(c, "dimension %u", m.dim);
     const char *tt = m.dim == 5 ? "texture2d_array<float>" : "texture2d<float>";
     int rowU = 0, samU = 0;
-    const int shift = (c->p->forms & SHADER_PIXEL_FORM_SHIFT) != 0;
-    char sbias[GPU_SHIFT_TEXT] = "", top[2 * GPU_SHIFT_TEXT + 96] = "";
-    const char *row = rowOf(c, m.rs, 0, 0, &rowU), *csam = staticSampler(c, m.ss, 0, m.id, shift ? sbias : NULL), *sam = csam ? "1u" : rowOf(c, m.ss, 1, 0, &samU), *x = co(c, &m, 0, 0, 1), *y = co(c, &m, 0, 1, 1);
+    const char *row = rowOf(c, m.rs, 0, 0, &rowU), *csam = staticSampler(c, m.ss, 0, m.id, NULL), *sam = csam ? "1u" : rowOf(c, m.ss, 1, 0, &samU), *x = co(c, &m, 0, 0, 1), *y = co(c, &m, 0, 1, 1);
     c->r.reads_views = 1;
     if (!csam) c->r.reads_samplers = 1;
     const char *rm = rowU ? "READS_U" : "READS";
     const char *S = csam ? csam : tmp(c, "%s(%s)", samU ? "SAMPLER_U" : "SAMPLER", sam);
     const char *cond = csam ? tmp(c, "G_LK(%s)", row) : tmp(c, "G_LK(%s && %s)", row, sam);
-    if (sbias[0]) {
-      const char *level = tmp(c, "t.calculate_unclamped_lod(s, p) + %s", sbias);
-      gpuLodShift(top, &c->sconst[m.ss], level, "t");
-    }
-    const char *q0 = (m.dmask & 1u) && sbias[0] ? tmp(c, " x%d_.x = %s;", m.id, top) : (m.dmask & 1u) ? tmp(c, " x%d_.x = t.calculate_clamped_lod(s, p);", m.id) : "";
-    const char *q1 = (m.dmask & 2u) && sbias[0] ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p) + %s;", m.id, sbias) : (m.dmask & 2u) ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p);", m.id) : "";
+    const char *q0 = (m.dmask & 1u) ? tmp(c, " x%d_.x = t.calculate_clamped_lod(s, p);", m.id) : "";
+    const char *q1 = (m.dmask & 2u) ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p);", m.id) : "";
     emit(c, "float4 x%d_ = 0.0f; if (%s) { %s t = %s(%s, %s); sampler s = %s; float2 p = float2(%s, %s);%s%s }", m.id, cond, tt, rm, tt, row, S, x, y, q0, q1);
     result(c, &m, "float4", 0, row, 0);
     return 1;

@@ -13,6 +13,7 @@ FAULTS = [   # (what, text, replacement, what the test must say)
     ("it goes again when a conversion is queued", "(!level_shown(o, a) && level_queued(o, a))", "level_queued(o, a)", "the rest is queued"),
     ("new storage is not zeroed", "  if (only) levels_zero(d, need_stage(d, MTLStageBlit), (__bridge id<MTLTexture>)o->object,", "  if (0) levels_zero(d, need_stage(d, MTLStageBlit), (__bridge id<MTLTexture>)o->object,", "wrong (8000f81f)"),
     ("the wish for new rows is dropped without a draw", "&& (last || a >= b || (!level_shown(o, m) && (level_due(o, m) || level_queued(o, m)))))", "&& !level_ok(o, m))", "level 1 announced"),
+    ("a part in front of a hole is taken, as before", "    if (b < n && coarser_ok(o, b + 1u, n)) { a = b; continue; }\n", "", "a hole, then level 3"),
     ("as an array it shows all levels", "\n  const RowMeta *rm = use_swz && d->rowMeta && d->rowMeta[row].lv_to ? &d->rowMeta[row] : NULL;", "\n  const RowMeta *rm = NULL;", "as an array"),
 ]
 d, bad, sums = sys.argv[2], 0, set()

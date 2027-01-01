@@ -1966,8 +1966,7 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
     e2ImgCo(cx, abuf, 0u, 0u, a16, 1);
     e2ImgCo(cy, abuf, 0u, 1u, a16, 1);
     char cs_decl[360] = "";
-    char sbias[GPU_SHIFT_TEXT] = "";
-    int is_cs = e2TryConstSampler(e, samp_v, 0, cs_decl, (c->p->forms & SHADER_PIXEL_FORM_SHIFT) ? sbias : NULL);
+    int is_cs = e2TryConstSampler(e, samp_v, 0, cs_decl, NULL);
     char vcond[128] = "", scond[128] = "", gcond[256];
     if (vs != UINT32_MAX) { if (!e2NbIsNonNull(e, vs)) snprintf(vcond, sizeof vcond, "ns_[%u].address_or_read_id != 0ul", vs); }
     else snprintf(vcond, sizeof vcond, "%s != 0u && %s[%s].read != 0ul", vbuf, vtab, vbuf);
@@ -1992,18 +1991,8 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
       textAdd(e->out, "  const uint _vr%d = %s;\n", tid, vbuf);
       textAdd(e->out, "  %s %s &_lt = *(%s %s *)&%s[_vr%d].read; float2 _lp = float2(%s, %s); float4 _lr = 0.0f;\n", qsp, lt, qsp, lt, vtab, tid, cx, cy);
     }
-    if (sbias[0]) {
-      uint32_t w[4] = {0};
-      (void)e2ConstSampWords(e->fn, samp_v, w);
-      char level[GPU_SHIFT_TEXT + 64], top[2 * GPU_SHIFT_TEXT + 96];
-      snprintf(level, sizeof level, "_lt.calculate_unclamped_lod(%s, _lp) + %s", smref, sbias);
-      gpuLodShift(top, w, level, "_lt");
-      if (dmask & 1u) textAdd(e->out, "  _lr.x = %s;\n", top);
-      if (dmask & 2u) textAdd(e->out, "  _lr.y = %s;\n", level);
-    } else {
-      if (dmask & 1u) textAdd(e->out, "  _lr.x = _lt.calculate_clamped_lod(%s, _lp);\n", smref);
-      if (dmask & 2u) textAdd(e->out, "  _lr.y = _lt.calculate_unclamped_lod(%s, _lp);\n", smref);
-    }
+    if (dmask & 1u) textAdd(e->out, "  _lr.x = _lt.calculate_clamped_lod(%s, _lp);\n", smref);
+    if (dmask & 2u) textAdd(e->out, "  _lr.y = _lt.calculate_unclamped_lod(%s, _lp);\n", smref);
     textAdd(e->out, "  _ir%u = as_type<uint4>(_lr);\n}\n", in->dst);
   } else if (is_gather || is_sample) {
     int mo = 0, mb = 0, mc = 0, md = 0, ml = 0, mlz = 0, mcl = 0;

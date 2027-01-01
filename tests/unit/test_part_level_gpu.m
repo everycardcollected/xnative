@@ -304,6 +304,23 @@ static void page_goes(void) {
   shows(&x, "two levels, nothing due any more", 0, 2, 0);
   drop(&x);
 }
+// A part of level 0 has bytes, level 1 has no page and nobody expects one, the levels behind are whole: the rows show those.
+static void hole_behind(void) {
+  Place was;
+  T x = on_old_bytes(4, &was);
+  convert(&x, 0, 1, 0);
+  shows(&x, "a hole, half of level 0 alone", 0, 1, 0);
+  same_place(&x, was, "a hole");
+  convert(&x, 3, 0, 0);
+  shows(&x, "a hole, then level 3", 3, 4, 99);
+  convert(&x, 2, 0, 0);
+  shows(&x, "a hole, then level 2", 2, 4, 99);
+  convert(&x, 0, 1, 0);
+  shows(&x, "a hole, half of level 0 once more", 2, 4, 99);
+  convert(&x, 1, 0, 0);
+  shows(&x, "a hole, then level 1", 0, 4, 0);
+  drop(&x);
+}
 static const char kernels[] = "#include <metal_stdlib>\n" "using namespace metal;\n"
   "struct Seen { atomic_uint right, zero, wrong, sample; };\n"
   "static void judge(device Seen &o, float4 c, uint want) {\n"
@@ -348,7 +365,7 @@ static void with_engine(NSData *cs) {
   g_xn_levels_check = 1;
   execLevelsDue(ex, say_due, NULL);
   frame();
-  one_level(); queued_first(); coarser_later(); whole_before_queued(); page_goes();
+  one_level(); queued_first(); coarser_later(); whole_before_queued(); page_goes(); hole_behind();
   if (atomic_load(&engine_faults)) stop("the engine reports a fault");
   execLevelsDue(ex, NULL, NULL);
   static uint32_t none[PAGES];

@@ -14,7 +14,7 @@
 #include "../gpuc/decode.h"
 
 enum { ES_OUTSIDE, ES_CONST, ES_COMPUTED };   // from memory or given at the start; a known value; anything else
-enum { ES_ORDINARY = 1, ES_EXACT = 2 };
+enum { ES_ORDINARY = 1, ES_EXACT = 2, ES_READ = 4 };   // ORDINARY: the chip finds the level; with READ unless it is only asked for (image_get_lod)
 typedef struct { uint32_t v; uint8_t is; } EsReg;
 typedef struct { uint32_t w[4], exact; uint8_t kinds; } EsSeen;
 enum { ES_MAX = 32 };
@@ -67,7 +67,7 @@ static void exactSampScan(const gpuProgram *p, ExecExactSamps *out, EsCount *cou
 #ifdef EXACT_SAMP_PLANT
       if (!kind) continue;   // the test's planted fault: ordinary reads are overlooked
 #endif
-      seen[at].kinds |= kind ? ES_EXACT : ES_ORDINARY;
+      seen[at].kinds |= kind ? ES_EXACT : sample || gather ? ES_ORDINARY | ES_READ : ES_ORDINARY;
       seen[at].exact += kind == 1;
       continue;
     }
@@ -98,7 +98,7 @@ static void exactSampScan(const gpuProgram *p, ExecExactSamps *out, EsCount *cou
     }
   }
   if (count) { count->n = n; memcpy(count->seen, seen, n * sizeof *seen); }
-  for (uint32_t k = 0; k < n; k++) out->shifted += (seen[k].kinds & ES_ORDINARY) && execSamplerBias(seen[k].w, 0, -4.0f) != execSamplerBias(seen[k].w, 0, 0.0f);
+  for (uint32_t k = 0; k < n; k++) out->shifted += (seen[k].kinds & ES_READ) && execSamplerBias(seen[k].w, 0, -4.0f) != execSamplerBias(seen[k].w, 0, 0.0f);
   out->state = unknown ? EXEC_EXACT_UNSURE : EXEC_EXACT_KNOWN;
   for (uint32_t k = 0; !unknown && k < n; k++)
     if (seen[k].kinds == ES_EXACT) {

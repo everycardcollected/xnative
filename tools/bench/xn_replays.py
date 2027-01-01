@@ -2,6 +2,8 @@
 A replay holds up to 10 GB on the GPU. On 31 December 2026 the display hung twice behind one: at 00:02 after replays were killed, at 14:18 in the
 release of one that had ended by itself. Before the second hang the graphics driver held 7.4 GB of kernel memory, after the restart 0.2 GB.
 The file no_replays in the queue's folder, with the reason as its text, stops them all.
+At 19:22 a third one, started while a job prepared pipelines, loaded too slowly and then waited 228 s for one batch of its unmapping; such a job
+ran near the two hangs as well. So none starts while pipelines are prepared, and the queue starts no build beside one.
 So: no replay above a limit of that memory, and none without the ending that gives its memory back in steps."""
 import os, re, subprocess, time
 from pathlib import Path
@@ -80,19 +82,38 @@ def replays(cmd, cwd, repo):
 
 
 _read, _why = [0.0, None], {}
+_made = [0.0, None]
+MAKES = r"^[^ ]*xnative_run --(precompile|compile-stage|stage-keys)|^[^ ]*[Pp]ython[^ ]* .*ahead\.py"     # programs that prepare pipelines; watched.sh has the same
+
+
+def making():
+    """Whether a program prepares pipelines now (one that stands still counts too); also when that can't be read."""
+    try: return subprocess.run(["/usr/bin/pgrep", "-f", MAKES], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=10).returncode != 1
+    except (OSError, subprocess.SubprocessError): return True
+
+
+def look(name, job, repo, now):
+    if name not in _why or now - _why[name][0] > SCRIPTS_S: _why[name] = now, replays(job["cmd"], job.get("cwd") or repo, repo)
+    return _why[name][1]
+
+
+def starts(name, job, repo, now=None):
+    """Whether this job starts a replay: no build may start beside it."""
+    return job.get("kind") != "build" and bool(job.get("cmd")) and bool(look(name, job, repo, now or time.time())[0])
 
 
 def why_not(name, job, q, repo, busy=False, now=None):
     """Why this GPU job may not start now, or None. Only for jobs that start a replay. busy: another GPU job runs, nothing is looked at beside it."""
     now = now or time.time()
     if busy or job.get("kind") == "build" or not job.get("cmd"): return None
-    if name not in _why or now - _why[name][0] > SCRIPTS_S: _why[name] = now, replays(job["cmd"], job.get("cwd") or repo, repo)
-    found, lost = _why[name][1]
+    found, lost = look(name, job, repo, now)
     if job.get("game"): lost = ()                            # games have folders and names with these words
     if not found and not lost: return None
     if (stop := q / "no_replays").exists(): return "no replay for now: " + (stop.read_text().strip() or "no reason given")
     if old := sorted(p for p in found if not gentle(p)): return f"replay program without the new ending, build it again: {old[0].removeprefix(str(repo) + '/')}"
     if lost: return f"can't find the replay program it starts, write its path out: {sorted(lost)[0]}"
+    if now - _made[0] > AGE_S: _made[:] = now, making()
+    if _made[1]: return "no replay while pipelines are prepared"
     if now - _read[0] > AGE_S: _read[:] = now, kernel_gb()
     if _read[1] is None: return "no replay: the graphics driver's kernel memory can't be read (zprint)"
     if _read[1] > (most := limit(q)): return f"no replay: the graphics driver holds {_read[1]:.1f} GB of kernel memory, limit {most:g} (only a restart is known to free it)"

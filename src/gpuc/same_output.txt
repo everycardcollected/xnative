@@ -1,5 +1,5 @@
 # Keeps the shader cache when the compiler's sources change but no shader comes out different.
 # <hash of the compiler sources> <build id to keep>, and converter:<hash> <id> for the sources of the converter route (Makefile, gpuc_build_id.h).
 # Each line holds for one exact state of the sources. Add one only after comparing the output of the recorded shaders.
-0a54368c79cc8565128e1c958ccd3f6beea620b4b010bcf46cf80de3901e9b66 affff2956ceab0a7a26b30dd24f3ddb6e81f7c46d39eb2bb72c97a89071e86d0
+64e8032a00a35cf5ff725e58b8fe79a0ad13e1534c74193ff1d4c900594b5884 affff2956ceab0a7a26b30dd24f3ddb6e81f7c46d39eb2bb72c97a89071e86d0
 converter:f02e7a99778dc115c18e749edeb630fee29e1647318753c5b0ddc68a73aff78d 68a84c189c00d8c89bffd044c632948cf337ab1b763616ead3df7587f2e56826

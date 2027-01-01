@@ -256,6 +256,10 @@ def replay_gate(j, busy):
     return replays.why_not(j.name, j.j, j.d.parent, L.REPO, busy)
 
 
+def replay_runs(j):
+    return replays.starts(j.name, j.j, L.REPO)
+
+
 def choose(all_, now=None, memory=room, gate=replay_gate):
     """(jobs to start now, {name: why it waits}). One alone or gpu job at a time; no build starts beside an alone one, and none that is
     less urgent than a waiting alone job. That one waits for more urgent builds only, and only in their first SOON_S: xn_lock.py lets the others stand still meanwhile."""
@@ -276,6 +280,7 @@ def choose(all_, now=None, memory=room, gate=replay_gate):
             if held: why[j.name] = "a timed flight goes first"
             elif short: why[j.name] = "a game waits for memory"
             elif gpu and gpu.j["kind"] == "alone": why[j.name] = f"{gpu.name} runs alone"
+            elif gpu and replay_runs(gpu): why[j.name] = f"{gpu.name} is a replay, no build starts beside it"
             elif builds >= BUILDS + (urgent(j) >= FOURTH): why[j.name] = f"{builds} builds run"
             else: go.append(j); builds += 1
         elif not gpu and j.j.get("yields") and (o := next((o for o in all_ if o is not j and not o.result and o.j["kind"] != "build" and not o.j.get("hold") and not o.j.get("yields")), None)): why[j.name] = f"{o.name} is filed"

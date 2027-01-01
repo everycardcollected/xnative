@@ -22896,9 +22896,12 @@ static BOOL level_ok(const ExecObject *o, uint32_t m) {
 }
 // From the finest such level up to the first that is not one. If that one is still queued, better the coarser levels behind it. And
 // never a finer run that ends before the levels the rows show now, as long as those are filled: a view of them would show a finer one.
+// The same when the rows show nothing yet, or only that finer run: the game loads from the coarsest level on and names no level in front of
+// one without a page, but a part of a finer one can have a page of something else. Its rows, from a coarser level on, would all show that.
 // YES: there is none, and this is a last resort for the draw or dispatch that comes next, which would read zero everywhere. First whole
 // levels before one that is still to come, then levels with gaps, never one with a conversion queued. It counts as not shown for all of
 // the above, so whatever is ok later replaces it, coarser or not. Until then it stays, also without a draw or with conversions queued.
+static BOOL coarser_ok(const ExecObject *o, uint32_t m, uint32_t n) { for (; m < n; m++) if (level_ok(o, m)) return YES; return NO; }
 static BOOL level_run(const ExecObject *o, uint32_t *from, uint32_t *to) {
   const uint32_t n = MIN(o->levels, 16u);
   if (!o->by_level) { *from = 0; *to = o->levels; return NO; }   // a small one that was moved: always all of it
@@ -22906,6 +22909,7 @@ static BOOL level_run(const ExecObject *o, uint32_t *from, uint32_t *to) {
     if (!level_ok(o, a)) continue;
     uint32_t b = a;
     while (b < n && level_ok(o, b)) b++;
+    if (b < n && coarser_ok(o, b + 1u, n)) { a = b; continue; }
     if (b < n && (level_queued(o, b) || level_due(o, b) || (!o->sh_last && b < o->sh_from && level_ok(o, o->sh_from))) && (!level_shown(o, a) || o->sh_last)) { a = b; continue; }
     *from = a; *to = b;
     return NO;
