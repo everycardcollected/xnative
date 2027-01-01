@@ -11,7 +11,6 @@ int gpuFinalizeMeshLibrary(uint8_t **lib, size_t *size);
 typedef int (*ShaderSystemCompiler)(const char *text, size_t n, int fast_math, int preserve_inv, uint8_t **lib, size_t *bytes, char why[160]);
 extern ShaderSystemCompiler shaderSystemCompiler;
 int shaderNoMetalTools(void);   // 1 with XNATIVE_METAL_TOOLS=0
-int gpuHelpLibrary(uint8_t **lib, size_t *size);
 int gpuReworkLibrary(uint8_t **lib, size_t *size, int want_cut, const uint8_t *kinds, uint32_t nkinds);   // cut.h, constmem.h; 0: the library is as it was
 #include <setjmp.h>
 #include <stdarg.h>

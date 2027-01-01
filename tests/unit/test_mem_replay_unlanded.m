@@ -154,6 +154,12 @@ static void *peer_hw_waiter_thread(void *arg) {
   return NULL;
 }
 
+// The place of q's first operation of this kind from `from` on; q->nops: there is none.
+static uint32_t first_of(MockMtl4Queue *q, int kind, uint32_t from) {
+  while (from < q->nops && (int)q->ops[from].kind != kind) from++;
+  return from;
+}
+
 int main(void) { @autoreleasepool {
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
   if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4] || !dev.supportsPlacementSparse) {
@@ -223,7 +229,7 @@ int main(void) { @autoreleasepool {
   memGpuEnded(m, 1, 0);
 
   // 2: tickets 2 and 3 run on the healthy q1 (ticket 1 is dropped then); tickets 4..6 (map, remap with turn, unmap and memFree) are lost and replayed
-  // in order.
+  // as one list: each address once, with its last word (mem.m lastWords).
   uint32_t map2[1] = { p0 + 2 };
   CHECK(memGpuMap(m, va + 2 * MEM_PAGE, map2, 1, ++ticket) == MEM_OK, "t2 memGpuMap");
   CHECK(memGpuSubmit(m, (void *)q1, ticket, &barrier) == MEM_OK, "t2 memGpuSubmit");
@@ -288,26 +294,29 @@ int main(void) { @autoreleasepool {
   CHECK(atomic_load_explicit(&fw.done, memory_order_acquire) == 1 && fw.err == MEM_OK,
         "memFree(p0+5) unblocked after replay and returned MEM_OK (err=%d)", (int)fw.err);
 
-  // The order on q2: 1) t4 map (buffer==win4, loc==off4/MEM_PAGE, len==2, heap!=NULL) 2) t5 remap (buffer==win4, loc==off4/MEM_PAGE, len==1,
-  // heap!=NULL) 3) t6 unmap (buffer==win5, loc==off5/MEM_PAGE, REC_UNMAP, len==1, heap==NULL) 4) signalEvent(mturn, 6) 5) signalEvent(mev, 6)
+  // On q2: the map of t5 at va+4, one page long (so not the one of t4), and the unmap of t6 at va+5, in any order; nothing else for these two addresses,
+  // because the GPU may carry out two changes of one address in one list the wrong way round. Then signalEvent(mturn, 6), then signalEvent(mev, 6).
   uint64_t off4 = 0, off5 = 0;
   const void *win4 = memGpuBuffer(m, va + 4 * MEM_PAGE, MEM_PAGE, &off4);
   const void *win5 = memGpuBuffer(m, va + 5 * MEM_PAGE, MEM_PAGE, &off5);
   CHECK(win4 != NULL && win5 != NULL, "memGpuBuffer returned window buffers");
   uint64_t va4_page = off4 / MEM_PAGE;
   uint64_t va5_page = off5 / MEM_PAGE;
-  int idx_t4 = -1, idx_t5 = -1, idx_t6_unmap = -1, idx_sig_turn = -1, idx_sig_ev = -1;
+  int idx_t5 = -1, idx_t6_unmap = -1, idx_sig_turn = -1, idx_sig_ev = -1, changes4 = 0, changes5 = 0;
   for (uint32_t i = 0; i < q2->nops; i++) {
     const RecOp *op = &q2->ops[i];
-    if (idx_t4 < 0 && op->kind == REC_MAP && op->buffer == win4 && op->heap != NULL && op->len == 2 && op->loc == va4_page) idx_t4 = (int)i;
-    if (idx_t4 >= 0 && idx_t5 < 0 && op->kind == REC_MAP && op->buffer == win4 && op->heap != NULL && op->len == 1 && op->loc == va4_page) idx_t5 = (int)i;
-    if (idx_t5 >= 0 && idx_t6_unmap < 0 && op->kind == REC_UNMAP && op->buffer == win5 && op->heap == NULL && op->len == 1 && op->loc == va5_page) idx_t6_unmap = (int)i;
+    if (op->kind == REC_MAP || op->kind == REC_UNMAP) {
+      changes4 += op->buffer == win4 && op->loc <= va4_page && va4_page < op->loc + op->len;
+      changes5 += op->buffer == win5 && op->loc <= va5_page && va5_page < op->loc + op->len;
+    }
+    if (op->kind == REC_MAP && op->buffer == win4 && op->heap != NULL && op->len == 1 && op->loc == va4_page) idx_t5 = (int)i;
+    if (op->kind == REC_UNMAP && op->buffer == win5 && op->heap == NULL && op->len == 1 && op->loc == va5_page) idx_t6_unmap = (int)i;
     if (op->kind == REC_SIGNAL && op->event == (const void *)mturn && op->value == 6) idx_sig_turn = (int)i;
     if (op->kind == REC_SIGNAL && op->event == (const void *)mev && op->value == 6) idx_sig_ev = (int)i;
   }
-  CHECK(idx_t4 >= 0 && idx_t5 > idx_t4 && idx_t6_unmap > idx_t5 && idx_sig_turn > idx_t6_unmap && idx_sig_ev > idx_sig_turn,
-        "FIFO replay order exact: t4=%d t5=%d t6_unmap=%d sig_turn=%d sig_ev=%d",
-        idx_t4, idx_t5, idx_t6_unmap, idx_sig_turn, idx_sig_ev);
+  CHECK(idx_t5 >= 0 && idx_t6_unmap >= 0 && changes4 == 1 && changes5 == 1 && idx_sig_turn > idx_t5 && idx_sig_turn > idx_t6_unmap && idx_sig_ev > idx_sig_turn,
+        "replay: each address once, then the signals: t5=%d t6_unmap=%d changes=%d,%d sig_turn=%d sig_ev=%d",
+        idx_t5, idx_t6_unmap, changes4, changes5, idx_sig_turn, idx_sig_ev);
 
   const MemCounts cnt_after_r2 = memCount(m);
   CHECK(cnt_after_r2.gpu_edits == cnt_before_r2.gpu_edits, "t4..6 replay did not double-count gpu_edits");
@@ -436,6 +445,27 @@ int main(void) { @autoreleasepool {
     [q_peer release];
     [nq release];
     [peerEv release];
+  }
+
+  // 7: two lists that get lost with their queue, one takes a page away and the next brings another to the same address: on the new queue they are one list, and the address changes once.
+  {
+    MockMtl4Queue *q = [[MockMtl4Queue alloc] init], *after = [[MockMtl4Queue alloc] init];
+    const uint64_t at = va + 8 * MEM_PAGE;
+    const uint32_t a = p0 + 2, b = p0 + 3, none = MEM_NONE;
+    CHECK(memGpuMap(m, at, &a, 1, ++ticket) == MEM_OK && memGpuSubmit(m, (void *)q, ticket, &barrier) == MEM_OK, "t7: a page");
+    memGpuEnded(m, ticket, 0);
+    q->banned = YES;
+    const uint64_t gone = ++ticket;
+    CHECK(memGpuMap(m, at, &none, 1, gone) == MEM_OK && memGpuSubmit(m, (void *)q, gone, &barrier) == MEM_OK, "t7: away");
+    CHECK(memGpuMap(m, at, &b, 1, ++ticket) == MEM_OK && memGpuSubmit(m, (void *)q, ticket, &barrier) == MEM_OK, "t7: another");
+    memGpuEnded(m, gone, 0);
+    CHECK(memGpuReplayUnlanded(m, (void *)after) == 2, "t7: both lists again");
+    CHECK(first_of(after, REC_UNMAP, 0) == after->nops && first_of(after, REC_MAP, 0) < after->nops, "t7: only the page that is there in the end");
+    memGpuEnded(m, ticket, 0);
+    CHECK(memGpuMap(m, at, &none, 1, ++ticket) == MEM_OK && memGpuSubmit(m, (void *)after, ticket, &barrier) == MEM_OK, "t7: all away");
+    memGpuEnded(m, ticket, 0);
+    [q release];
+    [after release];
   }
 
   // Verify exitGate causes memGpuReplayUnlanded to refuse cleanly (-1).

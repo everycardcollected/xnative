@@ -339,7 +339,7 @@ static int test_main(int only_ring, int kept) { @autoreleasepool {   // kept: 1 
   setenv("XNATIVE_ASYNC_COMPUTE", "1", 1);   // the game's: three hardware queues
   dev = MTLCreateSystemDefaultDevice();
   if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) return 77;
-  memLimitStart(dev, 1024);
+  memLimitStart(dev, 2048);   // both kinds of chunks at once take 1560 MiB
   watch_buffers();
   if (!only_ring && !kept) part1();
   MemErr me = MEM_OK;

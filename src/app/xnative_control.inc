@@ -50,6 +50,7 @@ extern uint32_t g_xn_rt_late, g_xn_rt_late_log;   // exec_rt_late.h
 extern uint32_t g_xn_grid_layers;   // xn_grid_layers.inc
 extern uint32_t g_xn_tiles;     // exec_metal.m
 extern uint32_t g_xn_ready_at_frame;              // exec_metal.m
+extern uint32_t g_xn_page_queue;                  // mem.m
 extern uint32_t g_xn_plain_targets;               // xn_plain_targets.inc
 extern uint32_t g_xn_wait_check;     // xn_wait_check.inc
 extern uint32_t g_xn_flash_watch, g_xn_dark_watch;     // exec_dark_watch.inc
@@ -59,6 +60,7 @@ static uint32_t g_alt_turns;
 static const XnCtlSwitch g_ctl_switches[] = {
     {"FLASH_WATCH", &g_xn_flash_watch, 0, 4800},              // exec_dark_watch.inc: cells (4 by 4 pixels of 320x180) that show something of their own for one to three pictures, of any kind, to be saved; 0 off
     {"DARK_WATCH", &g_xn_dark_watch, 0, 4800},                // exec_dark_watch.inc: cells (16x16 pixels of 1080p) that must go black together for one to three pictures to be saved; 0 off
+    {"PAGE_QUEUE", &g_xn_page_queue, 0, 1},                   // mem.m: pages for empty addresses come over a queue of their own
     {"PLAIN_TARGETS", &g_xn_plain_targets, 0, 1},             // xn_plain_targets.inc: the targets of the passes that small tiles shorten, 1 without the GPU's own compression
     {"TILES", &g_xn_tiles, 0, 9},                             // exec_metal.m tile_size: tiles of the drawing passes, 0 the GPU's choice, 1 32x32, 2 32x16, 3 16x16, 4 16x16 where it helps, 5 decals only, 6 16x16 only for passes without any target (the light and fog grids); 7 = 6 and 4 together, 8 the same with 32x16, 9 only on targets without the GPU's compression; NOT the same bits with 2 to 5 and 7
     {"FRAME_GEN", &g_xn_frame_gen, 0, 4}, {"APPLE_LAMPS", &g_xn_apple_lamps, 0, 7000}, {"COLOUR_LOG", &g_xn_colour_log, 0, 1}, {"COLOUR_DUMP", &g_pd_bad, 0, 20}, {"UPSCALER", &g_xn_upscaler, 0, 4},   // xn_picture.h, both in the graphics menu: frame generation, 0 off, 1 Apple's, 2 ANR; 0 FSR 4, 1 Apple's, 2 and 3 FSR 4 with the full network, 4 Arm's

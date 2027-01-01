@@ -222,6 +222,11 @@ void memGpuListStats(Mem *, uint64_t *listed_under_lock, uint64_t *longest_ns);
 // Replay unlanded live GPU mapping edits (ticket > event.signaledValue) + zeroAt/turn/event catch-up
 // onto a fresh replacement MTL4CommandQueue after hw0 recovery. Returns count of replayed edits, or < 0 on error.
 int memGpuReplayUnlanded(Mem *, void *newQueueHandle);
+// The page queue: pages that only come to empty addresses are mapped over it, beside the drawing, and the drawing queue no longer stands still for them. It must do nothing else and have the
+// residency sets of the drawing queues. Once, before the first list; without it, and with g_xn_page_queue 0, every list goes over the drawing queue.
+void memGpuPageQueue(Mem *, void *queue);
+extern uint32_t g_xn_page_queue;
+extern uint32_t g_xn_page_row, g_xn_page_call;   // for tests: calls in a row, pieces in a call (mem.m)
 // Emits a queue-side wait on the sparse-edit completion event up to `ticket` (multi-queue serialization).
 void memGpuWaitEdits(Mem *, void *queue, uint64_t ticket);
 // Current committed mappings. Missing pages and overlapping Metal windows
@@ -347,6 +352,9 @@ void memCaptureQuiesce(Mem *, int on);
 typedef struct {
   uint64_t pages, mapped_runs, wired_bytes, faults, by_hand, guard, touches, marks, gpu_edits, waits, wait_ticket_max;
   uint64_t no_hand, no_hand_refused; // memFaultNoHand: retried after the touch hook was asked / refused (no host right)
+  uint64_t page_lists, page_calls, page_calls_most; // GPU page edits: lists that change something, calls to the queue, the most in one list
+  uint64_t page_lists_twice, page_twice; // lists in which an address comes more than once, and how many words that is too much
+  uint64_t page_lists_beside, page_lists_held; // lists that went over the page queue; that could have, if the GPU had been past the last page taken away
 } MemCounts;
 MemCounts memCount(Mem *);
 typedef struct {

@@ -105,7 +105,6 @@ enum {
                                            // texel or a fade that must reach exactly 0 (dxil_emit.c)
   // 14, 15 and 17 are taken by branches that wait (compute; the pixel field below counts for itself)
   SHADER_FORM_ROAD = 1u << 18,             // converter route: the menu's row "Smooth road near cars" in the one program it is for (gpuc/v2/road2.c); any other is refused. Not the exact picture
-  SHADER_FORM_HELP = 1u << 19,             // compute on the converter route, two more waves take light samples for the first
 };
 
 // The same field for a mesh program.

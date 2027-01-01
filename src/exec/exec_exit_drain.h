@@ -31,9 +31,10 @@ int execHaltSubmitsForExit(Exec *e, uint64_t timeout_ns);
 
 // mem.m: after this no memGpuSubmit queues a mapping edit (it keeps the books only). Reports mem's two events
 // (id<MTLSharedEvent>, unretained) and the largest value any queue was told to wait for on each.
+// page_event: the event of the page queue (id<MTLEvent>, private to the GPU; NULL without one), which the drawing queue waits for up to page_want; page_done has the same values for the processor.
 typedef struct {
-  void *event, *turn;
-  uint64_t event_want, turn_want, last_event_ticket;
+  void *event, *turn, *page_event, *page_done;
+  uint64_t event_want, turn_want, last_event_ticket, page_want;
   int locked; // the mem lock was taken (0: a holder kept it past the timeout; the gate is published anyway)
 } MemExitGate;
 void memGpuExitGate(Mem *m, MemExitGate *out, uint64_t timeout_ns);

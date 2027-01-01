@@ -7954,6 +7954,12 @@ static void rt_maps_hold_exit(XnRuntime *rt) {
 static void rt_maps_epoch_report(XnRuntime *rt, const char *why) {
   static _Atomic int reported;
   if (!rt || atomic_exchange(&reported, 1)) return;
+  if (rt->mem) {   // lists of GPU page edits; the ones in which an address came more than once are handed over as their last words (mem.m lastWords)
+    const MemCounts c = memCount(rt->mem);
+    rt_log("[MAP_LISTS] %s: lists=%llu calls=%llu most_calls=%llu lists_with_an_address_twice=%llu words_too_many=%llu beside=%llu held=%llu", why ? why : "exit",
+           (unsigned long long)c.page_lists, (unsigned long long)c.page_calls, (unsigned long long)c.page_calls_most, (unsigned long long)c.page_lists_twice, (unsigned long long)c.page_twice,
+           (unsigned long long)c.page_lists_beside, (unsigned long long)c.page_lists_held);
+  }
   XnMapsHold *h = &rt->maps_hold;
   ExecP2Stats ps;
   execP2Stats(rt->exec, &ps);

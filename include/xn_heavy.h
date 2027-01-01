@@ -97,14 +97,6 @@ static const XnHeavyShort kXnShort[] = {
   {0xe7d662cd948079cdull, 0xb02a9d2ce1473bc0ull, 67940},
 };
 enum { XN_SHORT_ROWS = sizeof kXnShort / sizeof *kXnShort };
-// The five cloud programs whose light samples two more waves work out (gpuc/compile/airhelp.h): program, first 8 bytes of the SHA-256 of its code, length.
-static const XnHeavyShort kXnCloud[] = {
-  {0x1ca4c7a4fa90f48cull, 0xe1749ff84ce060f1ull, 17296},
-  {0x3a44bf34d708be5eull, 0xba4014ee81a34726ull, 17904},
-  {0x4550aed63c171eb4ull, 0x68bd0b269bac6444ull, 17904},
-  {0x8c5ee526c2fa2b61ull, 0x1985a505f88357ccull, 17296},
-  {0xf42c20a6a97c21bbull, 0xf101369212751778ull, 16396},
-};
 static const XnHeavy kXnShortRow = {0, 0, 0, SHADER_STAGE_COMPUTE, SHADER_OPT_PROVEN | SHADER_OPT_FORMAT_TABLE, SHADER_FORM_ONCE | SHADER_FORM_OWN | SHADER_FORM_CUT, 0};
 static inline const XnHeavyShort *xnShortFind(uint64_t id) {
   unsigned lo = 0, hi = XN_SHORT_ROWS;
@@ -132,13 +124,6 @@ static inline int xnHeavyIsCode(const void *code, size_t len, uint64_t sha) {
   uint64_t s = 0;
   for (int k = 0; k < 8; k++) s = s << 8 | d[k];
   return s == sha;
-}
-static inline int xnCloudMatch(uint64_t id, const void *code, size_t len) {
-  for (unsigned i = 0; code && len && i < sizeof kXnCloud / sizeof *kXnCloud; i++) {
-    const XnHeavyShort *r = &kXnCloud[i];
-    if (r->id == id && r->bytes == len && xnHeavyIsCode(code, len, r->sha)) return 1;
-  }
-  return 0;
 }
 // The row of exactly this program, whether it is switched on or not; for a program of the short list the row they share, whose id is 0.
 static inline const XnHeavy *xnHeavyRow(ShaderStage stage, uint64_t id, const void *code, size_t len) {

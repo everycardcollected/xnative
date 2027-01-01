@@ -735,10 +735,7 @@ void gpuConstReads(uint8_t **lib, size_t *size, int text) {
 #include "cut.h"
 #include "aircut.h"
 #include "airconst.h"
-#include "airhelp.h"
 #include "constmem.h"
-int gpuHelpLibrary(uint8_t **lib, size_t *size) { return airHelp(lib, size); }
-
 int gpuReworkLibrary(uint8_t **lib, size_t *size, int want_cut, const uint8_t *kinds, uint32_t nkinds) {
   want_cut = want_cut && *size >= CUT_SMALL;   // else no need to print it
   if (!want_cut && !nkinds) return 0;

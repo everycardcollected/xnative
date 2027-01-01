@@ -724,9 +724,19 @@ static int rayRun(int argc, char **argv) {
   fprintf(stderr, "%.1f s in all\n", CACurrentMediaTime() - t0); fflush(stdout); return 0;
 }
 
+static double freeGB() {
+  vm_statistics64_data_t v; mach_msg_type_number_t n = HOST_VM_INFO64_COUNT; static const mach_port_t host = mach_host_self();
+  return host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&v,&n) ? -1 : double(v.free_count)*vm_kernel_page_size/(1<<30);
+}
+
+// Each batch with its time goes to the file XN_REPLAY_UNMAP_LOG names (watched.sh sets it), at the latest every half second onto the disk.
 static void unmapPages() {
   if (!mappingTicket) return;
   stage("unmapping",std::to_string(win.size())+" windows");
+  const char *path = getenv("XN_REPLAY_UNMAP_LOG");
+  FILE *log = path && *path ? fopen(path,"a") : nullptr;
+  if (log) fprintf(log,"# replay %d, step %u\n# time\twindow\tbatch\tranges\tpages\tms\tfree GB\n",getpid(),stepNo);
+  size_t batches = 0; double total = 0, slowest = 0, flushed = 0;
   for (auto &[window,ranges] : mapped) {
     replayLock.loop("unmap-window",window);
     id<MTLBuffer> buffer = win.at(window);
@@ -737,15 +747,25 @@ static void unmapPages() {
         Mapping ops[job::Mapped::maxOps];
         for (size_t i=0; i<n; ++i)
           ops[i] = {MTLSparseTextureMappingModeUnmap,NSMakeRange(runs[i].start,runs[i].count),0};
+        u64 pages = 0; for (size_t i=0; i<n; ++i) pages += runs[i].count;
+        const double began = CACurrentMediaTime();
         replayLock.loop(mark,++batch);
         [Q updateBufferMappings:buffer heap:nil operations:ops count:n];
         signalMapping("signal-unmap");
         drainMappings("wait-unmap");
+        const double end = CACurrentMediaTime(), ms = (end-began)*1e3;
+        ++batches; total += ms; slowest = std::max(slowest,ms);
+        if (log) {
+          fprintf(log,"%.3f\t%u\t%zu\t%zu\t%llu\t%.2f\t%.2f\n",job::wall(),window,batch,n,pages,ms,freeGB()); fflush(log);
+          if (end-flushed > .5) { fsync(fileno(log)); flushed = end; }
+        }
         replayLock.loop("unmap-pool",batch);
       }
     });
   }
   mapped.clear();
+  if (log) { fsync(fileno(log)); fclose(log); }
+  fprintf(stderr,"  %zu batches in %.2f s, the longest %.0f ms\n",batches,total/1e3,slowest);
 }
 
 // Keep the last reference to each view, pipeline and table until its group is due.

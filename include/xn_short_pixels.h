@@ -89,6 +89,7 @@ static inline int xnShortPixel(uint64_t guest) {
 // XNATIVE_SHORT_HAND=1: these, where their short form is on. 0 (default): as before.
 static const uint64_t kXnShortHand[] = {
   0x0618915de75826a1ull, 0x81670bef14380edbull, 0xe537730f6d792026ull, 0xec05215a0c554abdull, 0x6087f1d07dfa9ed8ull, 0xb160ee7b7ef6fb9cull, 0x035a6cca83da6bf4ull, 0xa05bfd25749d3756ull, 0xf783b191e46ec563ull,
+  0x8097d891c7ea8b42ull, 0x41fa8ac1d6a6f9dbull,   // te-split-1, 31 December 2026: in their own passes +0.021 +-0.016 ms on the hill, -0.019 +-0.051 in the city
 };
 static inline int xnShortHand(uint64_t guest) {
   if (xnShortRoad(guest) > 0) return xnShortRoad(guest) == 1;

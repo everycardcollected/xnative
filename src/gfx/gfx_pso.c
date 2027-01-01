@@ -1301,8 +1301,6 @@ static int provenOn(int bit) {
 }
 // Proven forms of compute programs take a SIMD group for 32 threads in a row; the GPU was asked at the start (exec_lane_order.inc, whose function replaces this one in the game). Without an exec: yes.
 __attribute__((weak)) int execLaneOrder(void) { return 1; }
-// Before a device has answered, ask for the ordinary library and its cache key.
-__attribute__((weak)) int execCloudSplit(void) { return 0; }
 static int laneOrderOk(void) {
   static _Atomic int known = -1;
   int v = atomic_load_explicit(&known, memory_order_relaxed);
@@ -1449,18 +1447,6 @@ static const XnHeavy *stageAsk(ShaderStage want, const void *code, size_t len, S
   opt->flags |= shortPixelFlag(want, code, len) | leanGeometryFlag(want, code, len);
   if (want == SHADER_STAGE_PIXEL && code && len && xnShortHand(gfxHash(code, len))) opt->target_uint_mask |= SHADER_PIXEL_FORM_HAND;
   const XnHeavy *heavy = heavyAsk(want, code, len, opt);
-  if (want == SHADER_STAGE_COMPUTE) opt->target_uint_mask &= ~(uint32_t)SHADER_FORM_HELP;
-  if (want == SHADER_STAGE_COMPUTE && code && len && xnCloudHelpOn() && execCloudSplit() &&
-      !(opt->flags & (SHADER_OPT_NO_MSC | SHADER_OPT_RT_NATIVE)) && mayUseMsc(mscMode(want))) {
-    const uint64_t id = gfxHash(code, len);
-    if (xnCloudMatch(id, code, len) && laneOrderOk()) {
-      if (!heavy && xnShortFind(id) && !xnHeavyLeftOut(id)) {
-        opt->flags |= kXnShortRow.opts;
-        opt->target_uint_mask |= kXnShortRow.forms;
-      }
-      opt->target_uint_mask |= SHADER_FORM_HELP;
-    }
-  }
   opt->flags |= roundsFlag(want, code, len, opt);
   opt->target_uint_mask |= shiftForm(want, code, len, opt);
   return heavy;
@@ -4496,10 +4482,6 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
   xnShaderFingerprintFill(&fp, XN_GPUC_BUILD_ID, tc, shaderResolveFlags(base_flags));
   uint8_t dig[32];
   gfxFingerprintDigest(&fp, dig);
-  if (xnCloudHelpOn() && execCloudSplit()) {
-    Sha s; shaInit(&s);
-    shaAdd(&s, "XN_CLOUD_HELP", 13); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
-  }
   if (constReadsOn()) {   // run the precompile again to look for the new files
     Sha s; shaInit(&s); uint32_t v = CONST_READS_VER;
     shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);

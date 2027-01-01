@@ -501,6 +501,7 @@ struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
   XnSpatialScaler p2SpatialScalers[4]; int nP2SpatialScalers;
   id<MTL4Compiler> fxCompiler; id<MTLFence> fxFence;
   id<MTL4CommandQueue> p2Queue;
+  id<MTL4CommandQueue> pageQueue;         // page changes and nothing else (memGpuPageQueue)
   id<MTLCommandQueue> p2KickQueue;        // dedicated Metal 3 kick queue for raising GPU-private P2 events on error/abandon/recovery/exit
   id<MTLEvent> p2StartEvent, p2DoneEvent; // GPU-private MTLEvent
   _Atomic uint64_t p2DoneCompleted;       // strictly conservative contiguous P2 completion watermark
@@ -647,7 +648,7 @@ struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
   _Atomic uint64_t committedTicket;
   _Atomic uint64_t lastCommitNs; dispatch_source_t keepResident; dispatch_queue_t keepResidentQ; dispatch_source_t cacheSeal; dispatch_queue_t cacheSealQ;
   RecentFree recentFrees[kRecentFrees]; uint32_t recentFreeIdx;
-  id<MTL4ComputeCommandEncoder> w; BOOL dirty, want, ticket_has_encoder, ticketHasMemBarrier, ticketDidGlobalSync; const void *boundComputePipe; uint64_t edit_gen, synced_gen, ticket_edit_gen, pendingMemEditTicket; uint64_t upload; uint32_t op; BOOL timed; uint32_t timeQueue; uint64_t timeSubmission; uint32_t workTimes[2], workOp;
+  id<MTL4ComputeCommandEncoder> w; BOOL dirty, want, ticket_has_encoder, ticketHasMemBarrier, ticketDidGlobalSync; const void *boundComputePipe; uint64_t edit_gen, synced_gen, ticket_edit_gen; uint64_t upload; uint32_t op; BOOL timed; uint32_t timeQueue; uint64_t timeSubmission; uint32_t workTimes[2], workOp;
   BOOL passProf, ppSplitsAllowed, ppWorkActive, ppInJobs, ppInRt, ppInPresent;
   uint32_t ppWorkStart, ppWorkEnd, ppEncSplits, ppRtKey;
   uint32_t rtSubT0p1;   // armed RT sub-op start slot + 1 (0: none); pass_prof tickets only
@@ -4737,11 +4738,6 @@ static void rt_shader_summary(void) {   // at the end of a run
   }
 }
 #include "xn_shader_alt.inc"
-
-// Check before the first stage lookup. By the time a pipeline arrives its library is fixed.
-enum { CLOUD_SIZE = SHADER_ALT_GROUP | 8u | (4u << 8) | (3u << 16) };
-static _Atomic int g_cloud_split;
-int execCloudSplit(void) { return atomic_load(&g_cloud_split); }
 #include "exec_lane_order.inc"
 #include "xn_road_form.inc"
 #include "exec_form_facts.inc"
@@ -7046,15 +7042,14 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
     TicketDiag *td = &g_tdiag[commit_ticket & (EXEC_FLIGHT - 1)];
     if (td->ticket == commit_ticket) {
       td->hw = (uint8_t)commit_hw;
-      td->mem_edit = (d->pendingMemEditTicket == commit_ticket || d->ticketHasMemBarrier) ? 1u : 0u;
+      td->mem_edit = d->ticketHasMemBarrier ? 1u : 0u;
       td->fsr4 = f->fsr4InlineCount;
       // the queue-level waits this commit is about to emit (hw_emit_waits_ex / p2done / mem edits).
       if (d->nHw > 1 && commit_hw < d->nHw)
         for (uint32_t src = 0; src < d->nHw && src < EXEC_HW_QUEUES; src++)
           if (src != commit_hw && hq->need_ev[src] > hq->waited_ev[src]) td->wait_hw[src] = hq->need_ev[src];
       if (f->needP2DoneEv > hq->waited_p2_ev && d->p2DoneEvent) td->wait_p2 = f->needP2DoneEv;
-      const uint64_t me = (d->ticketHasMemBarrier) ? commit_ticket : d->pendingMemEditTicket;
-      if (me && d->mem && (d->ticket_has_encoder || d->nHw > 1)) td->wait_mem = me;
+      if (d->ticketHasMemBarrier && d->mem) td->wait_mem = commit_ticket;
     }
   }
   uint64_t em[EXEC_HW_QUEUES];
@@ -7081,15 +7076,12 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
     }
     hq->waited_p2_ev = f->needP2DoneEv;
   }
-  if (d->ticketHasMemBarrier) d->pendingMemEditTicket = commit_ticket;
-  if (d->pendingMemEditTicket && d->mem && (d->ticket_has_encoder || d->nHw > 1)) {
-    // Ensure async MTL4 updateBufferMappings on hw=0 completes strictly before any CB that actually
-    // encodes GPU work (or before hw[0]->event is signaled when nHw > 1), while letting consecutive
-    // encoder-less map-only submits pipeline on Metal's ResourceState engine without extra waits.
+  if (d->ticketHasMemBarrier && d->mem) {
+    // Everything behind this ticket's page changes waits until they are over: GPU work, hw[0]->event for the other queues, and the next list. A list right behind one that took pages
+    // away loses some of the pages it brings (M5 Pro, macOS 27.2), so tickets without an encoder wait too.
     const double q0 = QOP_T0(d->qopOn);
-    memGpuWaitEdits(d->mem, (__bridge void *)hq->queue, d->pendingMemEditTicket);
-    QOP_D(d, "wait", q0, 1u, "mem_edits", d->pendingMemEditTicket);
-    d->pendingMemEditTicket = 0;
+    memGpuWaitEdits(d->mem, (__bridge void *)hq->queue, commit_ticket);
+    QOP_D(d, "wait", q0, 1u, "mem_edits", commit_ticket);
   }
   d->ticketHasMemBarrier = NO;
   f->submit_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -9357,7 +9349,7 @@ static BOOL prepare_render_tail(__unsafe_unretained ExecMetal *d, const ExecStre
       !execProgressivePass(s, from, to, d->ticketDraws, indirect, queried)) return NO;
   if (d->w || d->nPendingClears || d->timed || d->passProf || d->obsActive || d->rpOn ||
       max_barriers_on(d) || f->encodeFailed || f->fsr4InlineCount ||
-      d->ticketHasMemBarrier || d->pendingMemEditTicket) return NO;
+      d->ticketHasMemBarrier) return NO;
   if (atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire)) { d->lvStat.tail_rows += rows_only_pending(d, 0, 0); return NO; }
   const ExecPass *p = &s->passes[s->ops[from].at];
   ExecHandle previous = 0;
@@ -21617,10 +21609,6 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   }
   if (gate_arm) d->p2Gate[slot].live = 1u;   // this P2 will complete -> t_show2 applies the gate
   hw_emit_waits(d, 0, wait_ev);
-  if (d->pendingMemEditTicket && d->mem) {
-    memGpuWaitEdits(d->mem, (__bridge void *)d->hw[0]->queue, d->pendingMemEditTicket);
-    d->pendingMemEditTicket = 0;
-  }
   // this P2's origin (3D frame, slot, FG, last_hw0: the last ticket committed
   // on hw0 before its start event) for its completion line below, on PASS_PROF_T's GPUStartTime / GPUEndTime timebase
   // (CACurrentMediaTime seconds). ev_done is the p2DoneEvent value it signals (only p2_submit_locked bumps it); ev_start
@@ -25062,12 +25050,6 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     o.group[k] = x->group[k] ? x->group[k] : 1;
     o.guest_group[k] = x->guest_group[k] ? x->guest_group[k] : o.group[k];
   }
-  // Also check a cached stage on the device that will dispatch it.
-  const DxilAbi *computeAbi = x->compute_lib && x->msc_abi_bytes == sizeof(DxilAbi) ? x->msc_abi : NULL;
-  const BOOL cloud = computeAbi && computeAbi->gx == 8 && computeAbi->gy == 4 && computeAbi->gz == 3;
-  if (cloud && (o.group[0] != 8 || o.group[1] != 4 || o.group[2] != 3 || o.wave_split != 1 ||
-                o.guest_group[0] * o.guest_group[1] * o.guest_group[2] != 32 ||
-                !xnCloudHelpOn() || !shader_alt_split(d->device, CLOUD_SIZE))) NO_("unchecked cloud group");
   BOOL keeps = x->stencil_front[0] + x->stencil_front[1] + x->stencil_front[2] + x->stencil_back[0] + x->stencil_back[1] + x->stencil_back[2] == 0; o.stencil_write = x->depth[3] && x->depth[5] && !keeps;
   uint32_t psc = x->samples ? x->samples : 1;
   if (psc != 1 && psc != 2 && psc != 4 && psc != 8) NO_("invalid sample count %u", x->samples); if (x->targets > 8) NO_("more than 8 targets"); if (!x->compute_lib && !x->geometry_lib) NO_("no program"); if (x->compute_lib && x->geometry_lib) NO_("compute and geometry programs");
@@ -25155,8 +25137,6 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     o.grid_layers = gridLayersPipe(d, &cd, x, o.shader_alt[0] != NULL);
   id pipe = (__bridge id)raw;
   if (x->compute_lib) {
-    if (cloud && ([(id<MTLComputePipelineState>)pipe threadExecutionWidth] != 32 ||
-                  [(id<MTLComputePipelineState>)pipe maxTotalThreadsPerThreadgroup] < 96)) NO_("cloud group does not fit");
     if (x->simd && [(id<MTLComputePipelineState>)pipe threadExecutionWidth] != x->simd)
       NO_("SIMD width %lu, not %u", [(id<MTLComputePipelineState>)pipe threadExecutionWidth], x->simd);
   } else {
@@ -25968,10 +25948,15 @@ static int exit_raise(id<MTLSharedEvent> ev, uint64_t want) {
   ev.signaledValue = want;
   return 1;
 }
+static uint32_t exit_raise_pages(__unsafe_unretained ExecMetal *d, const MemExitGate *mg) {   // the page queue's event is private to the GPU: its shared twin says whether it is there
+  const int there = !mg->page_want || ((__bridge id<MTLSharedEvent>)mg->page_done).signaledValue >= mg->page_want;
+  return there ? 0u : (uint32_t)p2_event_raise(d, (__bridge id<MTLEvent>)mg->page_event, mg->page_want);
+}
 static void exit_raise_all(__unsafe_unretained ExecMetal *d, const MemExitGate *mg, uint32_t *raised, BOOL kick_private) {
   if (kick_private) {
     *raised += (uint32_t)p2_event_raise(d, d->p2StartEvent, atomic_load_explicit(&d->exitP2StartWaitMax, memory_order_acquire));
     *raised += (uint32_t)p2_event_raise(d, d->p2DoneEvent, atomic_load_explicit(&d->exitP2DoneWaitMax, memory_order_acquire));
+    *raised += exit_raise_pages(d, mg);
   }
   *raised += (uint32_t)exit_raise((__bridge id<MTLSharedEvent>)mg->event, mg->event_want);
   *raised += (uint32_t)exit_raise((__bridge id<MTLSharedEvent>)mg->turn, mg->turn_want);
@@ -26025,6 +26010,7 @@ static size_t t_queue_progress(void *self, char *buf, size_t cap) { @autorelease
        ev_fmt(ev_cur((__bridge id<MTLEvent>)mg.event), c0, sizeof c0), (unsigned long long)mg.event_want,
        (unsigned long long)mg.last_event_ticket, ev_fmt(ev_cur((__bridge id<MTLEvent>)mg.turn), c1, sizeof c1),
        (unsigned long long)mg.turn_want);
+    if (mg.page_want) QP(" mem.pages=%s/%llu", ev_fmt(ev_cur((__bridge id<MTLEvent>)mg.page_done), c0, sizeof c0), (unsigned long long)mg.page_want);
   }
   {   // the newest finished ticket with FSR 4 in it, among the last 256
     const uint64_t e0 = execEnded(d->e), nw = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -26156,6 +26142,7 @@ int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
                    atomic_load_explicit(&d->p2DoneCompleted, memory_order_acquire));
   exit_log_wait("mem.event", (__bridge id<MTLSharedEvent>)mg.event, mg.event_want);
   exit_log_wait("mem.turn", (__bridge id<MTLSharedEvent>)mg.turn, mg.turn_want);
+  exit_log_wait("mem.pages", (__bridge id<MTLSharedEvent>)mg.page_done, mg.page_want);
   if (d->showEvent)
     fprintf(stderr, "[EXIT_DRAIN] show: signaled %llu of %llu\n", (unsigned long long)d->showEvent.signaledValue,
             (unsigned long long)d->showSignaled);
@@ -26164,10 +26151,10 @@ int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
   exit_raise_all(d, &mg, &raised, YES);
   // (d) A marker at the tail of every queue: it fires when everything queued before it (waits, mapping edits,
   // command buffers) is done.
-  enum { NQ = EXEC_HW_QUEUES + 2 };
+  enum { NQ = EXEC_HW_QUEUES + 3 };
   id<MTL4CommandQueue> qs[NQ] = {nil};
   id<MTLSharedEvent> mk[NQ] = {nil};
-  const char *qn[NQ] = {"hw0", "hw1", "hw2", "show", "p2"};
+  const char *qn[NQ] = {"hw0", "hw1", "hw2", "show", "p2", "pages"};
   _Static_assert(EXEC_HW_QUEUES == 3, "qn names");
   for (uint32_t k = 0; k < d->nHw && k < EXEC_HW_QUEUES; k++) {
     const int fc = atomic_load_explicit(&d->hwQueueFailedClosed[k], memory_order_acquire);
@@ -26182,6 +26169,7 @@ int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
   }
   qs[EXEC_HW_QUEUES] = d->shows;
   qs[EXEC_HW_QUEUES + 1] = d->p2Queue;
+  qs[EXEC_HW_QUEUES + 2] = d->pageQueue;
   for (uint32_t i = 0; i < NQ; i++) {
     if (!qs[i]) continue;
     mk[i] = [d->device newSharedEvent];
@@ -26208,7 +26196,7 @@ int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
     }
     if (drained || xnExitClockStep(&d->exitClock, now, exit_done_mark(d) + fired)) break;
     if (now >= retry) {
-      raised += hw_release_all_events(d);
+      raised += hw_release_all_events(d) + exit_raise_pages(d, &mg);
       retry = now + 10000000ull;
     }
     struct timespec ts = {0, 1000000};
@@ -26501,6 +26489,7 @@ static void t_destroy(void *self) {
   d->shows = nil;
   d->showEvent = nil;
   d->p2Queue = nil;
+  d->pageQueue = nil;
   d->p2KickQueue = nil;
   d->p2StartEvent = nil;
   d->p2DoneEvent = nil;
@@ -26921,7 +26910,6 @@ static void initDummyTextures(__unsafe_unretained ExecMetal *d) {
 Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @autoreleasepool {
   *why = EXEC_E_DEVICE; id<MTLDevice> m = (__bridge id<MTLDevice>)device; if (!m || !c || ![m supportsFamily:MTLGPUFamilyMetal4]) return NULL;
   lane_order_start(m);
-  if (xnCloudHelpOn()) atomic_store(&g_cloud_split, shader_alt_split(m, CLOUD_SIZE));
   ExecMetal *d = [ExecMetal new]; d->parts = xnTexmemParts(); pthread_mutex_init(&d->pool_lock, NULL); pthread_mutex_init(&d->clearTop.mu, NULL); pthread_mutex_init(&d->leftMu, NULL); pthread_mutex_init(&d->scaler_lock, NULL); pthread_mutex_init(&d->p2DoneMu, NULL); pthread_cond_init(&d->p2DoneCv, NULL); pthread_mutex_init(&d->fgGateMu, NULL); d->scalerResetGen = atomic_load_explicit(&g_scaler_reset_gen, memory_order_acquire); d->device = m; d->mem = mem; d->c = *c;
   const char *stats = getenv("XNATIVE_MSC_STATS");
   d->mscStats = stats != NULL;
@@ -27196,6 +27184,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     d->showEvent = [m newSharedEvent];
   }
   d->p2Queue = [m newMTL4CommandQueue];
+  d->pageQueue = [m newMTL4CommandQueue];
   d->p2KickQueue = [m newCommandQueue];
   {
     // macOS 27.1 cross-queue MTLSharedEvent misses wake doorbells (4,000 ms stall, identical to on
@@ -27218,11 +27207,13 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
       for (uint32_t h = 0; h < d->nHw; h++) [d->hw[h]->queue addResidencySet:rsets[ri]];
       [d->shows addResidencySet:rsets[ri]];
       [d->p2Queue addResidencySet:rsets[ri]];
+      [d->pageQueue addResidencySet:rsets[ri]];
     }
   }
+  memGpuPageQueue(mem, (__bridge void *)d->pageQueue);
   fprintf(stderr, "[RESID] mode=%s: lists on %u queues, %s, FSR 4 inside the hw0 command buffer %s\n",
           !detached ? "attached" : on_queues ? "detached+attach (XNATIVE_RESID_ATTACH=1)" : "detached",
-          on_queues ? d->nHw + 1u + (d->shows ? 1u : 0u) : 0u,
+          on_queues ? d->nHw + 2u + (d->shows ? 1u : 0u) : 0u,
           detached ? "requested by commits and the 250 ms timer" : "requested by the timer after 1 s without a commit",
           detached ? "names the lists itself" : "relies on the queue");
   // Attached queues keep the working set wired during submissions. In detached mode

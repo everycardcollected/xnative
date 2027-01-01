@@ -523,14 +523,6 @@ int gpuc2CompileMscFromCtx(const C *c, const VariantProof *vp, uint8_t **out_mli
     return rc == GPU2_NEED_DUAL ? rc : GPU2_FALLBACK;
   }
 
-  // Dispatch reads the ABI again after choosing a fixed format. Keep it and reflection together.
-  if (c->p->stage == GPU_COMPUTE && (c->p->forms & SHADER_FORM_HELP) && (c->p->flags & GPU_F_WAVE32) &&
-      abi.gx == 32 && abi.gy == 1 && abi.gz == 1 && (!r || r->wave_split <= 1)) {
-    xnBetween(XN_BETWEEN_OUTSIDE_BEGIN);
-    int changed = gpuHelpLibrary(&mlib, &mlib_len);
-    xnBetween(XN_BETWEEN_OUTSIDE_END);
-    if (changed) { abi.gx = 8; abi.gy = 4; abi.gz = 3; }
-  }
   DxilAbi *abi_copy = (DxilAbi *)malloc(sizeof *abi_copy);
   if (!abi_copy) {
     free(mlib);

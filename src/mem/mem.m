@@ -32,7 +32,7 @@
 // extents are 64 MiB (EXT_DEFAULT = 1024 pages),
 // eliminating 100% of heavy-scene MEM_LIN_REJ_CROSS_EXTENT readback stalls.
 // POOL (512 GiB) and HOST (256 GiB) are invariant; EXTENTS_MAX sizes m->ext[] for the smallest extent (256 pages).
-enum { EXT_MIN = 256, EXT_DEFAULT = 1024, EXT_MAX = 1024, HOST = 1 << 22, POOL = HOST * 2, EXTENTS_MAX = POOL / EXT_MIN, SLOTS = 128, HANDS = 4096, FLIGHT = 4096, ZERO = 2, NOWHERE = (1 << 30) / 65536 + 1 }; // tile of the dead extent that is the zero page (0 and 1 are flipped); pages an entry of the table reaches
+enum { EXT_MIN = 256, EXT_DEFAULT = 1024, EXT_MAX = 1024, HOST = 1 << 22, POOL = HOST * 2, EXTENTS_MAX = POOL / EXT_MIN, SLOTS = 128, HANDS = 4096, FLIGHT = 4096, ZERO = 2, NOWHERE = (1 << 30) / 65536 + 1, AWAY_MOST = 256, AWAY_LISTS = 4 }; // tile of the dead extent that is the zero page (0 and 1 are flipped); pages an entry of the table reaches
 #define HP 16384ull
 #define STEP (2ull << 30)
 #define LINE (4ull << 30)
@@ -91,6 +91,7 @@ typedef struct {
   int on;
   MemGuardTouch touch; MemGuardFresh fresh; void *ctx;
 } Guard;
+typedef struct { uint32_t n, slot; MTL4UpdateSparseBufferMappingOperation at[AWAY_MOST]; } Away;   // pieces of one window that are taken away (awayAdd)
 struct Mem {
   _Atomic uint32_t copies;
   char copy_pad[124];
@@ -104,7 +105,7 @@ struct Mem {
   CopyStripe page_lock[PAGE_LOCKS];  // of a run of 8 granules of addresses: who holds it decides and sets their host protection
   _Atomic uint32_t brackets_by[OWN_SLOTS];   // host brackets (no pins, no pages) held, by hash of the holding thread
   XnWtWaker wt_lock, wt_moved; _Atomic uint32_t wt_waiters;   // wake trace: who last let go, stamped under lock
-  os_unfair_lock lock; _Atomic uint64_t moved; uint32_t waitAll, waitHold; id<MTLDevice> device; XnLedger *ledger; id<MTLResidencySet> resSet[XN_LEDGER_BUCKET_COUNT]; id<MTLSharedEvent> event, turn; id<MTLBuffer> window[SLOTS], nowhere, steer, zero; uint64_t window_gpu[SLOTS]; uint32_t windows; id<MTLHeap> dead; uint32_t flip; uint64_t zeroAt; uint32_t own;
+  os_unfair_lock lock; _Atomic uint64_t moved; uint32_t waitAll, waitHold; id<MTLDevice> device; XnLedger *ledger; id<MTLResidencySet> resSet[XN_LEDGER_BUCKET_COUNT]; id<MTLSharedEvent> event, turn; id<MTLBuffer> window[SLOTS], nowhere, steer, zero; uint64_t window_gpu[SLOTS]; uint32_t windows; id<MTLHeap> dead; uint32_t flip; Away away[AWAY_LISTS]; uint64_t zeroAt; uint32_t own;
   Extent *ext; uint8_t *flags, *prot, *unit, *taken, *dirty, *lacks; uint16_t *attr, *pageAttr; uint32_t *cpu, *gpu, *next, *prev, *head, *refs, *moving, *queued, *rev, *hist, *deferPin; uint64_t *since, *editAt;
   DeferOp **deferAt;
   Reach *reach; uint32_t reachN, reachRoom, reachFree; Change *changes; Bracket *brackets; Asker *askers; Edit *edits, *unlandedHead, *unlandedTail; DeferOp *deferHead, *deferTail; uint32_t deferCount, deferLiveFaults; uint64_t deferLiveEpoch, lastDrainLow, lastDrainSig; int deferDirty; uint64_t committed, low, lastEventTicket, tableGen; int failed, idle, gpu_fallback; // low: the oldest ticket that has not ended
@@ -118,6 +119,12 @@ struct Mem {
   _Atomic uint64_t windowGeneration;
   _Atomic int exitGate;                       // EXIT-DRAIN: set once before exit; memGpuSubmit then keeps the books only
   _Atomic uint64_t eventWaitMax, turnWaitMax; // EXIT-DRAIN: the largest value a queue was told to wait for on event / turn
+  // The queues that get page changes, by [is it the page queue]: how many calls each got since it last waited for itself, and the event for such waits (pageCall).
+  struct { id<MTLSharedEvent> event; uint64_t n; uint32_t out; } row[2];
+  // The page queue (memGpuPageQueue), which alone signals pageEvent, for the drawing queue, and pageDone, for the processor and itself. By ticket: the last list that went over it, the last one
+  // that took a page from an address, the last one whose changes the drawing queue (editQ) carries out itself, and up to which of those editQ has been told to wait.
+  id<MTL4CommandQueue> pageQ; id<MTLEvent> pageEvent; id<MTLSharedEvent> pageDone; const void *editQ;
+  uint64_t pageTicket, awayTicket, ownTicket, ownWaited;
   // mapping generations (mapGen grows on every CPU or GPU map edit of a granule, queued or applied; grainGen[g]
   // = mapGen of g's last such edit) and the linear-binding page leases (mem_linear.h). Lock held for all of them.
   uint64_t mapGen, *grainGen;
@@ -751,7 +758,7 @@ static void freeAll(Mem *m) {
   for (int i = 0; i < SLOTS; i++) [m->window[i] release];
   [m->zero release]; [m->dead release]; [m->nowhere release]; [m->steer release];
   if (m->ledger) { if (m->detached) xnLedgerResidencyReport(m->ledger, "destroy"); xnLedgerDestroy(m->ledger); m->ledger = NULL; memset(m->resSet, 0, sizeof m->resSet); }
-  [m->event release]; [m->turn release]; [m->device release]; free(m->reach); free(m);
+  [m->pageQ release]; [m->pageEvent release]; [m->pageDone release]; [m->event release]; [m->turn release]; [m->row[0].event release]; [m->row[1].event release]; [m->device release]; free(m->reach); free(m);
 }
 static uint64_t base(Mem *m, uint32_t s) { return s * m->own * STEP; }
 static uint32_t slot(Mem *m, uint64_t va) { return (uint32_t)(va / STEP / m->own); }
@@ -1083,7 +1090,8 @@ Mem *memCreateWithResidency(void *deviceHandle, MemErr *why, int detached) { @au
       res_destroy(rctx);
     }
   }
-  m->event = [d newSharedEvent]; m->turn = [d newSharedEvent]; ok = (m->ledger != NULL) && m->event && m->turn;
+  m->event = [d newSharedEvent]; m->turn = [d newSharedEvent]; for (int k = 0; k < 2; k++) m->row[k].event = [d newSharedEvent];
+  ok = (m->ledger != NULL) && m->event && m->turn && m->row[0].event && m->row[1].event;
   if (ok && m->decouple) {
     ok = memSlabPoolInit(&m->slab_pool, MEM_SLAB_MAX_SLABS, m->slab_default_pages, mtlSlabCreate, mtlSlabDestroy, m);
     if (ok) {
@@ -3494,29 +3502,33 @@ int memGpuRequestResidency(Mem *m) { // 1 if requested; 0 if the ledger lock was
 typedef struct { uint32_t slot, ext, page, at, n; } Op; // window pages from `page` show extent pages from `at`, or nothing (ext MEM_NONE)
 static int byPlace(const void *a, const void *b) { const Op *x = a, *y = b; return x->slot != y->slot ? (x->slot > y->slot) - (x->slot < y->slot) : x->ext != y->ext ? (x->ext > y->ext) - (x->ext < y->ext) : (x->page > y->page) - (x->page < y->page); }
 #define EDIT_SKIP 0xfffffffeu
-static uint32_t plan(Mem *m, const Edit *x, Op *o) {
-  const uint32_t ep = extPages(m);
-  uint32_t k = 0, n = 0; for (uint32_t i = 0; i < x->n; i++) {
-    uint32_t p = x->pages[i];
-    if (p == EDIT_SKIP) continue;
-    uint64_t va = addressOf(x->grain + i); uint32_t s = slot(m, va); uint64_t at = va - base(m, s);
-    uint32_t e, tile;
-    if (p == MEM_NONE) {
-      e = MEM_NONE; tile = 0u;
-    } else if (m->decouple) {
-      uint32_t gs = atomic_load_explicit(&m->gpu_slot[p], memory_order_acquire);
-      if (gs == MEM_NONE) die("unpromoted-gpu-slot");
-      e = gs >> MEM_SLAB_TILE_SHIFT;
-      tile = gs & MEM_SLAB_TILE_MASK;
-    } else {
-      e = p / ep;
-      tile = p % ep;
-    }
-    o[k++] = (Op){s, e, (uint32_t)(at / MEM_PAGE), tile, 1};
-    if (at < STEP && s && m->window[s - 1]) o[k++] = (Op){s - 1, e, (uint32_t)((at + m->own * STEP) / MEM_PAGE), tile, 1};
+static uint32_t places(Mem *m, uint32_t grain, uint32_t p, Op *o) {   // one page in its window, and in the one before where it lies in both
+  const uint64_t va = addressOf(grain);
+  const uint32_t s = slot(m, va);
+  const uint64_t at = va - base(m, s);
+  uint32_t e = MEM_NONE, tile = 0u;
+  if (p != MEM_NONE && m->decouple) {
+    const uint32_t gs = atomic_load_explicit(&m->gpu_slot[p], memory_order_acquire);
+    if (gs == MEM_NONE) die("unpromoted-gpu-slot");
+    e = gs >> MEM_SLAB_TILE_SHIFT;
+    tile = gs & MEM_SLAB_TILE_MASK;
+  } else if (p != MEM_NONE) {
+    e = p / extPages(m);
+    tile = p % extPages(m);
   }
+  o[0] = (Op){s, e, (uint32_t)(at / MEM_PAGE), tile, 1};
+  if (at >= STEP || !s || !m->window[s - 1]) return 1;
+  o[1] = (Op){s - 1, e, (uint32_t)((at + m->own * STEP) / MEM_PAGE), tile, 1};
+  return 2;
+}
+static uint32_t pieces(Op *o, uint32_t k) {   // sorted by window, extent and place; what lies side by side in both is one piece
+  uint32_t n = 0;
   qsort(o, k, sizeof *o, byPlace);
-  for (uint32_t i = 0; i < k; i++) { Op *l = n ? &o[n - 1] : NULL; if (l && l->slot == o[i].slot && l->ext == o[i].ext && l->page + l->n == o[i].page && (o[i].ext == MEM_NONE || l->at + l->n == o[i].at)) l->n++; else o[n++] = o[i]; }
+  for (uint32_t i = 0; i < k; i++) {
+    Op *l = n ? &o[n - 1] : NULL;
+    if (l && l->slot == o[i].slot && l->ext == o[i].ext && l->page + l->n == o[i].page && (o[i].ext == MEM_NONE || l->at + l->n == o[i].at)) l->n++;
+    else o[n++] = o[i];
+  }
   return n;
 }
 static int blocked(Mem *m, uint64_t ticket) {
@@ -3548,27 +3560,97 @@ static void pruneUnlanded(Mem *m, uint64_t landed) {
     free(u);
   }
 }
+// Pieces that are taken away. Later jobs go on seeing them until something is mapped on the queue, and behind every list of edits one mapping is flipped
+// (memGpuSubmitEx, memGpuReplayUnlanded): from there on they are gone (tests/unit/test_away_gpu.m). So they are only taken away, gathered over all edits
+// of a ticket in calls of up to 256 pieces, and leave before anything that is mapped behind them.
+// Up to version 81 a dead extent was put over each piece first. It ended the same, but putting something over a mapped page costs the GPU about 4 us, taking it away 0.5: the 512 pages that
+// the streaming pool gives back at once held the GPU up for 4 to 5 ms.
+// 1, XNATIVE_PAGE_QUEUE: pages that only come to empty addresses go over the page queue, if there is one and the drawing queue is at least so many tickets behind.
+enum { PAGE_QUEUE_BUSY = 8 };
+uint32_t g_xn_page_queue;
+__attribute__((constructor)) static void page_queue_env(void) { const char *v = getenv("XNATIVE_PAGE_QUEUE"); if (v && *v) g_xn_page_queue = *v == '1'; }
+void memGpuPageQueue(Mem *m, void *queue) {
+  if (!m || !queue) return;
+  lock(m);
+  // pageEvent is private to the GPU: a queue that waits for another one's SHARED event can sleep on for seconds (exec_metal.m, p2StartEvent).
+  if (!m->pageQ && (m->pageEvent = [m->device newEvent]) && (m->pageDone = [m->device newSharedEvent])) m->pageQ = [(id<MTL4CommandQueue>)queue retain];
+  unlock(m);
+}
+// Between two lists of page changes the queue has to wait for itself. If the first takes pages away and the second brings some, and nobody waits in between, now and then pages of the second are lost: their addresses
+// read zeros until they are changed again (M5 Pro, macOS 27.2; about one such pair in 2,000, tests/unit/test_page_queue_gpu.m with BACK=12). exec leaves that wait out between tickets without GPU work, so it
+// stands here in front of a list, if nobody has waited for the last one. Signals between the calls of one list that the queue doesn't wait for lose changes as well (planted fault 10), so a list is handed over in few
+// large calls (applyWords) with nothing between them but whole waits, behind every CALLS_IN_A_ROW calls. Lists of up to 385 calls in one row lost nothing either (ROW=1000000); 64 stays well within that.
+// A wait costs about 0.2 ms, a call 1 to 2 us: behind every 8th call, as first built, lists of 30 to 300 calls held the GPU up for 1 to 8 ms (ROWS).
+enum { CALLS_IN_A_ROW = 64, PIECES_IN_A_CALL = 256 };
+uint32_t g_xn_page_row = CALLS_IN_A_ROW, g_xn_page_call = PIECES_IN_A_CALL;   // only tests set them: other rows; fewer pieces in a call, so that a list of few pages becomes a long row
+static void rowWait(Mem *m, id<MTL4CommandQueue> q) {
+  const int r = q == m->pageQ;
+  [q signalEvent:m->row[r].event value:++m->row[r].n];
+  [q waitForEvent:m->row[r].event value:m->row[r].n];
+  m->row[r].out = 0;
+}
+static void pageCall(Mem *m, id<MTL4CommandQueue> q, id<MTLBuffer> window, id<MTLHeap> heap, const MTL4UpdateSparseBufferMappingOperation *at, uint32_t n) {
+  uint32_t *out = &m->row[q == m->pageQ].out;
+  for (uint32_t c; n; n -= c, at += c) {
+    c = n < g_xn_page_call ? n : g_xn_page_call;
+    if (*out >= g_xn_page_row) rowWait(m, q);
+    [q updateBufferMappings:window heap:heap operations:at count:c];
+    ++*out;
+    m->count.page_calls++;
+  }
+}
+static void awayOut(Mem *m, id<MTL4CommandQueue> q) {
+  for (Away *a = m->away; a < m->away + AWAY_LISTS; a++) {
+    if (a->n) pageCall(m, q, m->window[a->slot], nil, a->at, a->n);
+    a->n = 0;
+  }
+}
+static void awayAdd(Mem *m, id<MTL4CommandQueue> q, uint32_t slot, NSRange tiles) {
+  Away *to = NULL;   // a list for each window: a page near the border of two lies in both
+  for (Away *a = m->away; a < m->away + AWAY_LISTS; a++) {
+    if (a->n && a->slot == slot) { to = a; break; }
+    if (!a->n && !to) to = a;
+  }
+  if (!to || to->n == AWAY_MOST) { awayOut(m, q); to = m->away; }
+  to->slot = slot;
+  to->at[to->n++] = (MTL4UpdateSparseBufferMappingOperation){MTLSparseTextureMappingModeUnmap, tiles, 0};
+}
 static void applyOpsList(Mem *m, id<MTL4CommandQueue> q, Op *o, uint32_t n, int count_edits) {
   MTL4UpdateSparseBufferMappingOperation list[256];
   for (uint32_t i = 0, k; i < n; i = k) {
     uint32_t c = 0;
-    int none = o[i].ext == MEM_NONE;
     for (k = i; k < n && c < 256 && o[k].slot == o[i].slot && o[k].ext == o[i].ext; k++)
       list[c++] = (MTL4UpdateSparseBufferMappingOperation){MTLSparseTextureMappingModeMap, NSMakeRange(o[k].page, o[k].n), o[k].at};
-    id<MTLBuffer> w = m->window[o[i].slot];
     if (count_edits) m->count.gpu_edits += c;
-    if (!none) {
-      id<MTLHeap> hp = m->decouple ? (id<MTLHeap>)m->slab_pool.slabs[o[i].ext].heap : m->ext[o[i].ext].heap;
-      [q updateBufferMappings:w heap:hp operations:list count:c];
+    if (o[i].ext == MEM_NONE) {
+      for (uint32_t j = 0; j < c; j++) awayAdd(m, q, o[i].slot, list[j].bufferRange);
       continue;
     }
-    for (uint32_t j = 0; j < c; j++) for (uint64_t at = list[j].bufferRange.location, end = at + list[j].bufferRange.length; at < end; at += EXT_MIN) { // [M] later jobs go on seeing an unmapped page until something is mapped, but never what was mapped over: so a dead extent over it first, then unmapped, then one mapping flipped, behind the GPU all three
-      MTL4UpdateSparseBufferMappingOperation z = {MTLSparseTextureMappingModeMap, NSMakeRange(at, end - at < EXT_MIN ? end - at : EXT_MIN), 0}; [q updateBufferMappings:w heap:m->dead operations:&z count:1]; z.mode = MTLSparseTextureMappingModeUnmap; [q updateBufferMappings:w heap:nil operations:&z count:1]; }
+    awayOut(m, q);
+    pageCall(m, q, m->window[o[i].slot], m->decouple ? (id<MTLHeap>)m->slab_pool.slabs[o[i].ext].heap : m->ext[o[i].ext].heap, list, c);
   }
 }
-static void applyEditOps(Mem *m, id<MTL4CommandQueue> q, const Edit *x, Op *o, int count_edits) {
-  uint32_t n = plan(m, x, o);
-  applyOpsList(m, q, o, n, count_edits);
+// The GPU may carry out two changes of one address the wrong way round if they stand in one list, about 1 of 200 (tests/unit/test_away_gpu.m, M5 Pro, macOS 27.2): then the new page is lost,
+// or the one taken away stays, until somebody maps the address again. Nothing runs between the edits of a list. So where an address comes more than once, only its last word is handed over.
+typedef struct { uint32_t grain, seq, page; } Word;
+static int byGrainSeq(const void *a, const void *b) {
+  const Word *x = a, *y = b;
+  return x->grain != y->grain ? (x->grain > y->grain) - (x->grain < y->grain) : (x->seq > y->seq) - (x->seq < y->seq);
+}
+static uint32_t lastWords(const Edit *x, uint64_t ticket, Word *w, uint64_t *too_many) {   // of the edits up to ticket, by address
+  uint32_t k = 0, n = 0;
+  for (; x && x->ticket <= ticket; x = x->next)
+    for (uint32_t i = 0; i < x->n; i++) if (x->pages[i] != EDIT_SKIP) { w[k] = (Word){x->grain + i, k, x->pages[i]}; k++; }
+  qsort(w, k, sizeof *w, byGrainSeq);
+  for (uint32_t i = 0; i < k; i++) if (i + 1 == k || w[i + 1].grain != w[i].grain) w[n++] = w[i];
+  *too_many = k - n;
+  return n;
+}
+// o: room for two places of each word.
+static void applyWords(Mem *m, id<MTL4CommandQueue> q, const Word *w, uint32_t n, Op *o, int count_edits) {
+  uint32_t k = 0;
+  for (uint32_t i = 0; i < n; i++) if (w[i].page != EDIT_SKIP) k += places(m, w[i].grain, w[i].page, o + k);
+  applyOpsList(m, q, o, pieces(o, k), count_edits);
 }
 static uint32_t planReqs(Mem *m, const DemoteReq *reqs, uint32_t count, int is_unmap, Op *o) {
   uint32_t k = 0, n = 0;
@@ -3599,7 +3681,7 @@ static void applyZeroNowhere(Mem *m, id<MTL4CommandQueue> q) {
     MTL4UpdateSparseBufferMappingOperation z[256];
     for (c = 0; c < 256 && i + c < NOWHERE; c++)
       z[c] = (MTL4UpdateSparseBufferMappingOperation){MTLSparseTextureMappingModeMap, NSMakeRange(i + c, 1), ZERO};
-    [q updateBufferMappings:m->nowhere heap:m->dead operations:z count:c];
+    pageCall(m, q, m->nowhere, m->dead, z, c);
   }
 }
 static int demoteEntryValidLocked(const Mem *m, uint32_t g, uint32_t p, int check_queued) {
@@ -3665,12 +3747,12 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
     memLateDrain(&m->late, &(MemListOps){m, listWanted, listList, listMark});
   lock(m); if (ticket != m->committed + 1) die("ticket-order");
   if (m->unlandedHead && m->event) pruneUnlanded(m, m->event.signaledValue);
-  if (q && atomic_load_explicit(&m->exitGate, memory_order_acquire)) q = nil; // EXIT-DRAIN: past the exit gate, the books alone
   if (blocked(m, ticket)) {
     uint64_t bt0 = xnProfNowNs();
     do { waitMoved(m); } while (blocked(m, ticket));
     xnProfAddMemBlocked(xnProfNowNs() - bt0);
   }
+  if (q && atomic_load_explicit(&m->exitGate, memory_order_acquire)) q = nil; // EXIT-DRAIN: past the exit gate, the books alone. Asked after the wait above, which lets go of the lock
   if (ticket - m->low >= FLIGHT) { unlock(m); return MEM_FULL; }
   // Opportunistically materialize settled F_DEFER_HIDE / F_DEFER_SHOW granules BEFORE
   // applying m->edits (which bumps refs[new_p] 0->1) and BEFORE advancing m->committed
@@ -3678,9 +3760,9 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
   // Only scan when deferDirty or low/sig actually advanced (drainDeferReady early-outs otherwise).
   if (m->deferHead) drainDeferReady(m);
 #define EDIT_NOOP(x, i) (exact && m->gpu[(x)->grain + (i)] == ((x)->pages[i] == MEM_NONE ? 0u : (x)->pages[i] + 1u))
-  uint32_t total = 0, most = 0, grew = 0, ne = 0, live = 0; int need_drain = 0, exact = 1;
+  uint32_t total = 0, most = 0, grew = 0, ne = 0, live = 0; int need_drain = 0, exact = 1;   // most: the pages the largest plan below has
   for (Edit *x = m->edits; x && x->ticket <= ticket; x = x->next) {
-    total += x->n; if (x->n > most) most = x->n;
+    total += x->n;
     ne++;
   }
   if (ne <= 256u) {
@@ -3734,12 +3816,25 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
     }
     m->demote_qn = dem_n;
     atomic_store_explicit(&m->demote_pending_q, dem_n, memory_order_release);
-    if (prom_n > most) most = prom_n;
+    most = prom_n;
     if (dem_n > most) most = dem_n;
     live += prom_n + dem_n;
     if (dem_n > 0u) need_drain = 1;
   }
-  Op *o = live ? malloc(most * 2ull * sizeof *o) : NULL; if (live && (!o || !roomForPast(m, live))) { free(o); unlock(m); return MEM_FULL; }
+  if (total > most) most = total;
+  Op *o = live ? malloc(most * 2ull * sizeof *o) : NULL;
+  Word *words = live && q ? malloc((total + 1ull) * sizeof *words) : NULL;
+  if (live && (!o || (q && !words) || !roomForPast(m, live))) { free(words); free(o); unlock(m); return MEM_FULL; }
+  uint32_t nwords = 0;
+  if (words) {
+    uint64_t too_many = 0;
+    nwords = lastWords(m->edits, ticket, words, &too_many);
+    for (uint32_t i = 0; i < nwords && (exact || !m->decouple); i++)   // it ends as it was (decoupled, the GPU may be behind the books: then only as EDIT_NOOP has it)
+      if (m->gpu[words[i].grain] == (words[i].page == MEM_NONE ? 0u : words[i].page + 1u)) words[i].page = EDIT_SKIP;
+    m->count.page_lists_twice += too_many > 0;
+    m->count.page_twice += too_many;
+  }
+  const uint64_t calls_before = m->count.page_calls;
   const uint32_t ep = extPages(m);
   for (Edit *x = m->edits; x && x->ticket <= ticket; x = x->next) {
     for (uint32_t i = 0; i < x->n; i++) {
@@ -3800,12 +3895,20 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
       drain_mode = MEM_HW0_DRAIN_FULL;
     }
   }
+  if (drain_mode == MEM_HW0_DRAIN_FULL) m->row[0].out = 0;
   if (live && q) {
     xnProfAddMemDrain(drain_mode == MEM_HW0_DRAIN_FULL ? 1 : 0);
     if (drain_mode == MEM_HW0_DRAIN_SKIP) xnProfAddMemPreciseHw0(0);
     else if (drain_mode == MEM_HW0_DRAIN_WAIT) xnProfAddMemPreciseHw0(1);
   }
   if (hw0 && hw0->out_mode) *hw0->out_mode = drain_mode;
+  if (q && m->editQ != queueHandle) { m->editQ = queueHandle; m->ownTicket = m->lastEventTicket; m->ownWaited = 0; }   // another queue: it has waited for none of the lists before
+  // Nothing is replaced: every address is empty in the books. But until the drawing queue is past the last list that took a page away, such an address can still show its old page on the GPU,
+  // and that list would take the new one. Then, and without a page queue, the drawing queue gets this list as well. Also when it has little left to do: it would stand still all the same.
+  id<MTL4CommandQueue> pq = q;
+  if (live && q && !need_drain && m->pageQ && m->zeroAt && !m->decouple && ticket - m->low >= PAGE_QUEUE_BUSY && __atomic_load_n(&g_xn_page_queue, __ATOMIC_RELAXED)) {
+    if (m->event.signaledValue >= m->awayTicket) pq = m->pageQ; else m->count.page_lists_held++;
+  }
   int did = 0;
   for (Edit *x; (x = m->edits) && x->ticket <= ticket;) {
     int x_live = 0;
@@ -3818,7 +3921,6 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
       }
     }
     if (x_live) {
-      if (q) applyEditOps(m, q, x, o, 1); /* no queue: the books alone */
       for (uint32_t i = 0; i < x->n; i++) {
         uint32_t p = x->pages[i];
         if (p == EDIT_SKIP) continue;
@@ -3879,6 +3981,9 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
     }
   }
 #undef EDIT_NOOP
+  if (live && pq && m->row[pq == m->pageQ].out) rowWait(m, pq);
+  if (words) applyWords(m, pq, words, nwords, o, 1);   // no queue: the books alone
+  free(words);
   // apply internal decouple promote_q (re-map) and demote_q (sparse unmap) strictly under R1.
   if (run_decouple && (prom_n > 0u || dem_n > 0u)) {
     if (prom_n > 0u) {
@@ -3956,8 +4061,27 @@ MemErr memGpuSubmitEx(Mem *m, void *queueHandle, uint64_t ticket, int *barrier, 
     }
   }
   if (did) { m->deferDirty = 1; if (barrier) *barrier = 1; }
-  if (live && q) { MTL4UpdateSparseBufferMappingOperation z = {MTLSparseTextureMappingModeMap, NSMakeRange((2ull << 30) / MEM_PAGE - 1, 1), m->flip ^= 1}; [q updateBufferMappings:m->nowhere heap:m->dead operations:&z count:1]; } // past what an entry of the table reaches
-  if (q && !m->zeroAt) { m->zeroAt = ticket; if (barrier) *barrier = 1; applyZeroNowhere(m, q); }
+  if (q) awayOut(m, q);
+  if (pq != q) {
+    // The page queue only waits for itself, so this is over within a fraction of a millisecond. The drawing queue finds it done when it comes here, and says so for everybody else.
+    [pq signalEvent:m->pageEvent value:ticket];
+    [pq signalEvent:m->pageDone value:ticket];
+    [pq waitForEvent:m->pageDone value:ticket];
+    m->row[1].out = 0;
+    [q waitForEvent:m->pageEvent value:ticket];
+    m->pageTicket = ticket;
+    m->count.page_lists_beside++;
+  } else if (live && q) {
+    MTL4UpdateSparseBufferMappingOperation z = {MTLSparseTextureMappingModeMap, NSMakeRange((2ull << 30) / MEM_PAGE - 1, 1), m->flip ^= 1}; pageCall(m, q, m->nowhere, m->dead, &z, 1); // past what an entry of the table reaches
+    m->ownTicket = ticket;
+    if (need_drain) m->awayTicket = ticket;
+  }
+  if (live && q) {
+    const uint64_t c = m->count.page_calls - calls_before;
+    m->count.page_lists++;
+    if (c > m->count.page_calls_most) m->count.page_calls_most = c;
+  }
+  if (q && !m->zeroAt) { m->zeroAt = m->ownTicket = ticket; if (barrier) *barrier = 1; applyZeroNowhere(m, q); }
   if (q && (live || m->zeroAt == ticket)) { [q signalEvent:m->event value:ticket]; m->lastEventTicket = ticket; } // the edits themselves are over when it is there
   (void)total;
   if (hw0 && hw0->out_table_gen) *hw0->out_table_gen = m->tableGen;
@@ -3968,12 +4092,19 @@ int memGpuReplayUnlanded(Mem *m, void *newQueueHandle) { @autoreleasepool {
   id<MTL4CommandQueue> nq = (id<MTL4CommandQueue>)newQueueHandle;
   lock(m);
   if (atomic_load_explicit(&m->exitGate, memory_order_acquire)) { unlock(m); return -1; }
+  // What went over the page queue came to the GPU before this, or the new queue's word for the same address would not be the last.
+  if (m->pageTicket && ![m->pageDone waitUntilSignaledValue:m->pageTicket timeoutMS:1000]) {
+    fprintf(stderr, "[RED] mem: the page queue does not end: list %llu of %llu\n", (unsigned long long)m->pageDone.signaledValue, (unsigned long long)m->pageTicket);
+    unlock(m);
+    return -1;
+  }
   const uint64_t landed = m->event ? m->event.signaledValue : 0;
   pruneUnlanded(m, landed);
-  uint32_t most = 0;
-  for (Edit *x = m->unlandedHead; x; x = x->next) if (x->n > most) most = x->n;
-  Op *o = most ? malloc(most * 2ull * sizeof *o) : NULL;
-  if (most && !o) { unlock(m); return -1; }
+  uint64_t total = 0;
+  for (Edit *x = m->unlandedHead; x; x = x->next) total += x->n;
+  Op *o = total ? malloc(total * 2ull * sizeof *o) : NULL;
+  Word *words = total ? malloc(total * sizeof *words) : NULL;   // all lost lists together are one list
+  if (total && (!o || !words)) { free(words); free(o); unlock(m); return -1; }
   const uint32_t ep = extPages(m);
   int grew = 0;
   for (Edit *x = m->unlandedHead; x; x = x->next) {
@@ -3982,27 +4113,33 @@ int memGpuReplayUnlanded(Mem *m, void *newQueueHandle) { @autoreleasepool {
       if (p == EDIT_SKIP || p == MEM_NONE) continue;
       if (m->decouple) {
         uint32_t gs = atomic_load_explicit(&m->gpu_slot[p], memory_order_acquire);
-        if (gs == MEM_NONE) { free(o); unlock(m); return -1; }
+        if (gs == MEM_NONE) { free(words); free(o); unlock(m); return -1; }
         MemSlab *sl = &m->slab_pool.slabs[gs >> MEM_SLAB_TILE_SHIFT];
-        if (!sl->heap) { free(o); unlock(m); return -1; }
+        if (!sl->heap) { free(words); free(o); unlock(m); return -1; }
         if (!sl->resident) { sl->resident = 1; xnLedgerSetResidentMtl(m->ledger, (id<MTLHeap>)sl->heap, 1); grew = 1; }
       } else {
         Extent *e = &m->ext[p / ep];
-        if (!e->heap) { free(o); unlock(m); return -1; }
+        if (!e->heap) { free(words); free(o); unlock(m); return -1; }
         if (!e->resident) { e->resident = 1; xnLedgerSetResidentMtl(m->ledger, e->heap, 1); grew = 1; }
       }
     }
   }
   if (grew) xnLedgerCommit(m->ledger, XN_LEDGER_COMMIT_BEFORE_MAP);
+  // The new queue has waited for nothing yet, and what it takes away here may be an address that is empty in the books: no list beside it before it is through.
+  m->editQ = newQueueHandle;
+  m->ownTicket = m->awayTicket = m->lastEventTicket;
+  m->ownWaited = 0;
+  m->row[0].out = 0;
   if (m->zeroAt > landed) applyZeroNowhere(m, nq);
   int replayed = 0;
-  for (Edit *x = m->unlandedHead; x; x = x->next) {
-    applyEditOps(m, nq, x, o, 0);
-    replayed++;
-  }
+  for (Edit *x = m->unlandedHead; x; x = x->next) replayed++;
+  uint64_t too_many = 0;
+  if (total) applyWords(m, nq, words, lastWords(m->unlandedHead, UINT64_MAX, words, &too_many), o, 0);
+  free(words);
+  awayOut(m, nq);
   if (replayed > 0) {
     MTL4UpdateSparseBufferMappingOperation z = {MTLSparseTextureMappingModeMap, NSMakeRange((2ull << 30) / MEM_PAGE - 1, 1), m->flip ^= 1};
-    [nq updateBufferMappings:m->nowhere heap:m->dead operations:&z count:1];
+    pageCall(m, nq, m->nowhere, m->dead, &z, 1);
   }
   const uint64_t turnWant = atomic_load_explicit(&m->turnWaitMax, memory_order_acquire);
   if (m->turn && turnWant && m->turn.signaledValue < turnWant) [nq signalEvent:m->turn value:turnWant];
@@ -4015,10 +4152,17 @@ void memGpuWaitEdits(Mem *m, void *queueHandle, uint64_t ticket) { @autoreleasep
   if (!m || !queueHandle || !ticket) return;
   id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)queueHandle;
   lock(m);
-  uint64_t last = m->lastEventTicket;
+  const uint64_t last = m->lastEventTicket;
+  uint64_t want = ticket < last ? ticket : last;
+  if (queueHandle == m->editQ) {
+    if (m->pageTicket) {   // it has waited for the page queue at each of its lists: what is left are the changes it carries out itself
+      if (want > m->ownTicket) want = m->ownTicket;
+      if (want <= m->ownWaited) want = 0; else m->ownWaited = want;
+    }
+    if (want && ticket >= last) m->row[0].out = 0;
+  }
   unlock(m);
-  if (last > 0) {
-    uint64_t want = ticket < last ? ticket : last;
+  if (want > 0) {
     xnAtomicMaxU64(&m->eventWaitMax, want);
     [q waitForEvent:m->event value:want];
   }
@@ -4037,6 +4181,8 @@ void memGpuExitGate(Mem *m, MemExitGate *out, uint64_t timeout_ns) {
   out->event_want = atomic_load_explicit(&m->eventWaitMax, memory_order_acquire);
   out->turn_want = atomic_load_explicit(&m->turnWaitMax, memory_order_acquire);
   out->last_event_ticket = m->lastEventTicket;
+  out->page_event = (void *)m->pageEvent; out->page_done = (void *)m->pageDone;
+  out->page_want = m->pageTicket;
   if (out->locked) os_unfair_lock_unlock(&m->lock); // raw trylock above, no mapping edits
 }
 void memGpuProgressPeek(Mem *m, MemExitGate *out) {
@@ -4046,6 +4192,8 @@ void memGpuProgressPeek(Mem *m, MemExitGate *out) {
   out->event_want = atomic_load_explicit(&m->eventWaitMax, memory_order_acquire);
   out->turn_want = atomic_load_explicit(&m->turnWaitMax, memory_order_acquire);
   out->last_event_ticket = m->lastEventTicket;
+  out->page_event = (void *)m->pageEvent; out->page_done = (void *)m->pageDone;
+  out->page_want = m->pageTicket;
 }
 int memGpuRangeAliased(Mem *m, uint64_t va, uint64_t bytes) {
   if (!m || !inside(va, bytes)) return 1;

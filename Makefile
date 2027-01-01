@@ -97,7 +97,7 @@ $(OBJ)/gpuc_decode.o: $(GPUC_DIR)/decode.c $(GPUC_DIR)/decode.h $(GPUC_DIR)/gpu.
 $(OBJ)/gpuc_shader_bridge.o: $(GPUC_DIR)/shader_bridge.c include/shader.h include/gpu_abi.h $(GPUC_DIR)/gpu.h | $(OBJ)
 	$(CC) $(GPUC_FLAGS) -c $< -o $@
 
-$(OBJ)/gpuc_metal.o: $(GPUC_DIR)/compile/metal.c $(GPUC_DIR)/compile/cut.h $(GPUC_DIR)/compile/constmem.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airconst.h $(GPUC_DIR)/compile/airhelp.h $(GPUC_DIR)/compile/airfence.h $(GPUC_DIR)/compile/airlib.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/airreads.h $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_repo_paths.h $(BUILD)/gpuc_build_id.h | $(OBJ)
+$(OBJ)/gpuc_metal.o: $(GPUC_DIR)/compile/metal.c $(GPUC_DIR)/compile/cut.h $(GPUC_DIR)/compile/constmem.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airconst.h $(GPUC_DIR)/compile/airfence.h $(GPUC_DIR)/compile/airlib.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/airreads.h $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_repo_paths.h $(BUILD)/gpuc_build_id.h | $(OBJ)
 	$(CC) $(GPUC_FLAGS) -I$(BUILD) -c $< -o $@
 
 $(OBJ)/gpuc_%.o: $(GPUC_DIR)/compile/%.c $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_rt.h | $(OBJ)
@@ -1311,6 +1311,55 @@ $(BUILD)/test_ray_scene_held_gpu: tests/unit/test_ray_scene_held_gpu.m tests/uni
 ray_scene_held: $(BUILD)/test_ray_scene_held_gpu
 	$(BUILD)/test_ray_scene_held_gpu
 .PHONY: ray_scene_held
+# Pages taken away from the GPU (mem.m awayAdd), and three planted faults in mem.m that the same test must catch.
+AWAY_SRC := src/mem/xn_ledger.c src/exec/xn_prof.c src/exec/xn_audit.c src/exec/xn_mc2rec.c
+AWAY_CC = $(CC) -arch arm64 -mmacosx-version-min=26.4 -fno-objc-arc -O1 -g -Wall -Wextra -Werror -Iinclude -Isrc/mem -Itests/unit
+$(BUILD)/test_away_gpu: tests/unit/test_away_gpu.m src/mem/mem.m $(AWAY_SRC) tests/unit/mem_limit.h | $(BUILD)
+	$(AWAY_CC) $(filter-out %.h,$^) $(FRAMEWORKS) -lpthread -o $@
+$(BUILD)/test_away_gpu_neg%: tests/unit/test_away_gpu.m tests/unit/away_mutant.py src/mem/mem.m $(AWAY_SRC) tests/unit/mem_limit.h | $(BUILD)
+	python3 tests/unit/away_mutant.py $(BUILD)/mem_away_mutant$*.m $*
+	$(AWAY_CC) $< $(BUILD)/mem_away_mutant$*.m $(AWAY_SRC) $(FRAMEWORKS) -lpthread -o $@
+away_gpu: $(BUILD)/test_away_gpu $(BUILD)/test_away_gpu_neg1 $(BUILD)/test_away_gpu_neg2 $(BUILD)/test_away_gpu_neg3
+	$(BUILD)/test_away_gpu
+	$(BUILD)/test_away_gpu_neg1 --neg
+	$(BUILD)/test_away_gpu_neg2 --neg
+	$(BUILD)/test_away_gpu_neg3 --neg
+.PHONY: away_gpu
+# The same without a GPU: what it would see behind every list, also behind the lost lists of a failed queue; six planted faults.
+AWAY_SEEN_CC = $(AWAY_CC) -fsanitize=undefined -fno-sanitize-recover=all
+$(BUILD)/test_away_seen: tests/unit/test_away_seen.m src/mem/mem.m $(AWAY_SRC) | $(BUILD)
+	$(AWAY_SEEN_CC) $^ $(FRAMEWORKS) -lpthread -o $@
+$(BUILD)/test_away_seen_neg%: tests/unit/test_away_seen.m tests/unit/away_mutant.py src/mem/mem.m $(AWAY_SRC) | $(BUILD)
+	python3 tests/unit/away_mutant.py $(BUILD)/mem_away_seen_mutant$*.m $*
+	$(AWAY_SEEN_CC) $< $(BUILD)/mem_away_seen_mutant$*.m $(AWAY_SRC) $(FRAMEWORKS) -lpthread -o $@
+away_seen: $(BUILD)/test_away_seen $(foreach k,1 2 3 4 5 6 7 8,$(BUILD)/test_away_seen_neg$k)
+	$(BUILD)/test_away_seen
+	set -e; for k in 1 2 3 4 5 6 7 8; do $(BUILD)/test_away_seen_neg$$k --neg; done
+.PHONY: away_seen
+# Pages for empty addresses over a queue of their own, with a model of both queues; five planted faults.
+$(BUILD)/test_page_queue: tests/unit/test_page_queue.m src/mem/mem.m $(AWAY_SRC) | $(BUILD)
+	$(AWAY_SEEN_CC) $^ $(FRAMEWORKS) -lpthread -o $@
+$(BUILD)/test_page_queue_neg%: tests/unit/test_page_queue.m tests/unit/page_queue_mutant.py src/mem/mem.m $(AWAY_SRC) | $(BUILD)
+	python3 tests/unit/page_queue_mutant.py $(BUILD)/mem_page_queue_mutant$*.m $*
+	$(AWAY_SEEN_CC) $< $(BUILD)/mem_page_queue_mutant$*.m $(AWAY_SRC) $(FRAMEWORKS) -lpthread -o $@
+page_queue: $(BUILD)/test_page_queue $(foreach k,1 2 3 4 5 6 7 8 9,$(BUILD)/test_page_queue_neg$k)
+	$(BUILD)/test_page_queue
+	set -e; for k in 1 2 3 4 5 6 7 8 9; do $(BUILD)/test_page_queue_neg$$k --neg; done
+.PHONY: page_queue
+# The same on the GPU, with a backlog, and how long the drawing queue stands still (1 min); two planted faults.
+$(BUILD)/test_page_queue_gpu: tests/unit/test_page_queue_gpu.m src/mem/mem.m $(AWAY_SRC) tests/unit/mem_limit.h | $(BUILD)
+	$(AWAY_CC) $(filter-out %.h,$^) $(FRAMEWORKS) -lpthread -o $@
+$(BUILD)/test_page_queue_gpu_neg%: tests/unit/test_page_queue_gpu.m tests/unit/page_queue_mutant.py src/mem/mem.m $(AWAY_SRC) tests/unit/mem_limit.h | $(BUILD)
+	python3 tests/unit/page_queue_mutant.py $(BUILD)/mem_page_queue_gpu_mutant$*.m $*
+	$(AWAY_CC) $< $(BUILD)/mem_page_queue_gpu_mutant$*.m $(AWAY_SRC) $(FRAMEWORKS) -lpthread -o $@
+page_queue_gpu: $(BUILD)/test_page_queue_gpu $(BUILD)/test_page_queue_gpu_neg1 $(BUILD)/test_page_queue_gpu_neg4 $(BUILD)/test_page_queue_gpu_neg10
+	$(BUILD)/test_page_queue_gpu 40
+	ROWS=6 LONE=7 CALL=1 $(BUILD)/test_page_queue_gpu 20
+	$(BUILD)/test_page_queue_gpu_neg1 --neg 20
+	$(BUILD)/test_page_queue_gpu_neg4 --neg 20
+	ROWS=6 LONE=7 CALL=1 $(BUILD)/test_page_queue_gpu_neg10 --neg 20
+.PHONY: page_queue_gpu
+
 # Page edits against conversions on the GPU. map_order_gpu --neg: with exec.c as it was before an edit looked past the head of a queue.
 $(BUILD)/test_map_order_gpu: tests/unit/test_map_order_gpu.m tests/unit/mem_limit.h src/exec/exec_dev.h src/exec/exec_upload.h src/tex/xn_tm_tex.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex tests/unit/test_map_order_gpu.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
@@ -2960,14 +3009,6 @@ test_text_facts: $(BUILD)/test_text_facts
 .PHONY: test_airconst
 test_airconst:
 	@python3 -B tests/unit/test_airconst.py
-
-.PHONY: test_airhelp
-test_airhelp: $(BUILD)/test_airhelp
-	@$(BUILD)/test_airhelp "$(AIRHELP_INPUTS)"
-	@if [ -n "$(AIRHELP_INPUTS)" ]; then $(BUILD)/test_airhelp --neg "$(AIRHELP_INPUTS)"; fi
-
-$(BUILD)/test_airhelp: tests/unit/test_airhelp.c tests/unit/test_airhelp_run.h $(GPUC_DIR)/compile/airhelp.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airlib.h | $(BUILD)
-	$(CC) $(GPUC_FLAGS) -Wno-unused-function -I$(GPUC_DIR)/compile $< -o $@
 
 # The barrier within the group (airfence.h) on a library of this test; then the same with planted faults, each must be noticed. CPU only.
 .PHONY: test_airfence

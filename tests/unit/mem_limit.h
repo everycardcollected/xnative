@@ -3,12 +3,16 @@
 //
 // The process never ends here while GPU work it committed is not confirmed done. No time limit replaces the confirmation.
 //
-// What confirms it: from memLimitStart on, every Metal 4 queue of the process gets a shared event of its own. After each commit and each
-// edit of tile or buffer mappings the queue is told to signal the next number, which it does when everything before that is done, mapping
-// edits included (exec's exit drain and mem's edits rely on the same). Done = every event has reached the last number handed to its
-// queue, and no thread is between a commit and its signal. Command buffers of the older kind (FSR 4 makes some) are counted by their
-// completion handlers. A second thread reads the events. The last look is taken with a gate shut that every commit and edit has to pass,
-// so nothing can follow it. Only the watching thread shuts the gate and ends the process.
+// What confirms it: from memLimitStart on, every Metal 4 queue of the process gets a shared event of its own. After each commit the queue
+// is told to signal the next number, which it does when everything before that is done, mapping edits included (exec's exit drain and
+// mem's edits rely on the same). An edit of tile or buffer mappings only notes that the queue owes a signal: its next commit pays it, or
+// the end. Done = every event has reached the last number handed to its queue, no queue owes a signal, and no thread is between a commit
+// and its signal. Command buffers of the older kind (FSR 4 makes some) are counted by their completion handlers. A second thread reads
+// the events. The last look is taken with a gate shut that every commit and edit has to pass, so nothing can follow it. Only the watching
+// thread shuts the gate and ends the process.
+//
+// Never a signal right behind an edit: with single signals between mapping edits, which nobody waits for, the next job now and then still
+// reads an address as it was before (M5 Pro, macOS 27.2). Until December 2026 one stood behind each edit here, and GPU tests failed for it.
 //
 // 1. Over the limit, or asked to end (SIGTERM, SIGINT), the test ends itself at its next memLimitCheck. These stand where a case begins
 //    and where work is handed to the GPU, on a thread that holds no lock there. It starts nothing new and waits until the work is
@@ -97,6 +101,7 @@ static inline void mem_limit_say(const char *what) {   // the numbers, and what 
 static pthread_mutex_t mem_limit_mu = PTHREAD_MUTEX_INITIALIZER;   // the arrays below; a number and its signal go out together
 static void *mem_limit_queue[MEM_LIMIT_QUEUES], *mem_limit_event[MEM_LIMIT_QUEUES];   // the event is retained for good
 static _Atomic uint64_t mem_limit_handed[MEM_LIMIT_QUEUES], mem_limit_landed[MEM_LIMIT_QUEUES];
+static _Atomic int mem_limit_owed[MEM_LIMIT_QUEUES];   // mappings were edited since the queue's last signal
 static _Atomic int mem_limit_queues;
 static _Atomic int mem_limit_handing;   // threads between a commit or edit and its signal
 static _Atomic int mem_limit_older;     // command buffers of the older kind that have not ended
@@ -114,19 +119,28 @@ static inline void mem_limit_enter(void) {   // counted first, then the gate: th
   }
 }
 
-static inline void mem_limit_mark(void *queue) {   // behind a commit or an edit
+static inline void mem_limit_signal(int i) {   // with the lock. What is owed is cleared first: an edit that comes in between owes again
+  atomic_store(&mem_limit_owed[i], 0);
+  const uint64_t v = atomic_load(&mem_limit_handed[i]) + 1;
+  atomic_store(&mem_limit_handed[i], v);
+  mem_limit_in_signal = 1;
+  [(__bridge id<MTL4CommandQueue>)mem_limit_queue[i] signalEvent:(__bridge id<MTLEvent>)mem_limit_event[i] value:v];
+  mem_limit_in_signal = 0;
+}
+static inline void mem_limit_pay(void) {   // for the end: calls Metal
+  pthread_mutex_lock(&mem_limit_mu);
+  const int n = atomic_load(&mem_limit_queues);
+  for (int i = 0; i < n; i++) if (atomic_load(&mem_limit_owed[i])) mem_limit_signal(i);
+  pthread_mutex_unlock(&mem_limit_mu);
+}
+static inline void mem_limit_mark(void *queue, int edit) {   // behind a commit or an edit
   if (mem_limit_in_signal) return;
   pthread_mutex_lock(&mem_limit_mu);
   int i = atomic_load(&mem_limit_queues) - 1;   // from the end: an address can belong to a second queue once the first is gone
   while (i >= 0 && mem_limit_queue[i] != queue) i--;
   if (i < 0) atomic_store(&mem_limit_unknown, 1);
-  else {
-    const uint64_t v = atomic_load(&mem_limit_handed[i]) + 1;
-    atomic_store(&mem_limit_handed[i], v);
-    mem_limit_in_signal = 1;
-    [(__bridge id<MTL4CommandQueue>)queue signalEvent:(__bridge id<MTLEvent>)mem_limit_event[i] value:v];
-    mem_limit_in_signal = 0;
-  }
+  else if (edit) atomic_store(&mem_limit_owed[i], 1);
+  else mem_limit_signal(i);
   pthread_mutex_unlock(&mem_limit_mu);
 }
 static inline Method mem_limit_new_method(Class c, SEL sel, int *known) {   // NULL: not there, or (*known) already followed
@@ -148,19 +162,19 @@ static inline int mem_limit_follow(Class c, SEL sel, int shape) {
   if (shape == 2) with = ^(void *q, const void *a, unsigned long n) {
     mem_limit_enter();
     ((void (*)(void *, SEL, const void *, unsigned long))was)(q, sel, a, n);
-    mem_limit_mark(q);
+    mem_limit_mark(q, 0);
     atomic_fetch_sub(&mem_limit_handing, 1);
   };
   if (shape == 3) with = ^(void *q, const void *a, unsigned long n, void *o) {
     mem_limit_enter();
     ((void (*)(void *, SEL, const void *, unsigned long, void *))was)(q, sel, a, n, o);
-    mem_limit_mark(q);
+    mem_limit_mark(q, 0);
     atomic_fetch_sub(&mem_limit_handing, 1);
   };
   if (shape == 4) with = ^(void *q, void *a, void *b, const void *ops, unsigned long n) {
     mem_limit_enter();
     ((void (*)(void *, SEL, void *, void *, const void *, unsigned long))was)(q, sel, a, b, ops, n);
-    mem_limit_mark(q);
+    mem_limit_mark(q, 1);
     atomic_fetch_sub(&mem_limit_handing, 1);
   };
   method_setImplementation(m, imp_implementationWithBlock(with));
@@ -180,7 +194,7 @@ static inline void mem_limit_new_queue(void *queue) {
   int i = atomic_load(&mem_limit_queues) - 1;
   while (i >= 0 && mem_limit_queue[i] != queue) i--;
   // One way to make a queue may go through the other, and an address can come again. With nothing open there the entry is used on.
-  if (i >= 0 && atomic_load(&mem_limit_landed[i]) >= atomic_load(&mem_limit_handed[i])) { pthread_mutex_unlock(&mem_limit_mu); return; }
+  if (i >= 0 && !atomic_load(&mem_limit_owed[i]) && atomic_load(&mem_limit_landed[i]) >= atomic_load(&mem_limit_handed[i])) { pthread_mutex_unlock(&mem_limit_mu); return; }
   i = atomic_load(&mem_limit_queues);
   void *ev = i < MEM_LIMIT_QUEUES ? (void *)CFBridgingRetain([mem_limit_dev newSharedEvent]) : NULL;
   if (!mem_limit_follow_queue_class(object_getClass((__bridge id)queue)) || !ev) atomic_store(&mem_limit_unknown, 1);
@@ -232,7 +246,7 @@ static uint64_t (*mem_limit_value)(void *, SEL);
 static _Atomic int mem_limit_let_go;   // 1: asked for
 static inline void *mem_limit_read(void *ctx) {
   for (;; usleep(10000)) {
-    if (atomic_load(&mem_limit_let_go)) @autoreleasepool { mem_limit_release(); atomic_store(&mem_limit_let_go, 0); }
+    if (atomic_load(&mem_limit_let_go)) @autoreleasepool { if (mem_limit_release) mem_limit_release(); mem_limit_pay(); atomic_store(&mem_limit_let_go, 0); }
     const int n = atomic_load(&mem_limit_queues);
     for (int i = 0; i < n; i++) atomic_store(&mem_limit_landed[i], mem_limit_value(mem_limit_event[i], @selector(signaledValue)));
   }
@@ -243,7 +257,7 @@ static inline int mem_limit_confirmed(void) {   // atomics only
   if (mem_limit_hold && since && mem_limit_clock() - since < mem_limit_hold) return 0;
   if (atomic_load(&mem_limit_unknown) || atomic_load(&mem_limit_handing) || atomic_load(&mem_limit_older)) return 0;
   const int n = atomic_load(&mem_limit_queues);
-  for (int i = 0; i < n; i++) if (atomic_load(&mem_limit_landed[i]) < atomic_load(&mem_limit_handed[i])) return 0;
+  for (int i = 0; i < n; i++) if (atomic_load(&mem_limit_owed[i]) || atomic_load(&mem_limit_landed[i]) < atomic_load(&mem_limit_handed[i])) return 0;
   return 1;
 }
 static inline int mem_limit_shut_if_done(void) {   // the watching thread only. 1: all done, and the gate stays shut
@@ -272,7 +286,7 @@ static inline void mem_limit_still_open(int stopped) {   // the watching thread:
   int any = 0;
   for (int i = 0; i < n; i++) {
     const uint64_t landed = atomic_load(&mem_limit_landed[i]), handed = atomic_load(&mem_limit_handed[i]);
-    if (landed >= handed) continue;
+    if (landed >= handed && !atomic_load(&mem_limit_owed[i])) continue;
     any = 1;
     mem_limit_put(&l, " queue ");
     mem_limit_num(&l, (uint64_t)i);
@@ -280,7 +294,7 @@ static inline void mem_limit_still_open(int stopped) {   // the watching thread:
     mem_limit_num(&l, landed);
     mem_limit_put(&l, " of ");
     mem_limit_num(&l, handed);
-    mem_limit_put(&l, ";");
+    mem_limit_put(&l, atomic_load(&mem_limit_owed[i]) ? " and edits without a signal;" : ";");
   }
   if (atomic_load(&mem_limit_older)) any = 1, mem_limit_put(&l, " older command buffers;");
   if (atomic_load(&mem_limit_handing)) any = 1, mem_limit_put(&l, " a thread between a commit and its signal;");
@@ -318,6 +332,7 @@ static inline void __attribute__((noreturn)) mem_limit_end(void) {
   mem_limit_begin_waiting();
   atomic_store(&mem_limit_ending, 1);
   while (mem_limit_idle && !mem_limit_idle(1000000000ull)) usleep(20000);
+  @autoreleasepool { mem_limit_pay(); }
   fflush(stdout);
   atomic_store(&mem_limit_ready, 1);
   for (;;) pause();   // the watching thread ends the process
@@ -349,10 +364,8 @@ static inline void __attribute__((noreturn)) mem_limit_stop_all(void) {
   // A thread can be caught between a commit and its signal, or ahead of something the GPU waits for. Then all run on for a
   // millisecond: at most 500 times and 10 times. After that they stay suspended.
   for (int slow = 0, quick = 0;; usleep(1000)) {
-    if (mem_limit_release) {
-      atomic_store(&mem_limit_let_go, 1);
-      for (int i = 0; i < 200 && atomic_load(&mem_limit_let_go); i++) usleep(1000);
-    }
+    atomic_store(&mem_limit_let_go, 1);   // the reader: what the test holds back, and the signals that are owed
+    for (int i = 0; i < 200 && atomic_load(&mem_limit_let_go); i++) usleep(1000);
     mem_limit_suspend();
     const uint64_t t0 = mem_limit_clock();
     for (;; usleep(10000)) {   // from here to mem_limit_resume(): system calls and atomics only

@@ -165,6 +165,7 @@ int main(void) { @autoreleasepool {
   id<MTLSharedEvent> mev = (id<MTLSharedEvent>)pk.event;
   id<MTLSharedEvent> mturn = (id<MTLSharedEvent>)pk.turn;
   CHECK(pk.turn_want == 0 && mturn.signaledValue == 0, "t1 turn untouched");
+  memGpuWaitEdits(m, (void *)q, tk);   // as exec does in front of every ticket's buffer: else the next list waits for this one first
   memGpuEnded(m, tk, 0);
 
   // 2. Ticket 2: live remap with precise_hw0=1, hw0_wait_ev=0 -> MEM_HW0_DRAIN_SKIP
@@ -183,6 +184,7 @@ int main(void) { @autoreleasepool {
   CHECK(saw_wait == 0 && saw_turn == 0 && saw_ev == 1, "t2 skip: waits=%d turn=%d ev=%d", saw_wait, saw_turn, saw_ev);
   memGpuProgressPeek(m, &pk);
   CHECK(pk.turn_want == 0, "t2 turnWaitMax stays 0");
+  memGpuWaitEdits(m, (void *)q, tk);
   memGpuEnded(m, tk, 0);
 
   // 3. Ticket 3: live remap with precise_hw0=1, hw0_wait_ev=10 already signaled (hw0Ev=10) -> MEM_HW0_DRAIN_SKIP
