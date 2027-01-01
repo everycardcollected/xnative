@@ -34,7 +34,7 @@ This makes `build/xnative_run` and `build/xnative_launcher`. To play you also ne
 - `data/game/`: your own copy of the game
 - `data/msc/libmetalirconverter.dylib`: from Apple's Metal shader converter
 
-Then open `build/xnative_launcher` and press Play. Without saves it begins a new game. The settings come from `default-play.txt`; a `play.txt` of your own beside it goes first. The first session is slower: the shaders are translated while you play.
+Then open `build/xnative_launcher` and press Play. Without saves it begins a new game. The settings come from `default-play.txt`; a `play.txt` of your own beside it goes first. The first loading can stand still for about four minutes while shaders are translated, and the first minutes of play stutter for the same reason. Later starts use what is already translated.
 
 FSR 4 is left out of a plain build. With a copy of fsr4-native-macos in `data/fsr4`, add `XNATIVE_BUILD_FSR4=1` to the `make` command.
 
