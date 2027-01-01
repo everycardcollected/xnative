@@ -32,7 +32,7 @@ static uint32_t g_tw_req;   // TWICE: pass_twice_live, xnative_d3d12_bridge.inc
 
 // Switches a script may set. The place that reads one must take each frame's value once, or the arms mix.
 typedef struct { const char *name; uint32_t *v; double lo, hi; } XnCtlSwitch;
-extern uint32_t g_xn_bind_check, g_xn_quick_bind, g_xn_form_facts, g_xn_rt_fix, g_xn_ray_own, g_xn_fixed_shaders, g_xn_text_facts, g_xn_write_view;       // exec_metal.m
+extern uint32_t g_xn_bind_check, g_xn_quick_bind, g_xn_form_facts, g_xn_rt_fix, g_xn_ray_own, g_xn_fixed_shaders, g_xn_car_formats, g_xn_text_facts, g_xn_write_view;       // exec_metal.m
 extern uint32_t g_xn_waves, g_xn_rt_split, g_xn_boom_skip, g_xn_boom_list, g_xn_boom_dice, g_xn_lamp_turns, g_xn_lamp_min;                                                                          // exec_waves.inc
 extern uint32_t g_xn_edit_runs;   // xnative_run.m
 extern const uint32_t *_Atomic g_xn_rt_off_words; extern uint64_t g_xn_rt_off_slim, g_xn_rt_counted[4];   // exec_rt.m
@@ -49,6 +49,7 @@ extern uint32_t g_xn_pass_rec;     // xn_pass_trace.c
 extern uint32_t g_xn_rt_late, g_xn_rt_late_log;   // exec_rt_late.h
 extern uint32_t g_xn_grid_layers;   // xn_grid_layers.inc
 extern uint32_t g_xn_tiles;     // exec_metal.m
+extern uint32_t g_xn_wide_start, g_xn_wide_groups, g_xn_wide_check;
 extern uint32_t g_xn_ready_at_frame;              // exec_metal.m
 extern uint32_t g_xn_page_queue;                  // mem.m
 extern uint32_t g_xn_plain_targets;               // xn_plain_targets.inc
@@ -65,6 +66,8 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"TILES", &g_xn_tiles, 0, 9},                             // exec_metal.m tile_size: tiles of the drawing passes, 0 the GPU's choice, 1 32x32, 2 32x16, 3 16x16, 4 16x16 where it helps, 5 decals only, 6 16x16 only for passes without any target (the light and fog grids); 7 = 6 and 4 together, 8 the same with 32x16, 9 only on targets without the GPU's compression; NOT the same bits with 2 to 5 and 7
     {"FRAME_GEN", &g_xn_frame_gen, 0, 4}, {"APPLE_LAMPS", &g_xn_apple_lamps, 0, 7000}, {"COLOUR_LOG", &g_xn_colour_log, 0, 1}, {"COLOUR_DUMP", &g_pd_bad, 0, 20}, {"UPSCALER", &g_xn_upscaler, 0, 4},   // xn_picture.h, both in the graphics menu: frame generation, 0 off, 1 Apple's, 2 ANR; 0 FSR 4, 1 Apple's, 2 and 3 FSR 4 with the full network, 4 Arm's
     {"GRID_LAYERS", &g_xn_grid_layers, 0, 16},   // xn_grid_layers.inc: the light and fog grid passes drawn in so many layers (2 to 16; 0 and 1 as always), same memory
+    {"WIDE_GROUPS", &g_xn_wide_groups, 0, 1},
+    {"WIDE_CHECK", &g_xn_wide_check, 0, UINT32_MAX},
     {"READY_AT_FRAME", &g_xn_ready_at_frame, 0, 1},          // exec_ready_at_frame.h: 1 a further version of a pipeline counts from the start of a picture, 0 from the moment it is ready
     {"WAIT_CHECK", &g_xn_wait_check, 0, 4},   // Mode 4 skips the last draw to test the comparison.
     {"TWICE", &g_tw_req, 0, 1000000}, {"TWICE_ARM", &g_xn_twice_arm, 0, 7}, {"TWICE_KIND", &g_xn_twice_kind, 0, 2}, {"TWICE_EVERY", &g_xn_twice_every, 1, 64},   // xn_pass_twice.inc: passes drawn again with changed shaders, compared bit for bit
@@ -89,6 +92,7 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"BIND_CHECK", &g_xn_bind_check, 0, 2},                   // exec_metal.m: 1 compares every reused bind with a fresh one, 2 counts what differs in the others
     {"QUICK_BIND", &g_xn_quick_bind, 0, 3},                   // exec_quick_bind.inc: 1 tables straight from the descriptors, 2 and each compared with the old way, 3 with planted faults
     {"FIXED_SHADERS", &g_xn_fixed_shaders, 0, 5},            // exec_metal.m: shaders with their formats fixed, where the cache has them
+    {"CAR_FORMATS", &g_xn_car_formats, 0, 1},                // exec_metal.m: the cars' versions with fixed formats
     {"TEXT_FACTS", &g_xn_text_facts, 0, 2},                  // exec_metal.m: our own Metal text made with facts; 2 = every bind fails the check
     {"FORM_FACTS", &g_xn_form_facts, 0, 3},                  // exec_form_facts.h: fast forms of compute shaders only where their facts hold; 2 = no check holds, 3 = only count
     {"RT_OFF", &g_xn_rt_off, 0, 2},                           // exec_rt.m: empty triangles are left out of the ray objects built from now on; 2 = with a reserve of 8, a test
@@ -376,6 +380,7 @@ static bool rt_control_cmd(void *user, const XnCtlCmd *c, uint32_t line, uint64_
         const XnCtlSwitch *s = &g_ctl_switches[i];
         if (strcmp(c->name, s->name)) continue;
         if (c->value < s->lo || c->value > s->hi || c->value != floor(c->value)) return false;
+        if ((s->v == &g_xn_wide_groups || s->v == &g_xn_wide_check) && c->value && !g_xn_wide_start) return false;
         __atomic_store_n(s->v, (uint32_t)c->value, __ATOMIC_RELAXED);
         return true;
       }

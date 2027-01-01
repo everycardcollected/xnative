@@ -7,12 +7,15 @@
 //   - a read that does not count gives 0 whatever it brought; its place is kept inside the 1 GB buffer by a mask, as before.
 // Several reads in a row share one branch: the first one brings the later ones of its block along (dxOnceBatch), up to anything that writes, waits or reads coherently, and as long as their
 // own numbers are known. Any of them odd: all go the old way, which is right for every descriptor. A read that comes earlier by that sees the same memory: nothing in between may order it.
-// Where: the nearest block that comes before all reads of the group. Everything there is arithmetic and one look into the heap, so it may also run when no read follows.
+// Make the shared values in the nearest block that comes before all the reads. No data read moves out of its block.
+// Vertex programs check the descriptor in the shader. For a plain byte buffer the index has no effect.
+// Each read keeps its own offsets and address lookup. Other layouts take the old path, including its bounds.
 typedef struct {
-  V2Val key[6];                 // the four words, the index, the scalar offset
+  V2Val key[6];                 // the four words, plus the index and scalar offset for compute
   uint32_t home, reads;
   uint8_t made;
   DxVal e, all, low, h, odd;    // readable bytes, ~0 where nothing is counted, place inside the 1 GB buffer, that buffer, takes the old way
+  DxVal base;                   // vertex only, before either offset
 } DxOnceGroup;
 typedef struct {                // one read: what it asks, what it brought
   DxOnceGroup *g;
@@ -22,6 +25,7 @@ typedef struct {                // one read: what it asks, what it brought
 } DxOnceAsk;
 enum { DX_ONCE_ROW = 12 };      // reads that share a branch
 typedef struct DxOnce_ { uint32_t n, ngot; uint32_t *of; DxOnceAsk **got; DxOnceGroup g[256]; } DxOnce;
+static unsigned dxOnceKeys(const DxEmit *e) { return e->fn->c->p->stage == GPU_VERTEX ? 4u : 6u; }
 
 // A read that dxEmitBufLoad or dxEmitBdLoad hands to dxEmitDynBufDwordLoad, coherent ones left out: its descriptor's four words, its index and its scalar offset.
 static int dxOnceIsRead(const DxEmit *e, uint32_t iid, V2Val key[6]) {
@@ -83,7 +87,7 @@ static DxOnce *dxOncePlan(const DxEmit *e, const uint8_t *skip) {
       V2Val key[6];
       if (skip[iid] || !dxOnceIsRead(e, iid, key)) continue;
       uint32_t i = 0;
-      while (i < o->n && memcmp(o->g[i].key, key, sizeof key)) i++;
+      while (i < o->n && memcmp(o->g[i].key, key, dxOnceKeys(e) * sizeof *key)) i++;
       if (i == 256u) continue;
       DxOnceGroup *g = &o->g[i];
       if (i == o->n) { o->n++; memcpy(g->key, key, sizeof key); g->home = bk->id; }
@@ -111,6 +115,13 @@ static void dxOnceMake(DxEmit *e, DxOnceGroup *g) {
 #define SEL(c, a, b) dxilSelect(m, DX_TY_I32, c, a, b)
 #define Z64(a) dxilCast(m, DX_TY_I64, DX_CAST_ZEXT, a)
   DxVal w[4]; for (int i = 0; i < 4; i++) w[i] = dxGetVal(e, g->key[i]);
+  if (e->fn->c->p->stage == GPU_VERTEX) {
+    // Zero stride, no swizzle, bounds mode 3. No address, length or branch from the recording is assumed.
+    g->odd = B1(OR, IS(UGE, w[1], C(0x10000)), IS(NE, B32(AND, w[3], C(0x30000000)), C(0x30000000)));
+    g->base = B64(OR, Z64(w[0]), B64(SHL, Z64(w[1]), dxilConstI64(m, 32)));
+    g->e = w[2];
+    return;
+  }
   const DxVal vidx = dxGetVal(e, g->key[4]), soff = dxGetVal(e, g->key[5]), c0 = C(0);
   const DxVal stride = B32(AND, B32(LSHR, w[1], C(16)), C(0x3fff)), mode = B32(AND, B32(LSHR, w[3], C(28)), C(3));
   const DxVal swiz = IS(NE, B32(LSHR, w[1], C(31)), c0), add_tid = IS(NE, B32(AND, w[3], C(1u << 23)), c0);
@@ -146,31 +157,45 @@ static void dxOnceAt(DxEmit *e, uint32_t b) {
   for (uint32_t i = 0; i < e->once->n; i++) { DxOnceGroup *g = &e->once->g[i]; if (!g->made && g->reads > 1u && g->home == b) dxOnceMake(e, g); }
 }
 static void dxEmitDynBufDwordOld(DxEmit *e, const DxVal w[4], DxVal vidx, DxVal voff, DxVal soff, uint32_t imm_off, unsigned cnt, uint32_t v2_bb, DxVal parts[4], DxVal *room);
+static void dxGuestRawLoad(DxEmit *e, DxVal ea64, unsigned cnt, int non_uniform, DxVal *out_parts);
 // n reads, all of groups that are made: one branch for all of them.
 static void dxOnceReads(DxEmit *e, DxOnceAsk **q, unsigned n, uint32_t v2_bb) {
   DxilMod *m = e->m;
+  const int vertex = e->fn->c->p->stage == GPU_VERTEX;
   DxVal odd = q[0]->g->odd, off[DX_ONCE_ROW];
   for (unsigned i = 0; i < n; i++) {
     const DxOnceGroup *g = q[i]->g;
     unsigned seen = 0; while (q[seen]->g != g) seen++;
     if (i && seen == i) odd = B1(OR, odd, g->odd);
     off[i] = q[i]->imm ? B32(ADD, q[i]->voff, C(q[i]->imm)) : q[i]->voff;
-    q[i]->room = B32(OR, SEL(IS(UGE, g->e, off[i]), B32(SUB, g->e, off[i]), C(0)), g->all);
+    if (!vertex) q[i]->room = B32(OR, SEL(IS(UGE, g->e, off[i]), B32(SUB, g->e, off[i]), C(0)), g->all);
   }
   const uint32_t from = dxilCurBlock(m), plain = dxilAddBlock(m), old = dxilAddBlock(m), join = dxilAddBlock(m);
   dxilCondBr(m, odd, old, plain);
-  DxVal a[DX_ONCE_ROW][4], b[DX_ONCE_ROW][4], unused;
+  DxVal a[DX_ONCE_ROW][4], b[DX_ONCE_ROW][4], room[DX_ONCE_ROW], old_room[DX_ONCE_ROW];
   dxilSetBlock(m, plain);
-  for (unsigned i = 0; i < n; i++) dxGuestRawLoadAt(e, q[i]->g->h, B32(AND, B32(ADD, q[i]->g->low, off[i]), C(0x3fffffff)), DX_VAL_NONE, q[i]->cnt, a[i]);
+  for (unsigned i = 0; i < n; i++) {
+    if (vertex) {
+      // The immediate wraps with the vector offset in 32 bits. Add the scalar offset separately in 64 bits.
+      const DxVal s = q[i]->soff, end = q[i]->g->e, left = SEL(IS(UGE, end, s), B32(SUB, end, s), C(0));
+      room[i] = SEL(IS(UGE, left, off[i]), B32(SUB, left, off[i]), C(0));
+      dxGuestRawLoad(e, B64(ADD, B64(ADD, q[i]->g->base, Z64(s)), Z64(off[i])), q[i]->cnt, 1, a[i]);
+    } else dxGuestRawLoadAt(e, q[i]->g->h, B32(AND, B32(ADD, q[i]->g->low, off[i]), C(0x3fffffff)), DX_VAL_NONE, q[i]->cnt, a[i]);
+  }
   dxilBr(m, join);
   dxilSetBlock(m, old);
-  for (unsigned i = 0; i < n; i++) dxEmitDynBufDwordOld(e, q[i]->w, q[i]->vidx, q[i]->voff, q[i]->soff, q[i]->imm, q[i]->cnt, v2_bb, b[i], &unused);
+  for (unsigned i = 0; i < n; i++) dxEmitDynBufDwordOld(e, q[i]->w, q[i]->vidx, q[i]->voff, q[i]->soff, q[i]->imm, q[i]->cnt, v2_bb, b[i], &old_room[i]);
   const uint32_t old_end = dxilCurBlock(m);
   dxilBr(m, join);
   dxilSetBlock(m, join);
   e->blk_exit[v2_bb] = join;
   e->band_cache_bb = from == e->band_cache_bb ? join : UINT32_MAX;   // what was looked up before the branch still holds behind it
   if (e->band_cache_bb == UINT32_MAX) e->band_cache_n = 0u;
+  if (vertex) for (unsigned i = 0; i < n; i++) {
+    q[i]->room = dxilPhi(m, DX_TY_I32);
+    dxilPhiAdd(m, q[i]->room, room[i], plain);
+    dxilPhiAdd(m, q[i]->room, old_room[i], old_end);
+  }
   for (unsigned i = 0; i < n; i++) for (unsigned k = 0; k < q[i]->cnt; k++) {
     const DxVal p = q[i]->parts[k] = dxilPhi(m, DX_TY_I32);
     dxilPhiAdd(m, p, a[i][k], plain); dxilPhiAdd(m, p, b[i][k], old_end);
@@ -199,10 +224,10 @@ static int dxOnceAsk(DxEmit *e, uint32_t iid, DxOnceAsk *q) {
 }
 // The group's own numbers, if this is the place for them.
 static int dxOnceReady(DxEmit *e, DxOnceGroup *g, uint32_t b) {
-  if (g->reads < 2u || g->home == UINT32_MAX) return 0;
+  if ((g->reads < 2u && e->fn->c->p->stage != GPU_VERTEX) || g->home == UINT32_MAX) return 0;
   if (g->made) return 1;
   DxVal x;
-  for (unsigned i = 0; i < 6u; i++) if (!dxOnceVal(e, g->key[i], &x)) return 0;
+  for (unsigned i = 0; i < dxOnceKeys(e); i++) if (!dxOnceVal(e, g->key[i], &x)) return 0;
   if (g->home != b) return 0;
   dxOnceMake(e, g);
   return 1;
@@ -213,7 +238,7 @@ static const DxOnceAsk *dxOnceBatch(DxEmit *e, uint32_t iid, uint32_t b) {
   if (!o || !o->of[iid]) return NULL;
   if (o->got[iid]) return o->got[iid];
   DxOnceGroup *g = &o->g[o->of[iid] - 1u];
-  if (g->reads < 2u || g->home == UINT32_MAX) return NULL;
+  if ((g->reads < 2u && e->fn->c->p->stage != GPU_VERTEX) || g->home == UINT32_MAX) return NULL;
   DxOnceAsk *q[DX_ONCE_ROW]; unsigned n = 0;
   const V2Block *bk = &e->fn->blocks[b];
   uint32_t k = 0; while (k < bk->ninst && bk->insts[k] != iid) k++;

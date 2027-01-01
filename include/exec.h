@@ -303,6 +303,7 @@ typedef struct {
 // Constant samplers that a guest shader uses only for reads that name their level (src/gfx/gfx_exact_samp.h): no scene bias for them.
 enum { EXEC_EXACT_SAMPS = 8, EXEC_EXACT_KNOWN = 1, EXEC_EXACT_UNSURE = 2 };   // UNSURE: what some ordinary read uses is not known, n = 0
 typedef struct { uint32_t state, n, w[EXEC_EXACT_SAMPS][4], shifted; } ExecExactSamps;   // shifted: how many of its own samplers the scene's bias acts on in ordinary reads
+enum { EXEC_BUILD_CLASS_ASYNC = 2 };   // The specialization worker can fill a missing archive entry.
 typedef struct {
   const void *geometry_lib, *pixel_lib, *compute_lib; size_t geometry_bytes, pixel_bytes, compute_bytes;
   uint8_t key[32];
@@ -322,7 +323,7 @@ typedef struct {
   const ExecBindSlot *pixel_bind_slots;
   uint32_t npixel_bind_slots;
   uint64_t pixel_bind_plan_hash;
-  uint32_t nb_is_specialized;   // 1 = already a specialized variant (do not re-request specialization)
+  uint32_t nb_is_specialized;   // 1 or EXEC_BUILD_CLASS_ASYNC prevents another specialization request.
   const void *geom_msc_abi;     // optional mesh DxilAbi, independent of the fragment stage
   uint32_t geom_msc_abi_bytes;
   const void *msc_abi;          // optional compute or fragment DxilAbi

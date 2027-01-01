@@ -255,7 +255,7 @@ $(BUILD)/test_fsr4_gpu: tests/unit/test_fsr4_gpu.m src/exec/exec_fsr4.h $(OBJ)/e
 $(BUILD)/test_fsr4_lamp_gpu: tests/unit/test_fsr4_lamp_gpu.m src/exec/exec_fsr4.h $(OBJ)/exec_fsr4.o | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec $< $(OBJ)/exec_fsr4.o $(FRAMEWORKS) -lc++ -o $@
 
-$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
+$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/exec_wide_check.inc src/exec/exec_wide_check.h src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -I$(GPUC_DIR) -c $< -o $@
 
 $(OBJ)/exec_native_bind.o: src/exec/exec_native_bind.c src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
@@ -3001,6 +3001,18 @@ $(BUILD)/test_stated: tests/unit/test_stated.c src/gpuc/compile/stated.h | $(BUI
 test_stated: $(BUILD)/test_stated
 	@$(BUILD)/test_stated src/gfx/form_facts.tsv
 .PHONY: test_stated
+
+# Processor checks for the live comparison of compute group sizes.
+$(BUILD)/test_wide_check: tests/unit/test_wide_check.c src/exec/exec_wide_check.h src/exec/exec_bar_defer.h src/exec/exec_access.h include/mem.h | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/exec $< -o $@
+.PHONY: test_wide_check
+test_wide_check: $(BUILD)/test_wide_check
+	@$(BUILD)/test_wide_check
+
+$(BUILD)/test_wide_groups: tests/unit/test_wide_groups.c src/exec/exec_wide_groups.h include/xn_wide_groups.h include/xn_group_list.h | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/gpuc tests/unit/test_wide_groups.c -lpthread -o $@
+test_wide_groups: $(BUILD)/test_wide_groups
+	@$(BUILD)/test_wide_groups
 
 # Set FORM_BINDS to a file of recorded bindings to check them against the compute shader requirements on the CPU.
 $(BUILD)/test_form_facts: tests/unit/test_form_facts.c src/exec/exec_form_facts.h src/exec/exec_native_bind.c src/exec/exec_native_bind.h src/gpuc/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(BUILD)

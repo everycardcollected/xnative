@@ -83,6 +83,7 @@ enum {
   DXIL_ABI_F_GLOBAL_TEX_READ  = 1u << 9,  // GLOBAL_HEAP shader resolves a live dynamic/bindless texture view
   DXIL_ABI_F_MIN_BUF_SIZE     = 1u << 10, // Specialized .st.classes variant elided static CB/BUF bounds via min_bytes
   DXIL_ABI_F_GLOBAL_RO_PROVEN = 1u << 11, // Fail-closed positive proof: GLOBAL_HEAP shader has NO live dynamic/global writes
+  DXIL_ABI_F_VERTEX_ONCE = 1u << 12, // The vertex program shares a descriptor even when it has no typed slots.
 
   // Flags that a generic stage may carry into a slot-class variant.
   DXIL_ABI_CLASS_BASE_FLAGS = DXIL_ABI_F_GLOBAL_HEAP | DXIL_ABI_F_HAS_1D_OP | DXIL_ABI_F_HAS_1D_UAV |

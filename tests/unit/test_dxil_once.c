@@ -79,7 +79,7 @@ static void dxFail(DxEmit *e, const char *why) { (void)why; e->failed = 1; }
 static unsigned dxLean(void) { return 0; }
 static DxVal dxLeanBand32(DxEmit *e, DxVal lo) { (void)e; return lo; }
 static DxVal dxGetFlatTid(DxEmit *e) { return put(e->m, e->lane); }
-static DxVal dxGetLaneIdx(DxEmit *e) { return put(e->m, e->lane & 63u); }
+static DxVal dxGetLaneIdx(DxEmit *e) { return put(e->m, e->fn->c->p->stage == GPU_VERTEX ? 0u : e->lane & 63u); }
 static DxVal dxGetAddrHi0(DxEmit *e) { return e->user[HI0]; }
 static DxVal dxGetSampLo(DxEmit *e) { return e->user[SLO]; }
 static DxVal dxGetBandBase(DxEmit *e) { return e->user[BASE]; }
@@ -99,13 +99,13 @@ static uint32_t below(uint32_t n) { return r32() % n; }
 
 static unsigned odd_reads, plain_reads, counted, along;
 // One block with up to four reads through up to two descriptors, and other instructions between them. Each read is compared with today's way at its own place.
-static int once(int say) {
+static int once(int say, int vertex) {
   enum { READS = 4, INSTS = 16, VALS = 16 };
   static DxilMod m; static V2Func fn; static DxEmit e; static DxOnce o; static uint32_t of[INSTS]; static DxOnceAsk *got[INSTS];
   static gpuProgram prog; static typeof_unqual(*fn.c) cc; static typeof_unqual(*cc.op) ops[READS]; static V2Inst inst[INSTS]; static V2Block block; static uint32_t list[INSTS], def[VALS]; static V2Val args[READS * 8];
   static DxVal vmap[VALS];
   m.n = 0; m.nb = 0; m.broken = 0; m.on[dxilAddBlock(&m)] = 1; m.on[0] = 1; m.cur = 0; now = 0;
-  cc.p = &prog; cc.op = ops; prog.stage = GPU_COMPUTE; fn.c = &cc; fn.wave64 = below(2); fn.blocks = &block; fn.nblock = 1; fn.insts = inst; fn.args = args; fn.def_inst = def; fn.nval = VALS; block.insts = list; block.ninst = 0;
+  cc.p = &prog; cc.op = ops; prog.stage = vertex ? GPU_VERTEX : GPU_COMPUTE; fn.c = &cc; fn.wave64 = below(2); fn.blocks = &block; fn.nblock = 1; fn.insts = inst; fn.args = args; fn.def_inst = def; fn.nval = VALS; block.insts = list; block.ninst = 0;
   e.m = &m; e.fn = &fn; e.failed = 0; e.lane = below(4096); e.band_cache_bb = 0; e.vmap = vmap; e.has_dyn_buf_atomic = below(4) == 0;
   const uint32_t slo = below(8) ? (below(4) ? r32() & ~0xffffu : r32()) : 0u;
   e.user[HI0] = put(&m, below(3) ? below(256) : r32()); e.user[HI1] = put(&m, below(4) ? 1u + below(255) : 0u); e.user[SLO] = put(&m, slo); e.user[BASE] = put(&m, below(100000));
@@ -121,8 +121,9 @@ static int once(int say) {
     }
     const uint32_t hi = below(3) ? 0u : below(2) ? below(256) : below(65536);
     const uint32_t size = below(4) == 0 ? below(4) : below(3) == 0 ? r32() : below(2) ? below(400) : below(1u << 20);
-    const uint32_t w[6] = { lo, hi | stride << 16 | (below(4) == 0 ? 1u << 31 : 0u) | below(2) << 30, size, below(4) << 28 | (below(4) == 0 ? 1u << 23 : 0u) | below(4) << 21 | (r32() & 0x1fffffu),
+    uint32_t w[6] = { lo, hi | stride << 16 | (below(4) == 0 ? 1u << 31 : 0u) | below(2) << 30, size, below(4) << 28 | (below(4) == 0 ? 1u << 23 : 0u) | below(4) << 21 | (r32() & 0x1fffffu),
                             below(2) ? 0u : below(3) ? below(300) : r32(), below(2) ? 0u : below(3) ? below(500) : r32() };
+    if (vertex && below(2)) { w[1] = hi; w[3] = 0x31014facu; }
     memcpy(word[d], w, sizeof w);
     o.g[d].reads = 2;
     for (unsigned i = 0; i < 6u; i++) { o.g[d].key[i] = (V2Val)(6 * d) + i; vmap[6 * d + (int)i] = put(&m, w[i]); }
@@ -143,6 +144,10 @@ static int once(int say) {
     inst[ni].kind = V2_OP_BUF_LOAD; inst[ni].aux0 = k; inst[ni].aux1 = e.has_dyn_buf_atomic ? 2u + below(3) : 1u + below(4); inst[ni].arg_off = 8u * k; inst[ni].nargs = 7;
     for (uint32_t i = 0; i < 5u; i++) args[8u * k + i] = 6u * d + i;
     args[8u * k + 5u] = 12u + k; args[8u * k + 6u] = 6u * d + 5u;
+    if (vertex && k) {   // same descriptor, different index and scalar offset
+      args[8u * k + 4u] = 6u * !d + 4u;
+      args[8u * k + 6u] = 6u * !d + 5u;
+    }
     ops[k].i.bits = below(2) ? 0u : below(4096);
     of[ni] = d + 1u; at[k] = ni; from[ni] = k; list[block.ninst++] = ni; ni++;
   }
@@ -169,10 +174,15 @@ static int once(int say) {
     const int odd = (int)get(&m, q->g->odd), any = (o.g[0].made && get(&m, o.g[0].odd)) || (o.g[1].made && get(&m, o.g[1].odd));
     *(odd ? &odd_reads : &plain_reads) += 1;
     int wrong = 0;
+    if (vertex) {
+      const uint32_t *desc = word[of[z] - 1u];
+      wrong |= odd != (desc[1] >= 65536u || ((desc[3] >> 28) & 3u) != 3u);
+      wrong |= get(&m, q->room) != get(&m, rb);
+    }
     for (uint32_t c = 0; c < cnt; c++) {
       const int ca = 4u * (c + 1u) <= get(&m, q->room), cb = 4u * (c + 1u) <= get(&m, rb);
       counted += (unsigned)cb;
-      wrong |= ca != cb || (ca && get(&m, q->parts[c]) != get(&m, b[c]));
+      wrong |= ca != cb || ((ca || vertex) && get(&m, q->parts[c]) != get(&m, b[c]));
     }
     wrong |= m.broken || (!any && mine);   // today's way can leave it too, with a swizzled buffer over the edge; there both do the same
     if (wrong && say) printf("  different: read %u of %u, words %08x %08x %08x %08x index %u scalar %u offset %u + %u, %u dwords, window %08x, odd %d, left %llu / %llu\n", k + 1u, n, word[of[z] - 1u][0], word[of[z] - 1u][1], word[of[z] - 1u][2],
@@ -181,6 +191,40 @@ static int once(int say) {
   }
   for (uint32_t z = 0; z < ni; z++) free(got[z]);
   (void)at;
+  return bad;
+}
+// Two reads of the same descriptor with different indices and scalar offsets.
+static int plan(void) {
+  static gpuProgram prog;
+  static V2Func fn;
+  static typeof_unqual(*fn.c) cc;
+  uint32_t defs[11] = {0}, list[] = {0, 1, 2}, rpo[] = {0};
+  V2Val args[] = {0,1,2,3, 4,5,6,7, 4,8,9,10};
+  V2Inst inst[] = {{.kind=V2_OP_LOAD_BD, .nargs=4, .dst=4},
+                   {.kind=V2_OP_BD_LOAD, .nargs=4, .arg_off=4, .aux1=1},
+                   {.kind=V2_OP_BD_LOAD, .nargs=4, .arg_off=8, .aux1=1}};
+  V2Block block = {.insts=list, .ninst=3};
+  cc.p = &prog;
+  fn = (V2Func){.c=&cc, .nblock=1, .nrpo=1, .blocks=&block, .rpo=rpo, .nval=11, .def_inst=defs, .insts=inst, .args=args, .ninst=3};
+  DxEmit e = {.fn=&fn};
+  e.v_bp_slot[4] = DX_SLOT_DYN;
+  uint8_t skip[3] = {0};
+  prog.stage = GPU_COMPUTE;
+  DxOnce *o = dxOncePlan(&e, skip);
+  int bad = !o || o->n != 2;
+  dxOnceFree(&o);
+  prog.stage = GPU_VERTEX;
+  o = dxOncePlan(&e, skip);
+  bad |= !o || o->n != 1 || o->g[0].reads != 2;
+  dxOnceFree(&o);
+  e.has_dyn_buf_atomic = 1;
+  o = dxOncePlan(&e, skip);
+  bad |= !o || o->n != 0;
+  dxOnceFree(&o);
+  fn.has_getpc = 1;
+  o = dxOncePlan(&e, skip);
+  bad |= o != NULL;
+  dxOnceFree(&o);
   return bad;
 }
 static int meet(void) {   // random trees of blocks: the nearest one before both, found the long way
@@ -200,9 +244,13 @@ static int meet(void) {   // random trees of blocks: the nearest one before both
 }
 int main(int argc, char **argv) {
   const int neg = argc > 1 && !strcmp(argv[1], "--neg");
-  unsigned bad = 0, trees = 0;
-  for (unsigned i = 0; i < 1000000u; i++) bad += (unsigned)once(!neg && bad < 5u);
+  unsigned bad = plan(), trees = 0;
+  for (unsigned i = 0; i < 1000000u; i++) bad += (unsigned)once(!neg && bad < 5u, 0);
   for (unsigned i = 0; i < 2000u; i++) trees += (unsigned)meet();
+  const unsigned plain = plain_reads, odd = odd_reads;
+  for (unsigned i = 0; i < 100000u; i++) bad += (unsigned)once(!neg && bad < 5u, 1);
+  printf("Vertex reads with plain descriptors %u, with other descriptors %u\n", plain_reads - plain, odd_reads - odd);
+  if (plain_reads - plain < 50000u || odd_reads - odd < 50000u) bad++;
   printf("%u reads (%u plain, %u the old way, %u came along with an earlier one), %u dwords count: %u blocks different; block trees: %u of 2000 wrong\n", plain_reads + odd_reads, plain_reads, odd_reads, along, counted, bad, trees);
   if (neg) return !(bad || trees);
   return bad || trees || plain_reads < 100000u || odd_reads < 100000u || counted < 100000u || along < 100000u;

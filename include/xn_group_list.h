@@ -5,6 +5,15 @@
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
+// The processor chooses work for these particle shaders. One counts
+// particles and the other four emit them. The switches can change live.
+static inline uint8_t xnBoomKind(uint64_t guest) {
+  switch ((uint32_t)(guest >> 32)) {
+    case 0xf378d3d0u: return 1;
+    case 0x103c8dd0u: case 0x95fb86e5u: case 0xd7244eb2u: case 0xafb969c4u: return 2;
+    default: return 0;
+  }
+}
 enum { XN_GROUP_LIST_EM = 6, XN_GROUP_LIST_REC = 7 };   // user words
 // An entry: word 0 the group in the upper 16 bits, the emitter in the lower 16; word 1 the mesh record.
 static const uint64_t kXnGroupList[] = { 0xf378d3d021393c9full, 0x103c8dd0af78072bull, 0x95fb86e53cadc380ull };

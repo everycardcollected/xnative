@@ -37,6 +37,7 @@ enum { GPU_F_WAVE32 = 1, GPU_F_IEEE = 2, GPU_F_DX10_CLAMP = 4, GPU_F_WGP = 8, GP
        GPU_F_CONSERVATIVE = 512,            // The triangles cover every pixel they touch.
        GPU_F_SHORT_PIXEL = 1024,            // pixel program: the converter route with its shorter exact forms (dxil_emit.c, kShortPixelForms)
        GPU_F_CONST_READS = 1u << 26,        // pixel program: try constant reads in the finished library (airreads.h)
+       GPU_F_CLASS_BITS = 1u << 27,         // Pixel program: use ranges for 32-bit float class tests with fixed masks.
        GPU_F_LEAN_GEOMETRY = 2048,          // vertex program: a branch by data format (LEAN_FORMAT, dxil_emit.c); mesh: the higher limit of live values
        GPU_F_SOFT_F64 = 8192,               // compute program: 64-bit float addition in whole numbers on the converter route (LEAN_F64, dxil_emit.c)
        GPU_F_MESH_FORMAT = 4096,            // mesh program: a branch by data format (LEAN_FORMAT), the limit of live values as usual
@@ -70,6 +71,8 @@ typedef struct {
 } gpuProgram;
 gpuErr gpuOpen(const void *container, size_t bytes, gpuProgram *out, char why[160]); // gpuClose frees what it points to
 void gpuClose(gpuProgram *);
+typedef struct { uint32_t tests, constant, eligible; } GpuClassTests;
+gpuErr gpuClassTests(const gpuProgram *, GpuClassTests *, char why[160]);
 
 // ---- what compiled code is given: buffer 0 of every stage, this struct in Metal's layout, little endian
 typedef struct {
@@ -140,6 +143,7 @@ typedef struct {
   // The emitted Metal code marks image writes in the ticket's slot row.
   uint32_t rb_slot_mark;
   uint32_t const_reads;   // Metal text only, before the library check. Never written to the stage cache.
+  uint32_t wide_refusal;  // Internal to the Metal text path. The cached reflection keeps the console dimensions.
 } gpuReflect;
 typedef struct {
   uint8_t *lib;

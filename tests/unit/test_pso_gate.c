@@ -5,6 +5,7 @@
 // submission, counts and calls gfxFault. (e) exec.c refuses pipeline==0 and dead handles with execFault. (f) --neg: the checks of the order must fail
 // when a broken gate is played.
 #pragma clang diagnostic ignored "-Wunused-parameter"
+#include "xn_wide_groups.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +27,7 @@
 #include <dirent.h>
 #include "xn_prof.h"
 #include "gfx_front.h"
+#include "gpu.h"
 int gfxNativeBindEnabled(void);   // gfx_native_bind.h; its access2.h clashes with the mocks below
 #include "exec_dev.h"
 #include "fssm_reflect.h"
@@ -7984,3 +7986,8 @@ int main(int argc, char **argv) {
 // As in gfx_mock_backend.c, which this test doesn't link.
 __attribute__((weak)) uint32_t execNbLearnInto(const char *path) { (void)path; return 0u; }
 __attribute__((weak)) int shaderReadsFormats(const uint8_t *code, size_t len) { (void)code; (void)len; return 0; }
+// gfx_wide_groups.inc: large thread groups stay off without the engine
+uint32_t g_xn_wide_start, g_xn_wide_groups;
+int execWideWants(ExecHandle h) { (void)h; return 0; }
+void execWideBuild(Exec *e, ExecHandle h, unsigned second, unsigned g, XnWideReason why, const void *lib, size_t bytes) { (void)e; (void)h; (void)second; (void)g; (void)why; (void)lib; (void)bytes; }
+__attribute__((weak)) gpuErr gpuClassTests(const gpuProgram *p, GpuClassTests *out, char why[160]) { (void)p; (void)out; (void)why; return GPU_REFUSED; }

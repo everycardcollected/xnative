@@ -3,6 +3,7 @@
 // --fault 1..14: a wrong expectation or a planted change, must end with 1.
 #include "gfx_class_facts.h"
 #include "exec_class_facts.h"
+#include "exec_ready_at_frame.h"
 static int g_bad, g_n, fault;
 #define OK(x) do { g_n++; if (!(x)) { g_bad++; if (g_bad < 9) printf("line %d: %s\n", __LINE__, #x); } } while (0)
 static DxilResEntry R(uint16_t slot, uint16_t uw, uint32_t fb, uint8_t kind, uint8_t ty) { return (DxilResEntry){ .bp_slot = slot, .user_word = uw, .first_byte = fb, .kind = kind, .dim = kind == DX_BIND_SRV || kind == DX_BIND_UAV, .comp_ty = ty }; }
@@ -12,8 +13,107 @@ static char *line(char *o, uint64_t key, unsigned n, uint64_t nonnull, uint64_t 
   for (int m = 0; m < 6; m++) for (int k = 0; k < 4; k++) p += sprintf(p, "\t%016llx", (unsigned long long)(k ? 0 : v[m]));
   sprintf(p, "\t%s\t%s\n", tb, mb); return o;
 }
+static void cars(void) {
+  const uint64_t guest = 0x128004ff3449dce9ull;
+  static DxilAbi a, b;
+  a.flags = DXIL_ABI_F_GLOBAL_HEAP | DXIL_ABI_F_BUF_SIZES;
+  a.n_res_heap = 10;
+  a.res_heap[8] = R(0xfffe, 8, 1664, DX_BIND_TYPED_SRV, 0);
+  a.res_heap[9] = R(0xfffe, 8, 2432, DX_BIND_TYPED_SRV, 0);
+  ShaderOutput base = {.reflect.stage = SHADER_STAGE_VERTEX, .msc_abi = &a, .msc_abi_bytes = sizeof a};
+  VariantProof vp = {0};
+  unsetenv("XNATIVE_CAR_FORMATS");
+  OK(sizeof kXnCarFormats / sizeof *kXnCarFormats == 18);
+  OK(!classCarFacts(&base, 0x2e71c21ba72a74f9ull, &vp));
+  base.reflect.stage = SHADER_STAGE_MESH;
+  OK(!classCarFacts(&base, guest, &vp));
+  base.reflect.stage = SHADER_STAGE_VERTEX;
+  setenv("XNATIVE_CAR_FORMATS", "0", 1);
+  OK(!classCarFacts(&base, guest, &vp));
+  unsetenv("XNATIVE_CAR_FORMATS");
+  OK(classCarFacts(&base, guest, &vp) && vp.enabled && vp.specialize == VARIANT_MSC_SLOT_CLASSES && vp.n_tb_specs == 2);
+  b = a;
+  b.flags |= DXIL_ABI_F_SLOT_CLASSES;
+  for (unsigned i = 8; i <= 9; i++) {
+    DxilResEntry *r = &b.res_heap[i];
+    r->atomic_u32 = (uint8_t)(1 + vproofLookupTb(&vp, r->bp_slot, r->user_word, r->first_byte));
+    OK(r->atomic_u32 == 6);
+  }
+  ShaderOutput spec = base;
+  spec.msc_abi = &b;
+  OK(!classCompatible(&spec, &a, 0, NULL, 0));   // no library
+  unsigned char lib = 1;
+  spec.ir_bytes = &lib;
+  spec.ir_len = 1;
+  OK(classCompatible(&spec, &a, 0, NULL, 0));
+  XnReadyPic pic = {0};
+  XnClassTries tries = {0};
+  xnReadyLook(&pic, 1, 0, 0, &tries);
+  OK(!pic.spec);
+  xnReadyLook(&pic, 1, 1, 0, &tries);
+  OK(!pic.spec);   // arrived after this picture's first bind
+  xnReadyLook(&pic, 2, 1, 0, &tries);
+  for (unsigned wrong = 0; wrong < 3; wrong++) {
+    int take = pic.spec && pic.tries;
+    for (unsigned i = 8; i <= 9; i++) {
+      const DxilResEntry *r = &b.res_heap[i];
+      if (dxTypedMiss(r->dim, r->atomic_u32, wrong == i - 7 ? 1 : 5, 17)) take = 0;
+    }
+    OK(take == (wrong == 0));   // either changed descriptor sends the whole draw back
+  }
+  // A plan can name the same descriptors in another order. Leave other formats and existing facts alone.
+  ExecBindSlot slots[] = {{.user_word = 9, .first_byte = 32}, {.user_word = 8, .first_byte = 1664}, {.user_word = 7, .first_byte = 2432}};
+  base.bind_slots = slots;
+  base.nbind_slots = 3;
+  a.n_res_heap = 26;
+  a.res_heap[5] = R(0, 0xffff, 0, DX_BIND_TYPED_SRV, 0);
+  a.res_heap[8].bp_slot = 1;
+  a.res_heap[9].bp_slot = 2;
+  a.res_heap[10] = R(0xfffe, 9, 32, DX_BIND_TYPED_UAV, 0);
+  a.res_heap[20] = R(0xfffe, 4, 64, DX_BIND_SRV, 3);
+  a.res_heap[22] = R(0xfffe, 4, 96, DX_BIND_SRV, 3);
+  a.res_heap[25] = R(0xfffe, 4, 128, DX_BIND_SRV, 3);
+  vp = (VariantProof){0};
+  vproofMergeTb(&vp, V2_RAW_VIEW, 4, 96, 2);
+  OK(classCarFacts(&base, 0x0e5249af1f92e341ull, &vp));
+  OK(vproofLookupTb(&vp, 0, 0, 0) == 1 && vproofLookupTb(&vp, 1, 0, 0) == 5);
+  OK(vproofLookupTb(&vp, 2, 0, 0) < 0 && vproofLookupTb(&vp, 0xfffe, 9, 32) < 0);
+  OK(vproofLookupTb(&vp, V2_RAW_VIEW, 4, 64) == 0 && vproofLookupTb(&vp, V2_RAW_VIEW, 4, 96) == 1 && vproofLookupTb(&vp, V2_RAW_VIEW, 4, 128) == 0);
+  const uint8_t fixed = (uint8_t)(1 + vproofLookupTb(&vp, 0, 0, 0));
+  OK(!dxTypedMiss(0, fixed, 1, 7) && dxTypedMiss(0, fixed, 5, 7) && !dxTypedMiss(0, fixed, 5, 0));
+  b = a;
+  b.flags |= DXIL_ABI_F_SLOT_CLASSES;
+  b.res_heap[5].atomic_u32 = fixed;
+  b.res_heap[20].comp_ty = 0;
+  b.res_heap[20].min_bytes = DX_VIEW_BY_FACT;
+  spec.bind_slots = slots;
+  spec.nbind_slots = 3;
+  spec.bind_plan_hash = 987;
+  OK(classCompatible(&spec, &a, 987, slots, 3) && !classCompatible(&spec, &a, 986, slots, 3));
+  OK(xnClassRawOk(&b.res_heap[20], 0) && !xnClassRawOk(&b.res_heap[20], 1));
+  spec.nbind_slots = 0;
+  spec.bind_slots = NULL;
+  a.res_heap[5].dim = 1;
+  a.res_heap[8].kind = DX_BIND_RAW_SRV;
+  vp = (VariantProof){0};
+  OK(classCarFacts(&base, guest, &vp) && vproofLookupTb(&vp, 0, 0, 0) < 0 && vproofLookupTb(&vp, 1, 0, 0) < 0);
+  // The six-draw program has a triangle descriptor in memory and no typed slots to fix.
+  a.n_res_heap = 0;
+  base.nbind_slots = 0;
+  vp = (VariantProof){0};
+  OK(classCarFacts(&base, 0x1867ed692ec25516ull, &vp) && vp.enabled && !vp.n_tb_specs);
+  b = a;
+  b.flags |= DXIL_ABI_F_SLOT_CLASSES;
+  OK(!classCompatible(&spec, &a, 0, NULL, 0));
+  b.flags |= DXIL_ABI_F_VERTEX_ONCE;
+  OK(classCompatible(&spec, &a, 0, NULL, 0));
+  spec.reflect.stage = SHADER_STAGE_COMPUTE;
+  OK(!classCompatible(&spec, &a, 0, NULL, 0));
+}
+
 int main(int c, char **v) {
   if (c > 2 && !strcmp(v[1], "--fault")) fault = atoi(v[2]);
+  cars();
   char t[4096]; VariantProof p;
   // ---- 1. facts
   static DxilAbi g, s; g.gx = 8; g.gy = g.gz = 1; g.n_res_heap = 6;
@@ -54,6 +154,22 @@ int main(int c, char **v) {
   ExecBindSlot sl[2] = {{0}}; sl[1].user_word = 3; ShaderOutput so = {0}; uint8_t lib[4] = {1}; so.ir_bytes = lib; so.ir_len = 4; so.msc_abi = &s; so.msc_abi_bytes = sizeof s; so.nbind_slots = 2; so.bind_plan_hash = 0xabc; so.bind_slots = (void *)sl;
 #define FRESH() do { s = g; s.flags |= DXIL_ABI_F_SLOT_CLASSES; } while (0)
 #define FITS() classCompatible(&so, &g, 0xabc, sl, 2)
+  // A wide copy must reproduce the cached formats even without the file
+  // of observations that originally supplied them.
+  FRESH();
+  s.res_heap[0].min_bytes = 64;
+  s.res_heap[1].comp_ty = 0;
+  s.res_heap[1].atomic_u32 = DX_SRV_NORM_UNORM;
+  s.res_heap[2].comp_ty = 1;
+  s.res_heap[2].min_bytes = DX_VIEW_BY_FACT;
+  s.res_heap[4].atomic_u32 = 4;
+  OK(FITS());
+  wideClassProof(&g, &s, &p);
+  OK(p.enabled && p.specialize == VARIANT_MSC_SLOT_CLASSES);
+  OK(vproofLookupMinBuf(&p, 0, 0xffff, 0) == 64);
+  OK(vproofBit(p.float_view_mask, 1) && vproofBit(p.unorm_view_mask, 1));
+  OK(vproofLookupTb(&p, V2_RAW_VIEW, 5, 32) == 1 && vproofLookupTb(&p, V2_RAW_VIEW, 5, 64) < 0);
+  OK(vproofLookupTb(&p, 0xfffe, 5, 96) == 3);
   FRESH(); OK(!FITS());                                   // nothing fixed
   FRESH(); s.res_heap[1].comp_ty = 0; OK(FITS());
   FRESH(); s.res_heap[2].comp_ty = 1; s.res_heap[2].min_bytes = fault == 3 ? 0 : DX_VIEW_BY_FACT; OK(FITS());

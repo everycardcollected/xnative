@@ -104,15 +104,20 @@ enum {
   SHADER_FORM_RCP = 1u << 13,              // converter route: v_rcp_f32 rounded correctly, not Apple's quick 1/x (off by a last place or two): for a program whose yes/no test sits on such a value, x/w at the edge of a
                                            // texel or a fade that must reach exactly 0 (dxil_emit.c)
   // 14, 15 and 17 are taken by branches that wait (compute; the pixel field below counts for itself)
+  SHADER_FORM_WIDE = 1u << 19,             // Wider compute groups on the converter route.
+  SHADER_FORM_WIDE_TEXT = 1u << 20,        // The same change for a pipeline made from Metal text.
   SHADER_FORM_ROAD = 1u << 18,             // converter route: the menu's row "Smooth road near cars" in the one program it is for (gpuc/v2/road2.c); any other is refused. Not the exact picture
 };
 
+// Only the optional vertex program uses this bit. Keep it above the colour target bits.
+enum { SHADER_VERTEX_FORM_ONCE = 1u << 16 };
 // The same field for a mesh program.
 enum { SHADER_MESH_FORM_WIRE = 1u << 0 };   // the overhead wires for the pass after the upscaler (wire2.c, xn_wires_after.inc)
 // The same field for a pixel program, above the bits of its eight colour targets. HAND is asked for by xn_short_pixels.h only.
 enum {
   SHADER_PIXEL_FORM_HAND = 1u << 16,       // short pixel form: every input that the program interpolates itself is worked out by its own two steps, as in our Metal text (build2.c, b2PairsLate)
   SHADER_PIXEL_FORM_SHIFT = 1u << 17,      // our Metal text: reads through the shader's own samplers get the picture's level shift (gpuc/compile/shift.h; asked for by gfx_pso.c, shiftForm)
+  SHADER_OPT_CLASS_BITS = 1u << 18,       // In target_uint_mask for pixels: test a fixed float class mask with integer ranges.
   SHADER_PIXEL_FORMS = 0xffff0000u,
 };
 
@@ -120,7 +125,7 @@ typedef struct {
   uint32_t flags;               // SHADER_OPT_*
   uint32_t simd_width;          // 0 = compiler default (32)
   uint32_t static_sampler_base; // Reserved for the static sampler base.
-  uint32_t target_uint_mask;    // Pixel shaders use unsigned target bits and SHADER_PIXEL_FORMS, compute and mesh shaders use their own form bits.
+  uint32_t target_uint_mask;    // Pixel shaders use unsigned target bits and SHADER_PIXEL_FORMS. Other stages use their own form bits.
   uint32_t target_sint_mask;    // Bitmask of color attachments with signed integer pixel formats (pixel stage)
   uint32_t extra_attr_mask;     // Bitmask of extra user(aK) semantics for VS/MS to zero-emit if unwritten
   uint32_t extra_attr_l_mask;   // Bitmask of extra user(lK) semantics for VS/MS to zero-emit if unwritten

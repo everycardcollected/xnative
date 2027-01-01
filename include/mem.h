@@ -271,6 +271,9 @@ uint32_t memGpuRangeUpAlias(Mem *, uint64_t va, uint64_t bytes);
 // Valid until the next memGpuSubmitEx / memLinLease change.
 enum { MEM_BAR_UNBACKED = 1u, MEM_BAR_MULTI_VA = 2u, MEM_BAR_SL = 4u, MEM_BAR_WINDOW = 8u };
 uint32_t memGpuRangeBarFacts(Mem *m, uint64_t va, uint64_t bytes, uint32_t stop_mask);
+// Encoding thread only. Resolve a physical page for a diagnostic GPU copy.
+// Returns zero and a borrowed dense buffer on success, or a MEM_BAR_* reason.
+uint32_t memGpuCopyPage(Mem *, uint32_t page, void **buffer, uint64_t *offset);
 typedef struct {
   uint64_t hits;     // exec thread: answered from the cache
   uint64_t misses;   // exec thread: walked (and cached)

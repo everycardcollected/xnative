@@ -988,6 +988,7 @@ void gfxDeviceQuiescePsoWorkers(void *dev) {
   gfxNbStopDevice(d);
   gfxShaderLiveStop();
   gfxBgPsoStop(d);
+  gfxWideStop();
   // Stop & join vaFlusherThread BEFORE callers invoke execDestroy(d->exec).
   stopVaFlusher(d);
   // a retirement wake that lost the race with the join must not strand a deferred VA unmap.
@@ -1014,6 +1015,7 @@ static void devDestroy(GfxObj *o) {
   gfxNbStopDevice(d);
   gfxShaderLiveStop();
   gfxBgPsoStop(d);
+  gfxWideStop();
   for (int pass = 0; pass < 4 && (d->inflight || d->va_dead); pass++) {
     execDrain(d->exec);
     gfxLock(d); gfxReap(d); gfxUnlock(d);

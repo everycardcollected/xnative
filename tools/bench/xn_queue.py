@@ -19,6 +19,10 @@ The command is what you would type yourself, started in the folder where you cal
 --no-game: an alone job that starts no game, such as a timed replay; it does not wait for the memory a game takes. If its scripts show a game, it counts as one all the same.
 --end-stuck: a game of this job that hangs in its exit (told to stop or leaving, no new picture for 90 s) is ended by the queue: kill, a minute later kill -9.
 Set it for your own test games; without it the queue only reports, as before. Never a game with runs/play or data/t_drive in its command line.
+Every gpu and alone job needs two answers before it is taken (the gate, 1 Jan 2027, after a morning of games that decided nothing):
+--tried "...": what passed without the GPU: the start, leftover files, the reader on made-up results.
+--decides "YES: ... NO: ...": the one result it is for, and what we do for either answer. "NO: another game" is no answer.
+--case REGEX [--case-by M]: the log line that shows the case came up. Not there M minutes (4) after the first scene label: its game is asked to stop. For a case that luck brings; better is a scene that makes it happen.
 --yields: a game for idle hours, up to 6 hours (--minutes, --each). It starts only when no other game or GPU test is filed, however long it has waited, and its game is asked
 to stop (its stop file) as soon as another one could run, somebody waits for the GPU lock, or the queue is paused because somebody plays.
 A failed job ends only itself. The answer also names what makes a flight worthless although it ended: a camera (timed flights only) that was not where the
@@ -260,6 +264,18 @@ def replay_runs(j):
     return replays.starts(j.name, j.j, L.REPO)
 
 
+_power = [0.0, None]
+def power(kind):
+    """Why a job must not start on battery, else None: games and replays never (1 January 2027: 100 minutes of games emptied it unseen, and the last ones ran at half speed), builds not below 30 percent."""
+    if time.time() - _power[0] > 10:
+        try: text = os.environ.get("XN_POWER") or subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError): text = ""
+        m = re.search(r"(\d+)%", text); _power[:] = time.time(), (int(m[1]) if m else 0) if "Battery Power" in text else None
+    left = _power[1]
+    if left is None or (kind == "build" and left >= 30): return None
+    return f"THE MAC IS ON BATTERY, {left}% left: plug it in"
+
+
 def choose(all_, now=None, memory=room, gate=replay_gate):
     """(jobs to start now, {name: why it waits}). One alone or gpu job at a time; no build starts beside an alone one, and none that is
     less urgent than a waiting alone job. That one waits for more urgent builds only, and only in their first SOON_S: xn_lock.py lets the others stand still meanwhile."""
@@ -274,7 +290,7 @@ def choose(all_, now=None, memory=room, gate=replay_gate):
     go, why, held, short = [], {}, False, False                  # held: an alone job is next, it waits for builds to end; short: a more urgent game waits for memory
     for j in sorted((j for j in all_ if not j.start and not j.result), key=lambda j: (-urgent(j), j.j["added"])):
         k = j.j["kind"]
-        if b := blocked(j, by): why[j.name] = b; continue
+        if b := blocked(j, by) or power(k): why[j.name] = b; continue
         if k != "build" and (b := gate(j, bool(gpu and gpu.start))): why[j.name] = b; continue
         if k == "build":
             if held: why[j.name] = "a timed flight goes first"
@@ -473,6 +489,29 @@ def one_too_long(j):
     else: os.kill(o["pid"], signal.SIGTERM)
 
 
+CASE = {}                                                    # a flight's folder: [when its first label was seen, bytes read, the case came up, where that label stands]
+def no_case(j, now=None):
+    "Asks a game to stop when the case it is for (--case) has not come up in time. True: asked."
+    if not j.j.get("case"): return False
+    now = now or time.time(); asked = False
+    for r in tags(j):
+        if (r / "meta.json").exists() or (r / "stop").exists(): continue
+        c = CASE.setdefault(str(r), [0, 0, False, 0]); at = max(c[3], c[1] - 1000)
+        if c[2]: continue
+        try:
+            with open(r / "log.txt", "rb") as f: f.seek(at); new = f.read()
+        except OSError: continue
+        c[1] = at + len(new)
+        if not c[0]:
+            if not (m := re.search(rb"\[CONTROL\].* label ", new)): continue
+            c[0] = now; c[3] = at + m.start(); new = new[m.start():]
+        if re.search(j.j["case"], new.decode(errors="replace")): c[2] = True
+        elif now - c[0] > j.j.get("case_by", 4) * 60:
+            (r / "stop").touch(); asked = True
+            with open(j.d / "stopped.txt", "a") as f: f.write(f"{r.name} was stopped after {j.j.get('case_by', 4):g} minutes, {time.strftime('%H:%M')}: its case did not come up ({j.j['case']})\n")
+    return asked
+
+
 STUCK_S, FORCE_S, STILL = float(os.environ.get("XN_QUEUE_STUCK_S", 90)), float(os.environ.get("XN_QUEUE_FORCE_S", 60)), {}      # STILL: (job, process) -> its last frame number and since when
 def who(pid):
     "(start time, command line) of a process, or None: a number can belong to another program later"
@@ -610,6 +649,7 @@ def tick(q):
             overdue(j, all_)
             if j.j["kind"] != "build":
                 one_too_long(j)
+                no_case(j)
                 if int(time.time()) % 10 == 0 or STUCK_S < 10: stuck(j)
     if int(time.time()) % 10 == 0 or STALE_S < 10: left_over(q, jobs(q))
     paused = (q / "paused").read_text() or "?" if (q / "paused").exists() else ""
@@ -741,6 +781,8 @@ def main():
     p.add_argument("--each", type=float, default=EACH); p.add_argument("--urgent", action="store_true", help="add: priority 50, for one waiting or running job a thread (--by) at a time")
     p.add_argument("--after", action="append", default=[]); p.add_argument("--by", default=""); p.add_argument("--game", action="store_true", help="a gpu job that starts a game; one whose scripts show it counts as one anyway"); p.add_argument("--needs", type=float, help="GB of memory a short game grows by (18 to 23; without it 23, a long one)"); p.add_argument("--memory", type=float, help=f"GB that one program of a gpu or alone job without a game may take, 8 to {L.ALLOW_GB}: without it the guard ends it at {L.OUTSIDE_GB}; the job waits until there is room"); p.add_argument("--no-game", action="store_true", help="an alone job without a game, such as a timed replay: it need not wait for the memory a game takes"); p.add_argument("--yields", action="store_true", help="a long game for idle hours that makes room for everything else"); p.add_argument("--end-stuck", action="store_true", help="the queue ends this job's own game when it hangs in its exit")
     p.add_argument("--say", default="", help='what is tested, in plain words for the person: "Beach chairs, softer textures". Stands over the game\'s window and in the menu bar (tools/sign)')
+    p.add_argument("--tried", default="", help="gpu and alone: what passed without the GPU"); p.add_argument("--decides", default="", help='gpu and alone: "YES: what we do then NO: what we do then"')
+    p.add_argument("--case", default="", help="a line of the game's log that shows the case came up; without it the game is stopped early"); p.add_argument("--case-by", type=float, default=4, help="minutes after the first scene label")
     p.add_argument("--games", type=int, default=0, help="how many games the job starts, for \"2 of 3\" there; XN_SAY=... in front of a game's command names its part")
     a, cmd = p.parse_args(argv[:cut]), argv[cut + 1:]; q = folder()
     if a.what == "serve": return serve(q)
@@ -755,6 +797,12 @@ def main():
     d = q / a.name
     if a.what == "add":
         if not a.kind or not cmd: p.error("--kind and a command after -- are needed")
+        if a.kind != "build" and not os.environ.get("XN_QUEUE_NO_GATE"):      # the variable is for the tests of this file
+            if len(a.tried.strip()) < 15: sys.exit('not queued: --tried "..." is missing: what passed without the GPU (start, leftover files, the reader on made-up results)?')
+            if not re.search(r"\bYES:\s*\S.*\bNO:\s*\S", a.decides, re.S): sys.exit('not queued: --decides "YES: ... NO: ..." is missing: which one result is it for, and what do we do for either answer?')
+        if a.case:
+            try: re.compile(a.case)
+            except re.error as e: p.error(f"--case: {e}")
         if missing := [n for n in a.after if not Job(q / n).exists()]: sys.exit(f"there is no job {missing[0]}: add it first")
         if a.prio > CAP: print(f"priority {CAP} at most from add; ask the coordinator for more (xn_queue.py prio)"); a.prio = CAP
         if a.urgent:
@@ -785,6 +833,8 @@ def main():
         job = dict(cmd=cmd, no_preflight=skip, kind=a.kind, prio=a.prio, minutes=a.minutes, each=a.each, after=a.after, by=a.by, game=game, no_game=a.no_game, needs=a.needs, end_stuck=a.end_stuck, yields=a.yields, cwd=os.getcwd(), added=time.time(), env=env, say=a.say.strip(), games=a.games)
         if grew: job["grew"] = grew
         if a.memory: job["memory"] = a.memory
+        job.update(tried=a.tried, decides=a.decides)
+        if a.case: job.update(case=a.case, case_by=a.case_by)
         put(d / "job.json", job)
         if a.kind != "build" and not a.say.strip(): print('no --say "...": the person sees only the name of this job over its window')
         sign()

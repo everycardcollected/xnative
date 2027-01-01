@@ -277,6 +277,9 @@ int  dxilSplitHalves(DxilMod *m);   // selects and phis of 32 bits that only car
 
 // Serialize DXIL SM 6.6 module wrapped in a valid DXBC container.
 // Caller frees *out_dxbc. Returns 0 on success.
+enum { DX_GROUP_SHARED = 1, DX_GROUP_QUAD = 2, DX_GROUP_UNKNOWN = 4 };
+unsigned dxilGroupUses(const DxilMod *m);
+int dxilWideGroups(DxilMod *m, unsigned width);
 int dxilSerialize(DxilMod *m, uint8_t **out_dxbc, size_t *out_len);
 
 #ifdef __cplusplus

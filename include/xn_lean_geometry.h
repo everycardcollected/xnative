@@ -39,6 +39,15 @@ static const uint64_t kXnLargeMeshOpen[] = {
 // XNATIVE_LEAN_BURNT selects the shorter mesh shader for burnt car bodies.
 static const uint64_t kXnLeanBurnt[] = { 0x6d254157e64ac8d3ull, 0xab8996afd7585323ull };
 
+// Vertex programs in the second drawing of cars, step 31. Only their optional versions use the new formats.
+static const uint64_t kXnCarFormats[] = {
+  0x01db7f4148225f21ull, 0x08bd0803133659e1ull, 0x0e5249af1f92e341ull, 0x128004ff3449dce9ull,
+  0x137a54c79eb475f8ull, 0x1867ed692ec25516ull, 0x1f4effb82ba5c915ull, 0x2f2b77d6a0bee468ull,
+  0x64b6497a787f9533ull, 0x74513dfbe0ddb931ull, 0x7e57c8f472d90ef9ull, 0xa227a2d3824044dcull,
+  0xa8c955e57a161397ull, 0xafb09c5e6c750b4dull, 0xb2c3d6782268d6d4ull, 0xbc5e35e93072cd08ull,
+  0xd0e1e3c99a8dca2full, 0xfc4570020db638deull,
+};
+
 // The ground's tessellation: sand (9135fce2), its neighbour (307e00ea) and their depth for the sun map (7cd53d31). XNATIVE_QUAD_GROUND=0: long form.
 // Fixed exchanges between quad corners keep the compiler from spilling as much data to memory.
 static const uint64_t kXnQuadGround[] = { 0x9135fce2105a1803ull, 0x307e00ea660b5084ull, 0x7cd53d31bbda0851ull };
@@ -49,6 +58,7 @@ static inline int xnLeanIn(const uint64_t *set, unsigned n, uint64_t guest) {
   return 0;
 }
 static inline int xnLeanDent(uint64_t guest) { return xnLeanIn(kXnLeanDents, sizeof kXnLeanDents / sizeof *kXnLeanDents, guest) && xnLeanSwitch("XNATIVE_LEAN_DENTS"); }
+static inline int xnCarFormats(uint64_t guest) { return xnLeanIn(kXnCarFormats, sizeof kXnCarFormats / sizeof *kXnCarFormats, guest) && xnLeanSwitch("XNATIVE_CAR_FORMATS"); }
 static inline int xnLeanBurnt(uint64_t guest) { return xnLeanIn(kXnLeanBurnt, sizeof kXnLeanBurnt / sizeof *kXnLeanBurnt, guest) && xnLeanSwitch("XNATIVE_LEAN_BURNT"); }
 static inline int xnQuadGround(uint64_t guest) { return xnLeanIn(kXnQuadGround, sizeof kXnQuadGround / sizeof *kXnQuadGround, guest) && xnLeanSwitch("XNATIVE_QUAD_GROUND"); }
 static inline int xnLargeMesh(uint64_t guest) {

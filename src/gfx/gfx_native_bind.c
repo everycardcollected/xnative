@@ -45,6 +45,7 @@ typedef struct {
   int            text;         // NB_SPEC_F_TEXT
   uint32_t       stage_mask;   // stage bits only (NB_SPEC_STAGE_BITS)
   GfxNbProofPair proof;
+  PsoClassDefer *classes;
 } NbSpecJob;
 
 static pthread_mutex_t g_nb_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -134,7 +135,8 @@ static void *nbSpecWorker(void *arg) {
     ExecHandle spec_h = 0u;
     if (job.dev && job.pso && !job.pso->dropped &&
         !atomic_load_explicit(&job.dev->pso_quiesced, memory_order_acquire)) {
-      spec_h = gfxPsoBuildSpecialized(job.dev, job.pso, job.want_rect, job.proof.stage, job.stage_mask);
+      spec_h = job.classes ? gfxPsoBuildClass(job.dev, job.pso, job.classes)
+                           : gfxPsoBuildSpecialized(job.dev, job.pso, job.want_rect, job.proof.stage, job.stage_mask);
     }
 
     if (spec_h) {
@@ -147,6 +149,7 @@ static void *nbSpecWorker(void *arg) {
       }
     }
 
+    if (job.classes) gfxPsoFreeClass(job.classes);
     if (job.pso) gfxLifeDrop(&job.pso->o);
 
     pthread_mutex_lock(&g_nb_mu);
@@ -257,6 +260,7 @@ void gfxNbPrewarmFallback(GfxDevice *d, ExecHandle bound_pipe) {
   (void)nbFallback(d, bound_pipe, NULL, 0);
 }
 
+static int nbQueueSpec(GfxDevice *d, ExecHandle bound_pipe, const void *proof_pair, uint32_t stage_mask, PsoClassDefer *classes);
 static void nbSpecReqCb(void *ud, ExecHandle bound_pipe, const void *proof_pair, uint32_t stage_mask) {
   GfxDevice *d = (GfxDevice *)ud;
   if (!d || !bound_pipe || !proof_pair || !(stage_mask & NB_SPEC_STAGE_BITS)) return;
@@ -289,34 +293,42 @@ static void nbSpecReqCb(void *ud, ExecHandle bound_pipe, const void *proof_pair,
     gfxLifeDrop(&p->o);
     return;
   }
+  (void)nbQueueSpec(d, bound_pipe, proof_pair, stage_mask, NULL);
+}
+
+int gfxNbQueueClass(GfxDevice *d, ExecHandle base, PsoClassDefer *job) {
+  return nbQueueSpec(d, base, NULL, 1u, job);
+}
+
+static int nbQueueSpec(GfxDevice *d, ExecHandle bound_pipe, const void *proof_pair, uint32_t stage_mask, PsoClassDefer *classes) {
   const int replace = (stage_mask & NB_SPEC_F_ASYNC_REPLACE) != 0u;
   pthread_mutex_lock(&g_nb_mu);
   if (atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_nb_mu);
-    return;
+    return 0;
   }
   if ((g_spec_tail - g_spec_head) >= NB_SPEC_Q_CAP) {
     pthread_mutex_unlock(&g_nb_mu);
-    return;
+    return 0;
   }
   NbRegEntry *e = regFindLocked(bound_pipe);
   // A plain async request for a pipe that already has a specialization is dropped; an ASYNC_REPLACE request
   // (a newer class-repair proof, exec drawing through the fallback meanwhile) is queued and swaps on completion.
   if (!e || e->dev != d || !e->pso || ((stage_mask & NB_SPEC_F_TEXT) ? e->text_pipe != 0u : (e->spec_pipe && !replace))) {
     pthread_mutex_unlock(&g_nb_mu);
-    return;
+    return 0;
   }
   if (!g_spec_started) {
     if (pthread_create(&g_spec_thr, NULL, nbSpecWorker, NULL) == 0) {
       g_spec_started = 1;
     } else {
       pthread_mutex_unlock(&g_nb_mu);
-      return;
+      return 0;
     }
   }
   if (!nbTryPin(e->pso)) {   // being destroyed
     pthread_mutex_unlock(&g_nb_mu);
-    return;
+    return 0;
   }
   NbSpecJob *j = &g_spec_q[g_spec_tail++ % NB_SPEC_Q_CAP];
   j->dev = d;
@@ -326,9 +338,12 @@ static void nbSpecReqCb(void *ud, ExecHandle bound_pipe, const void *proof_pair,
   j->replace = replace;
   j->text = (stage_mask & NB_SPEC_F_TEXT) != 0u;
   j->stage_mask = stage_mask & NB_SPEC_STAGE_BITS;
-  memcpy(&j->proof, proof_pair, sizeof j->proof);
+  j->classes = classes;
+  if (proof_pair) memcpy(&j->proof, proof_pair, sizeof j->proof);
+  else memset(&j->proof, 0, sizeof j->proof);
   pthread_cond_signal(&g_nb_cv);
   pthread_mutex_unlock(&g_nb_mu);
+  return 1;
 }
 
 void gfxNbAttachDevice(GfxDevice *d) {
@@ -418,6 +433,7 @@ void gfxNbStopDevice(GfxDevice *d) {
 
   // Drain any queued specialization jobs belonging to `d` and wait for any active one on `d`.
   GfxPso *drops[NB_SPEC_Q_CAP];
+  PsoClassDefer *classes[NB_SPEC_Q_CAP];
   uint32_t ndrops = 0u;
   pthread_mutex_lock(&g_nb_mu);
   while (g_spec_cur_dev == d) {
@@ -429,7 +445,8 @@ void gfxNbStopDevice(GfxDevice *d) {
   for (uint32_t i = 0; i < qn; i++) {
     NbSpecJob j = g_spec_q[(g_spec_head + i) % NB_SPEC_Q_CAP];
     if (j.dev == d) {
-      if (j.pso && ndrops < NB_SPEC_Q_CAP) drops[ndrops++] = j.pso;
+      classes[ndrops] = j.classes;
+      drops[ndrops++] = j.pso;
     } else {
       tmp[kept++] = j;
     }
@@ -439,5 +456,8 @@ void gfxNbStopDevice(GfxDevice *d) {
   for (uint32_t i = 0; i < kept; i++) g_spec_q[i] = tmp[i];
   pthread_mutex_unlock(&g_nb_mu);
 
-  for (uint32_t i = 0; i < ndrops; i++) gfxLifeDrop(&drops[i]->o);
+  for (uint32_t i = 0; i < ndrops; i++) {
+    if (classes[i]) gfxPsoFreeClass(classes[i]);
+    if (drops[i]) gfxLifeDrop(&drops[i]->o);
+  }
 }

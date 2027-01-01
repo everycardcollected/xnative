@@ -4,6 +4,7 @@
 #include "shader.h"
 #include "v2.h"
 #include "../compile/shift.h"
+#include "../compile/wide.h"
 #include "tables2.h"
 #include <ctype.h>
 #include <stdatomic.h>
@@ -6689,7 +6690,9 @@ int gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp,
                  "#define FENCE_TEX_TG atomic_thread_fence(mem_flags::mem_texture, memory_order_relaxed, thread_scope_threadgroup);\n");
     if (fn->uses_lds) e2EmitLdsHelpers(out, p, fn->lds_atomic);
     if (is_tg64 && wsplit > 1u) textAdd(out, "/* XN_WAVE_SPLIT=%u */\n", wsplit);
-    textAdd(out, "[[kernel, max_total_threads_per_threadgroup(%u)]] void main0(constant gpuEnv &env [[buffer(0)]]%s, uint3 group_ [[threadgroup_position_in_grid]], uint simd_ [[thread_index_in_simdgroup]], uint sg_ [[simdgroup_index_in_threadgroup]]) {\n",
+    if (p->forms & SHADER_FORM_WIDE_TEXT)
+      gpuWideInputs(out, room, bound_on ? ", const device NativeSlot *ns_ [[buffer(1)]]" : "");
+    else textAdd(out, "[[kernel, max_total_threads_per_threadgroup(%u)]] void main0(constant gpuEnv &env [[buffer(0)]]%s, uint3 group_ [[threadgroup_position_in_grid]], uint simd_ [[thread_index_in_simdgroup]], uint sg_ [[simdgroup_index_in_threadgroup]]) {\n",
             room, bound_on ? ", const device NativeSlot *ns_ [[buffer(1)]]" : "");
     if (compute_rounds && !borrow_lds) textAdd(out, "threadgroup atomic_uint live_;\n");
     if (fn->uses_lds) textAdd(out, "threadgroup %s lds_[%u];\n", fn->lds_atomic ? "atomic_uint" : "uint", p->lds_bytes > 3u ? (p->lds_bytes + 3u) / 4u : 1u);

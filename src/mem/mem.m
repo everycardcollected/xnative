@@ -3492,6 +3492,25 @@ uint64_t memGpuWindowGeneration(const Mem *m) {
 const uint64_t *memGpuWindowTableHost(Mem *m) { return (m && m->steer) ? (const uint64_t *)m->steer.contents : NULL; }
 int memZeroClean(Mem *m) { const char *z = m->zero.contents; return !*z && !memcmp(z, z + 1, MEM_PAGE - 1); }
 uint32_t memGpuPageAt(Mem *m, uint64_t va) { uint32_t p = inside(va, 1) ? __atomic_load_n(&m->gpu[grain(va)], __ATOMIC_ACQUIRE) : 0; return p ? p - 1 : MEM_NONE; }
+// The encoding thread is the only writer of refs. A mapped page keeps
+// its heap resident through the ticket that uses it. The check orders
+// copies through this dense view against the shader's sparse view.
+uint32_t memGpuCopyPage(Mem *m, uint32_t p, void **buffer, uint64_t *offset) {
+  if (!m || p >= HOST || !m->refs[p]) return MEM_BAR_UNBACKED;
+  // A page mapped at several addresses is still one place in memory, and the check waits for everything around each copy.
+  if (memLinPagePinned(&m->lin, p)) return MEM_BAR_SL;
+  if (m->decouple) {
+    uint32_t gs = atomic_load_explicit(&m->gpu_slot[p], memory_order_acquire);
+    if (gs == MEM_NONE) return MEM_BAR_UNBACKED;
+    *buffer = m->slab_pool.slabs[gs >> MEM_SLAB_TILE_SHIFT].dense;
+    *offset = (gs & MEM_SLAB_TILE_MASK) * MEM_PAGE;
+  } else {
+    const uint32_t ep = extPages(m);
+    *buffer = (void *)m->ext[p / ep].dense;
+    *offset = (p % ep) * MEM_PAGE;
+  }
+  return *buffer ? 0u : MEM_BAR_UNBACKED;
+}
 XnLedger *memLedger(Mem *m) { return m ? m->ledger : NULL; }
 void *memGpuResidency(Mem *m) { return m ? m->resSet[XN_LEDGER_BUCKET_STATIC] : NULL; }
 void *memGpuResidencyDynamic(Mem *m) { return m ? m->resSet[XN_LEDGER_BUCKET_DYNAMIC] : NULL; }

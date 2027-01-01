@@ -9,6 +9,7 @@ import xn_bench as b
 HEAD = "f d wall_ms ugpu_ms tex_conv_jobs pso_cnt exec_fault drops mtl_gb skip_draws skip_legacy".split()
 FAST = {k: 0 for k in "render_cpu_ms guest_cpu_ms gpu_wait_ms tex_conv_ms pso_ms gpu_cnt enc bar d".split()}
 SAMPLE = {"ac": True, "speed": 100, "swapouts": 5, "f3d": 400, "others": 1.0}
+assert b.background(' 4 99.9\n31 80.0\n 4 50.1\n') == 1.5 and b.background('4 900\n') == b.BACK_CORES      # helpers at background priority, with a limit
 
 
 def fake(tag, ms=30.0, frames=1000, meta={}, sample={}, log="", end=900, pso=0, fault=0, skip=0, fsr="[FSR4] mode=lite 1120x624 -> 1920x1080"):

@@ -5,7 +5,7 @@ The file no_replays in the queue's folder, with the reason as its text, stops th
 At 19:22 a third one, started while a job prepared pipelines, loaded too slowly and then waited 228 s for one batch of its unmapping; such a job
 ran near the two hangs as well. So none starts while pipelines are prepared, and the queue starts no build beside one.
 So: no replay above a limit of that memory, and none without the ending that gives its memory back in steps."""
-import os, re, subprocess, time
+import hashlib, os, re, subprocess, time
 from pathlib import Path
 
 REPLAYS = ("drawtape", "raytape", "tilerace")
@@ -98,6 +98,21 @@ def making():
     except (OSError, subprocess.SubprocessError): return True
 
 
+STANDING = "NO REPLAY OF ANY KIND: ground82-3"      # how the block of 31 Dec 2026 begins; watched.sh puts another text there after a bad ending
+def replay2_ok(job, q):
+    """The user's yes of 1 Jan 2027, 09:15 PST: runs of tools/replay2 without asking each time, one at a time, at most 1 GB (2 GB since 10:03 PST, their answer on a card), and a full stop after any
+    stall or chip error. So past the standing block goes only: kind alone, `bash .../watched.sh PLAYER ...` and nothing around it, a player whose md5
+    stands in runs/queue/replay2_ok (Megacook writes it after a review), -limit-mib up to 5120 once (the user, 1 Jan 2027, 11:38 PST). Any other text in no_replays stops it too."""
+    c = job.get("cmd") or []
+    try:
+        if not (q / "no_replays").read_text().startswith(STANDING) or job.get("kind") != "alone" or len(c) < 4 or c[0] not in ("bash", "/bin/bash"): return False
+        if Path(c[1]).name != "watched.sh" or "# replay2 checks" not in Path(c[1]).read_text() or not player(c[2]) or not os.path.isabs(c[2]): return False
+        if "-sets-ok" in c: return False      # changed compute shaders: no, says the review of 1 Jan 2027 (REVIEW19.md, 2.3), until every write is checked against the pages that get restored
+        if c.count("-limit-mib") != 1 or not 0 < int(c[c.index("-limit-mib") + 1]) <= 5120: return False
+        return hashlib.md5(Path(c[2]).read_bytes()).hexdigest() in (q / "replay2_ok").read_text().split()
+    except (OSError, ValueError, IndexError): return False
+
+
 def look(name, job, repo, now):
     if name not in _why or now - _why[name][0] > SCRIPTS_S: _why[name] = now, replays(job["cmd"], job.get("cwd") or repo, repo)
     return _why[name][1]
@@ -115,7 +130,7 @@ def why_not(name, job, q, repo, busy=False, now=None):
     found, lost = look(name, job, repo, now)
     if job.get("game"): lost = ()                            # games have folders and names with these words
     if not found and not lost: return None
-    if (stop := q / "no_replays").exists(): return "no replay for now: " + (stop.read_text().strip() or "no reason given")
+    if (stop := q / "no_replays").exists() and not replay2_ok(job, q): return "no replay for now: " + (stop.read_text().strip() or "no reason given")
     if old := sorted(p for p in found if not gentle(p)): return f"replay program without the new ending, build it again: {old[0].removeprefix(str(repo) + '/')}"
     if lost: return f"can't find the replay program it starts, write its path out: {sorted(lost)[0]}"
     if now - _made[0] > AGE_S: _made[:] = now, making()

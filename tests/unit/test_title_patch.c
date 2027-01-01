@@ -2,13 +2,17 @@
 //
 // Every patch has a case that is run twice, each time in its own process: the stock code must show the fault (hang,
 // crash or wrong result) and the patched code must not. A stock run that behaves is a failure: the case proves nothing.
+// Then single bytes of the patched code are spoiled on purpose (g_plants): each must be noticed by its case.
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -113,19 +117,105 @@ static void case_real_step_copy(void) {
   call(c, 1, 0x2226833, 0, 0, 0, 0, NULL, 0);
 }
 
+// end-search
+typedef struct { uint8_t tag[16]; struct { uint32_t key; uint16_t value, pad; } e[16]; } Group;   // tag: 0x80 never used, 0xfe given back, else 7 bits of the hash
+static uint32_t mix(uint32_t k) { k = (k ^ k >> 16) * 0x85ebca6bu; k = (k ^ k >> 13) * 0xc2b2ae35u; return k ^ k >> 16; }
+static uint32_t g_drawn, g_value;
+static void on_draw(cpu_ctx *c, void *user) { (void)user; g_drawn++; g_value = (uint32_t)cpu_ctx_gpr(c)[CPU_RDX]; }
+static uint8_t *insert(Group *t, uint32_t n, uint32_t key, uint16_t value) {
+  const uint32_t h = mix(key);
+  for (uint32_t i = 0;; i++) {
+    Group *g = &t[(h / 128 + i) & (n - 1)];
+    for (int s = 0; s < 16; s++) if (g->tag[s] == 0x80) { g->tag[s] = h & 127; g->e[s].key = key; g->e[s].value = value; return &g->tag[s]; }
+  }
+}
+static bool lookup(cpu_ctx *c, uint32_t idx) {   // the object in place idx of the title's pool 0: its key is idx. True: it was drawn once
+  uint8_t *pool = DATA + 0x100000, *ents = DATA + 0x200000, *list = DATA + 0x110000;
+  AT(uint64_t, 0xabbe7c0) = (uint64_t)pool;
+  *(uint64_t *)pool = (uint64_t)ents;
+  *(uint32_t *)(pool + 8) = 0x100;
+  *(uint64_t *)(pool + 0x28) = (uint64_t)(DATA + 0x180000);
+  uint8_t *ent = ents + idx * 0x100;
+  ent[0x30] = 0;
+  ent[0x90] = 0xff;
+  for (int i = 0; i < 16; i++) *(uint64_t *)(list + 0x28 + i * 8) = 1;
+  uint64_t *g = cpu_ctx_gpr(c);
+  static const int keep[] = {CPU_RBX, CPU_RBP, CPU_RSI, CPU_RDI, CPU_R12, CPU_R13, CPU_R14, CPU_R15};
+  for (int i = 0; i < 8; i++) g[keep[i]] = 0x1111u * (uint64_t)(i + 1);
+  g_drawn = 0;
+  call(c, 1, 0x50eb750, 3, (uint64_t)ent, (uint64_t)list, 0x8000, (uint64_t[]){0xffff, 0, 0}, 3);
+  for (int i = 0; i < 8; i++) NEED(g[keep[i]] == 0x1111u * (uint64_t)(i + 1), "a saved register changed");
+  return g_drawn == 1;
+}
+static Group *table(uint32_t n) {
+  Group *t = (Group *)(DATA + 0x700000);
+  memset(t, 0, n * sizeof *t);
+  for (uint32_t i = 0; i < n; i++) memset(t[i].tag, 0x80, 16);
+  AT(uint64_t, 0x876fc50) = (uint64_t)t;
+  AT(uint32_t, 0x876fc48) = n;
+  return t;
+}
+static void case_end_search(void) {
+  cpu_aot_add_thunk2(g_aot, G(0x50ebad0), on_draw, NULL);
+  cpu_ctx *c = guest(1);
+  static uint8_t *at[2048];
+  uint32_t misses = 0;
+  // Filled as far as the title does (87%), or wholly. First nothing is given back, then a third of the places.
+  for (int pass = 0; pass < 3; pass++) {   // 0: keys that are there (the title's code can do that), 1: some given back, 2: keys that are not there
+    for (uint32_t round = 0; round < 60; round++) {
+      const uint32_t n = 1u << (round % 6), fill = round % 5 == 4 ? n * 16 : n * 1392 / 100;
+      Group *t = table(n);
+      for (uint32_t k = 0; k < fill; k++) at[k] = insert(t, n, k * 3, (uint16_t)(k + 1));
+      if (pass) for (uint32_t k = round % 3; k < fill; k += 3) *at[k] = 0xfe;
+      for (uint32_t k = 0; k < fill; k++) {
+        if (pass && k % 3 == round % 3) continue;
+        NEED(lookup(c, k * 3), "pass %d round %u: key %u of %u was not found", pass, round, k, fill);
+        NEED((g_value & 0xffff) == k + 1, "pass %d round %u: key %u gave value %u", pass, round, k, g_value & 0xffff);
+      }
+      if (pass == 2) for (uint32_t k = 0; k < fill; k++) {
+        NEED(!lookup(c, k * 3 + 1), "round %u: a key that is not there was drawn", round);
+        misses++;
+        if (k % 3 == round % 3) { NEED(!lookup(c, k * 3), "round %u: a key given back was drawn", round); misses++; }
+      }
+    }
+    if (pass < 2) { NEED(!AT(XnTpStat, XN_TP_STAT_RVA).search_ended, "a key that is there was counted as missing"); printf("    pass %d ok\n", pass); fflush(stdout); }
+  }
+  table(4);   // emptied between two frames
+  NEED(!lookup(c, 5), "drawn from an empty table");
+  AT(uint64_t, 0x876fc50) = 0;   // given back
+  AT(uint32_t, 0x876fc48) = 0;
+  NEED(!lookup(c, 5), "drawn from no table");
+  const uint32_t counted = AT(XnTpStat, XN_TP_STAT_RVA).search_ended;
+  NEED(counted == misses + 2, "%u misses, %u counted", misses + 2, counted);
+}
+
 typedef struct { const char *patch; void (*run)(void); const char *stock; } Case;   // stock: how the unpatched code must fail
 static const Case g_cases[] = {
     {"real-step", case_real_step, "wrong"},
     {"real-step", case_real_step_copy, "wrong"},
+    {"end-search", case_end_search, "hang"},
 };
 enum { NCASES = sizeof g_cases / sizeof *g_cases };
 
-static const char *run_case(const Case *k, bool patched, int seconds) {
+// Faults put into the patched code: at `rva` stand `was`, which become `now`.
+typedef struct { int k; const char *what, *want; uint32_t rva; uint8_t n; const char *was, *now; } Plant;
+#define NOP6 "\x66\x0f\x1f\x44\x00\x00"
+static const Plant g_plants[] = {
+    {2, "a place given back ends the search", "wrong", 0x5f40aae, 5, "\xc4\xe2\x71\x08\xc9", "\x0f\x1f\x44\x00\x00"},
+    {2, "a full table has no end", "hang", 0x5f40ac2, 2, "\x77\x1c", "\x66\x90"},
+    {2, "one group too few", "wrong", 0x5f40ac2, 1, "\x77", "\x73"},
+    {2, "no test for a table that is gone", "crash", 0x5f40a8c, 2, "\x74\x52", "\x66\x90"},
+};
+static const char *run_case(const Case *k, const Plant *bad, bool patched, int seconds) {
   fflush(stdout);
   const pid_t pid = fork();
   if (pid < 0) return "setup";
   if (!pid) {
     start(patched ? k->patch : NULL);
+    if (bad) {
+      if (memcmp(IMG + bad->rva, bad->was, bad->n)) _exit(SETUP);
+      memcpy(IMG + bad->rva, bad->now, bad->n);
+    }
     k->run();
     _exit(OK);
   }
@@ -143,10 +233,10 @@ static const char *run_case(const Case *k, bool patched, int seconds) {
 }
 
 // the apply step, on a copy of the image
-typedef struct { uint32_t calls, fail_at; char last[200]; } FakeIo;
+typedef struct { uint32_t calls, fail_at, fail_from; char last[200]; } FakeIo;   // fail_from: this write and all after it
 static bool fake_write(void *ctx, uint32_t rva, const void *src, uint32_t n) {
   FakeIo *f = ctx;
-  if (++f->calls == f->fail_at) return false;
+  if (++f->calls == f->fail_at || (f->fail_from && f->calls >= f->fail_from)) return false;
   return io_write(NULL, rva, src, n);
 }
 static void fake_log(void *ctx, const char *line) { snprintf(((FakeIo *)ctx)->last, 200, "%s", line); }
@@ -178,7 +268,17 @@ static void test_apply(void) {
       back &= xnTitlePatchApply(&io, xn_title_patches[p].name) == -1 && !memcmp(clean, IMG, IMG_SIZE);
     }
   ck(back, "a failed write is rolled back");
-  f.calls = f.fail_at = 0;
+  f.fail_at = 0;
+  // From the first write on nothing was changed, but the apply cannot know that: it has to say so too.
+  bool broken = true;
+  for (uint32_t p = 0; p < xn_title_patch_count; p++)
+    for (uint32_t at = 1; at <= xn_title_patches[p].nedits; at++) {
+      f.calls = 0; f.fail_from = at;
+      broken &= xnTitlePatchApply(&io, xn_title_patches[p].name) == XN_TP_BROKEN && strstr(f.last, "NOT undone");
+      memcpy(IMG, clean, IMG_SIZE);
+    }
+  ck(broken, "a failed write that cannot be rolled back is told apart");
+  f.calls = f.fail_from = 0;
   ck(xnTitlePatchApply(&io, "real-step") == 1, "it is applied when it is named");
   uint32_t outside = 0;
   for (uint32_t i = 0; i < IMG_SIZE; i++) outside += clean[i] != IMG[i];
@@ -199,10 +299,18 @@ int main(int argc, char **argv) {
   if (!only) test_apply();
   for (int i = 0; i < NCASES; i++) {
     if (only && strcmp(only, g_cases[i].patch)) continue;
-    const char *a = run_case(&g_cases[i], false, 5), *b = run_case(&g_cases[i], true, 60);
+    const char *a = run_case(&g_cases[i], NULL, false, 5), *b = run_case(&g_cases[i], NULL, true, 60);
     const bool ok = !strcmp(a, g_cases[i].stock) && !strcmp(b, "ok");
     if (!ok) g_bad++;
     printf("  %s %-15s stock: %s (want %s), patched: %s\n", ok ? "ok  " : "FAIL", g_cases[i].patch, a, g_cases[i].stock, b);
+  }
+  for (unsigned i = 0; i < sizeof g_plants / sizeof *g_plants; i++) {
+    const Plant *p = &g_plants[i];
+    if (only && strcmp(only, g_cases[p->k].patch)) continue;
+    const char *a = run_case(&g_cases[p->k], p, true, 10);
+    const bool ok = !strcmp(a, p->want);
+    if (!ok) g_bad++;
+    printf("  %s %-15s fault put in, %s: %s (want %s)\n", ok ? "ok  " : "FAIL", g_cases[p->k].patch, p->what, a, p->want);
   }
   printf("test_title_patch: %s\n", g_bad ? "FAILED" : "all passed");
   return g_bad != 0;

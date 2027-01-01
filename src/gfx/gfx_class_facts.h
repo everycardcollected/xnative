@@ -5,6 +5,7 @@
 #include "../gpuc/backend/dxil_abi.h"
 #include "exec.h"
 #include "shader.h"
+#include "xn_lean_geometry.h"
 #include "../gpuc/v2/access2.h"
 #include <errno.h>
 #include <stdio.h>
@@ -181,6 +182,40 @@ static int classFacts(FILE *f, uint64_t key, uint32_t count, const DxilAbi *abi,
   return known;
 }
 
+// The general stage tells us where each descriptor lives. The same buffer can have a plan slot
+// in one program and a direct address in another. Keep any facts already supplied for this plan.
+static int classCarFacts(const ShaderOutput *so, uint64_t guest, VariantProof *vp) {
+  const DxilAbi *a = so->msc_abi;
+  const ExecBindSlot *slots = so->bind_slots;
+  if (so->reflect.stage != SHADER_STAGE_VERTEX || !xnCarFormats(guest) ||
+      !a || so->msc_abi_bytes != sizeof *a || a->n_res_heap > DXIL_MAX_RES_HEAP ||
+      (a->flags & ~DXIL_ABI_CLASS_BASE_FLAGS) || so->nbind_slots > VARIANT_MAX_SLOTS ||
+      (so->nbind_slots && !slots)) return 0;
+  vp->enabled = 1;
+  vp->specialize = VARIANT_MSC_SLOT_CLASSES;
+  for (unsigned i = 0; i < a->n_res_heap; i++) {
+    const DxilResEntry *r = &a->res_heap[i];
+    const uint16_t s = r->bp_slot;
+    if (s != 0xfffeu && s >= so->nbind_slots) continue;
+    if (r->kind == DX_BIND_TYPED_SRV && !r->dim && !r->atomic_u32) {
+      const uint16_t word = s == 0xfffeu ? r->user_word : slots[s].user_word;
+      const uint32_t off = s == 0xfffeu ? r->first_byte : slots[s].first_byte;
+      // Four floats at word 8, one unsigned short at word 9. The proof stores mode plus one.
+      const int mode = word == 8 && (off == 1664 || off == 2432) ? 5 : word == 9 && off == 32 ? 1 : -1;
+      if (mode >= 0 && vproofLookupTb(vp, s, word, off) < 0) vproofMergeTb(vp, s, word, off, (uint8_t)(mode + 1));
+    }
+    // The other switches in step 31 read class zero at user words 276, 278 or 281.
+    // Use the row only to find the texture. The proof and the bind use its slot or address.
+    if (r->kind == DX_BIND_SRV && r->comp_ty == 3 && (i == 20 || i == 22 || i == 25)) {
+      if (s == 0xfffeu) {
+        if (vproofLookupTb(vp, V2_RAW_VIEW, r->user_word, r->first_byte) < 0)
+          vproofMergeTb(vp, V2_RAW_VIEW, r->user_word, r->first_byte, 1);
+      } else if (!vproofBit(vp->uint_view_mask, s) && !vproofBit(vp->sint_view_mask, s)) vproofSetBit(vp->float_view_mask, s);
+    }
+  }
+  return 1;
+}
+
 // Without a layered vertex shader every lamp goes to layer zero, so keep the general shader if the fixed formats change its bindings.
 enum { CLASS_LAYERS_NONE, CLASS_LAYERS_GENERAL, CLASS_LAYERS_OWN, CLASS_LAYERS_NO_FIT };
 static int classLayersPick(int has_general, const ShaderOutput *vertex, const ShaderOutput *own) {
@@ -198,7 +233,9 @@ static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint6
       !so->msc_abi || !general || count > VARIANT_MAX_SLOTS || count != so->nbind_slots ||
       (count && (!slots || hash != so->bind_plan_hash || !so->bind_slots || memcmp(slots, so->bind_slots, count * sizeof(ExecBindSlot))))) return 0;
   const DxilAbi *spec = so->msc_abi;
-  uint32_t spec_base = spec->flags & ~(DXIL_ABI_F_SLOT_CLASSES | DXIL_ABI_F_MIN_BUF_SIZE);
+  const int once = (spec->flags & DXIL_ABI_F_VERTEX_ONCE) != 0;
+  if (once && (so->reflect.stage != SHADER_STAGE_VERTEX || !(general->flags & DXIL_ABI_F_GLOBAL_HEAP))) return 0;
+  uint32_t spec_base = spec->flags & ~(DXIL_ABI_F_SLOT_CLASSES | DXIL_ABI_F_MIN_BUF_SIZE | DXIL_ABI_F_VERTEX_ONCE);
   int flags_ok = ((spec->flags & DXIL_ABI_F_SLOT_CLASSES) != 0u) &&
                  ((spec_base == general->flags) ||
                   ((spec->flags & DXIL_ABI_F_MIN_BUF_SIZE) && (spec_base | DXIL_ABI_F_BUF_SIZES) == general->flags));
@@ -247,6 +284,29 @@ static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint6
   }
   if (j < spec->n_res_heap && spec->res_heap[j].kind == DX_BIND_USER_CB) ++j;
   if ((spec->flags & DXIL_ABI_F_MIN_BUF_SIZE) && !mb_gains) return 0;
-  return j == spec->n_res_heap && gains > 0u;
+  return j == spec->n_res_heap && (gains > 0u || once);
+}
+// Recover the facts actually used by a cached compute pipeline. The list
+// that produced it may since have changed. classCompatible has already
+// checked every entry and the wide result must reproduce the entire table.
+static inline void wideClassProof(const DxilAbi *base, const DxilAbi *fixed, VariantProof *vp) {
+  *vp = (VariantProof){.enabled = 1, .specialize = VARIANT_MSC_SLOT_CLASSES};
+  for (unsigned i = 0, j = 0; i < base->n_res_heap; i++) {
+    const DxilResEntry *a = &base->res_heap[i];
+    if (a->kind == DX_BIND_USER_CB) continue;
+    if (fixed->res_heap[j].kind == DX_BIND_USER_CB) j++;
+    const DxilResEntry *b = &fixed->res_heap[j++];
+    const uint16_t s = b->bp_slot;
+    if (a->comp_ty != b->comp_ty) {
+      if (s == 0xfffeu) vproofMergeTb(vp, V2_RAW_VIEW, b->user_word, b->first_byte, b->comp_ty + 1);
+      else vproofSetBit(b->comp_ty == 0 ? vp->float_view_mask : b->comp_ty == 1 ? vp->uint_view_mask : vp->sint_view_mask, s);
+    }
+    if (a->atomic_u32 != b->atomic_u32) {
+      if (b->kind == DX_BIND_SRV) vproofSetBit(b->atomic_u32 == DX_SRV_NORM_UNORM ? vp->unorm_view_mask : vp->snorm_view_mask, s);
+      else vproofMergeTb(vp, s, b->user_word, b->first_byte, b->atomic_u32);
+    }
+    if (a->min_bytes != b->min_bytes && b->min_bytes != DX_VIEW_BY_FACT)
+      vproofMergeMinBuf(vp, s, b->user_word, b->first_byte, b->min_bytes);
+  }
 }
 #endif

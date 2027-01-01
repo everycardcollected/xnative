@@ -28,6 +28,7 @@ HANG_S = 15                          # no frame for this long in play: note wher
 # its thread, but the game plays on, so only a very long stop counts.
 COLD_S = 900
 QUIET_CORES, BUSY_CORES, QUIET_WAIT_S = 2, 4, 240     # start a timed run below the first; other programs' mean while timing (2.3 to 3.7 on a quiet Mac: the window server, the kernel, Metal's compiler)
+BACK_CORES = 6      # so much work at background priority (helpers started with taskpolicy -b) is left out of both counts: it runs behind everything else, and a timed run was refused because of it on 1 January 2027
 LIBC = ctypes.CDLL(None)
 LIBC.mach_host_self.restype = ctypes.c_uint32; HOST = LIBC.mach_host_self()
 MEMSIZE = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
@@ -65,6 +66,12 @@ class Others:
         return max(0, (now[1] - was[1]) - (now[2] - was[2])) / max(0.1, now[0] - was[0]) if was else 0
 
 
+def background(text=None):
+    """Cores that programs at background priority (4 and below) use now, at most BACK_CORES."""
+    rows = [l.split() for l in (out("ps", "-Aceo", "pri=,pcpu=") if text is None else text).splitlines()]
+    return min(BACK_CORES, sum(float(r[1]) for r in rows if len(r) == 2 and int(r[0]) <= 4) / 100)
+
+
 def busiest():
     rows = [l.split(None, 2) for l in out("ps", "-Aceo", "pcpu=,pid=,comm=", "-r").splitlines()[:8]]
     return ", ".join(f"{r[2]} ({r[1]}) {float(r[0]) / 100:.1f}" for r in rows if len(r) == 3 and float(r[0]) >= 20)
@@ -75,12 +82,12 @@ def quiet(cmd):
     others, end = Others(), time.time() + QUIET_WAIT_S
     while True:
         time.sleep(5)
-        now = others.cores()
+        back = background(); now = max(0, others.cores() - back)
         if now <= QUIET_CORES: break
         if time.time() > end:
             sys.exit(f"[QUIET] not started: other programs still use {now:.1f} cores: {busiest()}")
-        print(f"[QUIET] waiting, other programs use {now:.1f} cores: {busiest()}", flush=True)
-    print(f"[QUIET] other programs use {now:.1f} cores", flush=True)
+        print(f"[QUIET] waiting, other programs use {now:.1f} cores, background work {back:.1f}: {busiest()}", flush=True)
+    print(f"[QUIET] other programs use {now:.1f} cores, background work {back:.1f}", flush=True)
     os.execv(cmd[0], cmd)
 
 
@@ -249,7 +256,8 @@ def run(a, extra):
             if RSS is not None and len(cells) > RSS and cells[RSS][:1].isdigit(): rss = float(cells[RSS])
         n3d += new
         if not meta["samples"] or time.time() - meta["samples"][-1]["t"] >= 6:
-            meta["samples"].append(machine() | {"f3d": n3d, "others": others.cores(), "largest": largest()})
+            used, back = others.cores(), background()
+            meta["samples"].append(machine() | {"f3d": n3d, "others": None if used is None else max(0, used - back), "background": back, "largest": largest()})
         quiet_s = time.time() - moved
         if game and n3d and not a.cold and sampled != moved and quiet_s > HANG_S:   # once per standstill, before any watchdog acts
             sampled = moved

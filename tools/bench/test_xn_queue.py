@@ -7,8 +7,12 @@ import xn_lock as L
 base = Path(L.REPO) / "runs/tmp"; base.mkdir(parents=True, exist_ok=True)
 T = Path(tempfile.mkdtemp(prefix="queue-", dir=base)); Q, B = T / "queue", T / "bench"; B.mkdir()
 os.environ.pop("XN_LOCK_HELD", None)
-os.environ.update(XN_QUEUE_QUIET_S="0.2,0.5", XN_QUEUE_DIR=str(Q), XN_QUEUE_BENCH=str(B), XN_LOCK_DIR=str(T / "lock"), XN_LOCK_USED_GB="20/50", XN_LOCK_PRESSURE="1", XN_LOCK_GAMES="no-such-game", XN_QUEUE_SLOW_S="1")
-import xn_queue as X
+os.environ.update(XN_QUEUE_NO_GATE="1", XN_QUEUE_QUIET_S="0.2,0.5", XN_QUEUE_DIR=str(Q), XN_QUEUE_BENCH=str(B), XN_LOCK_DIR=str(T / "lock"), XN_LOCK_USED_GB="20/50", XN_LOCK_PRESSURE="1", XN_LOCK_GAMES="no-such-game", XN_QUEUE_SLOW_S="1")
+os.environ["XN_POWER"] = "Now drawing from 'AC Power'"; import xn_queue as X
+def battery(text):
+    os.environ["XN_POWER"] = text; X._power[0] = 0; return [X.power(k) is None for k in ("alone", "gpu", "build")]
+assert battery("Now drawing from 'Battery Power' 80%; discharging") == [False, False, True] and battery("Now drawing from 'Battery Power' 29%;") == [False] * 3
+assert battery("Now drawing from 'AC Power' 3%; charging") == [True] * 3
 
 
 def q(*a, ok=True):
@@ -73,13 +77,53 @@ def links():
     finally: L.REPO = old
 
 
+def gate():
+    """A gpu or alone job names what passed before and what it decides; a build needs neither."""
+    del os.environ["XN_QUEUE_NO_GATE"]
+    try:
+        t, d = ("--tried", "the start and the reader, without the GPU"), ("--decides", "YES: it ships NO: closed, no second game")
+        assert "--tried" in q("add", "g1", "--kind", "gpu", *d, "--", "true", ok=False) and "--decides" in q("add", "g1", "--kind", "alone", *t, "--", "true", ok=False)
+        assert "--decides" in q("add", "g1", "--kind", "gpu", *t, "--decides", "YES: it ships", "--", "true", ok=False) and not (Q / "g1").exists()
+        q("pause", "the test of the gate"); q("add", "g1", "--kind", "gpu", *t, *d, "--", "true"); q("add", "b1", "--kind", "build", "--", "true")
+        assert json.loads((Q / "g1/job.json").read_text())["decides"] == d[1]; q("drop", "g1"); q("drop", "b1"); q("resume")
+    finally: os.environ["XN_QUEUE_NO_GATE"] = "1"
+
+
+def replay2():
+    """Only the reviewed player of tools/replay2, watched and limited, gets past the standing block; nothing gets past a bad ending."""
+    import hashlib
+    import xn_replays as R
+    d = T / "r/replay2"; d.mkdir(parents=True); k = T / "r"; w = k / "watched.sh"; w.write_text("# replay2 checks\n"); p = d / "play"; p.write_bytes(b"a player")
+    (k / "no_replays").write_text(R.STANDING + " froze it"); ok = lambda *c, kind="alone": R.replay2_ok(dict(kind=kind, cmd=[str(x) for x in c]), k)
+    good = ("bash", w, p, "new1", "-limit-mib", 2048); assert not ok(*good)                                    # no list yet
+    (k / "replay2_ok").write_text(hashlib.md5(b"a player").hexdigest() + " reviewed\n"); assert ok(*good)
+    assert not ok(*good, kind="gpu") and not ok(*good[:3], "new1") and ok(*good[:-1], 5120) and not ok(*good[:-1], 5121) and not ok(*good, "-limit-mib", 9000) and not ok(*good, "-sets-ok") and not ok("bash", p, *good[2:])
+    assert not ok("bash", "-c", *good[1:]) and not ok("bash", w, k / "drawtape", *good[3:]) and not ok("sh", *good[1:])
+    (k / "no_replays").write_text("a replay ended badly (09:30): x"); assert not ok(*good)
+    (k / "no_replays").write_text(R.STANDING); p.write_bytes(b"another"); assert not ok(*good)
+
+
+def case():
+    """A game whose case does not come up is asked to stop, once; one whose case came up goes on."""
+    def go(name, log, later=""):
+        R = B / name; R.mkdir(); (R / "log.txt").write_text(log); j = fake(name, "gpu", start=1); j.d = T / f"job-{name}"; j.d.mkdir(); (j.d / "out.txt").write_text("")
+        j.start = {"at": 0, "pid": 1}; j.j.update(case=r"queued [1-9]", case_by=2); r = [X.no_case(j, 1000)]
+        with open(R / "log.txt", "a") as f: f.write(later)
+        r += [X.no_case(j, 1060), X.no_case(j, 1121), X.no_case(j, 1300)]; return r, (R / "stop").exists(), (j.d / "stopped.txt").exists()
+    label = "[CONTROL] f3d=9 line=3 label a.drive\n"
+    assert go("case-no", label) == ([False, False, True, False], True, True)
+    assert go("case-yes", label, "x queued 3 ranges\n") == ([False] * 4, False, False)
+    assert go("case-loads", "queued 5 while it loads\n") == ([False] * 4, False, False)                     # no label yet: the clock has not begun
+    assert go("case-before", "queued 5 while it loads\n" + label)[1]                                        # what came before the first label does not count
+
+
 def flight(name, log, meta):
     """A command that leaves the folder of a flight behind."""
     return ["sh", "-c", f"mkdir {B}/{name}; printf '%s\\n' '{log}' > {B}/{name}/log.txt; echo '{meta}' > {B}/{name}/meta.json"]
 
 
 try:
-    rules(); long_rules(); links()
+    rules(); long_rules(); gate(); case(); replay2(); links()
     q("pause", "filling it")
     q("add", "one", "--kind", "alone", "--", "sh", "-c", "sleep 1.5; echo hello")
     q("add", "two", "--kind", "alone", "--prio", 3, "--", "sleep", "1.5")

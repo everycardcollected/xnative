@@ -1,7 +1,6 @@
-// classPlan (src/gpuc/backend/dxil_class.h) against the definition of v_cmp_class_f32 for all 1,024 masks: every boundary of a class, and all 2^32 numbers for one mask (-DWHOLE: for nine).
+// Check the range tests used by compute and pixel shaders against the rules in dxCmpClassF32.
 #include "../../src/gpuc/backend/dxil_class.h"
 #include <stdio.h>
-#include <string.h>
 static unsigned classOf(uint32_t x) {
   const uint32_t e = (x >> 23) & 255u, m = x & 0x7fffffu, s = x >> 31;
   if (e == 255u) return m ? ((m >> 22) & 1u) : s ? 2u : 9u;
@@ -22,7 +21,8 @@ static ClassPlan plan(uint32_t mask) {
   return p;
 }
 int main(void) {
-  static const uint32_t base[] = {0u, 1u, 2u, 0x400000u, 0x7fffffu, 0x800000u, 0x800001u, 0x3f800000u, 0x7f7fffffu, 0x7f800000u, 0x7f800001u, 0x7fa00000u, 0x7fbfffffu, 0x7fc00000u, 0x7fc00001u, 0x7fffffffu};
+  // Include mantissas on both sides of the quiet NaN bit.
+  static const uint32_t mantissas[] = {0u, 1u, 2u, 0x200000u, 0x3fffffu, 0x400000u, 0x400001u, 0x7fffffu};
 #ifdef WHOLE
   static const uint32_t whole[] = {0x003u, 0x1f8u, 0x204u, 0x207u, 0x060u, 0x090u, 0x0f0u, 0x3fcu, 0x2abu};
 #else
@@ -34,10 +34,12 @@ int main(void) {
     const ClassPlan p = plan(mask);
     const unsigned ops = p.strip + p.n * 2u + (p.n ? p.n - 1u : 0u) + p.invert;
     if (ops > most) most = ops;
-    for (unsigned i = 0; i < 32u; i++) {
-      const uint32_t x = base[i & 15u] | (i & 16u ? 0x80000000u : 0u);
-      tests++; wrong += (unsigned)classPlanTest(&p, x) != ((mask >> classOf(x)) & 1u);
-    }
+    for (uint32_t sign = 0; sign < 2u; sign++)
+      for (uint32_t exp = 0; exp < 256u; exp++)
+        for (unsigned i = 0; i < sizeof mantissas / sizeof *mantissas; i++) {
+          const uint32_t x = sign << 31 | exp << 23 | mantissas[i];
+          tests++; wrong += (unsigned)classPlanTest(&p, x) != ((mask >> classOf(x)) & 1u);
+        }
   }
 #if !FAULT
   for (unsigned k = 0; k < sizeof whole / sizeof *whole; k++) {

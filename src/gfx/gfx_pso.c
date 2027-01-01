@@ -11,6 +11,7 @@
 #include <pthread/qos.h>
 #include <dispatch/dispatch.h>
 #include "xn_match.h"
+#include "xn_wide_groups.h"
 #include "gfx_internal.h"
 #include "xn_alarm.h"
 #include "xn_between.h"
@@ -323,6 +324,7 @@ enum { ALONE_VER = 2u };  // the same for SHADER_OPT_ALONE (v2Alone, alone2.c, a
 enum { QUAD_VER = 1u };   // the same for SHADER_OPT_QUAD_MESH (LEAN_QUAD_MESH, dxil_emit.c)
 enum { FORMAT_TABLE_VER = 1u };   // the same for SHADER_OPT_FORMAT_TABLE (LEAN_TABLE, dxil_emit.c)
 enum { PROVEN_VER = 13u, PROVEN_PIXEL_VER = 8u };   // the same for SHADER_OPT_PROVEN (kProvenForms, dxil_emit.c)
+enum { CLASS_BITS_VER = 1u };
 enum { FORMS_VER = 5u };   // the same for SHADER_FORM_* of compute programs (xn_heavy.h); the forms themselves are in the key as target_uint_mask
 enum { WIRE_VER = 2u };   // the same for SHADER_MESH_FORM_WIRE (wire2.c). 2: the upscaler's shift from the right matrix
 enum { CONST_READS_VER = 1u };   // SHADER_OPT_CONST_READS, including the checks in airreads.h
@@ -744,11 +746,18 @@ static void stageKey(char out_hex[65], ShaderStage want, const ShaderCompileOpts
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_GROUP_LIST)) { uint32_t v = GROUP_LIST_VER; shaAdd(&s, "XN_LIST:", 8); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_ROUNDS)) { uint32_t v = ROUNDS_VER; shaAdd(&s, "XN_ROUNDS:", 10); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_FORMAT_TABLE)) { uint32_t v = FORMAT_TABLE_VER; shaAdd(&s, "XN_FTAB:", 8); shaAdd(&s, &v, sizeof v); }
+  if (want == SHADER_STAGE_COMPUTE && (o.target_uint_mask & (SHADER_FORM_WIDE | SHADER_FORM_WIDE_TEXT))) {
+    const uint32_t version[] = {1, XN_WIDE_THREADS};
+    shaAdd(&s, "XN_WIDE_GROUPS", 14);
+    shaAdd(&s, version, sizeof version);
+  }
   if (want == SHADER_STAGE_COMPUTE && o.target_uint_mask) { uint32_t v = FORMS_VER; shaAdd(&s, "XN_FORMS:", 9); shaAdd(&s, &v, sizeof v); }
+  if (want == SHADER_STAGE_VERTEX && (o.target_uint_mask & SHADER_VERTEX_FORM_ONCE)) shaAdd(&s, "XN_CAR:1", 8);
   if (want == SHADER_STAGE_MESH && (o.target_uint_mask & SHADER_MESH_FORM_WIRE)) { uint32_t v = WIRE_VER; shaAdd(&s, "XN_WIRE:", 8); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_PIXEL && (o.flags & SHADER_OPT_CONST_READS)) { uint32_t v = CONST_READS_VER; shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_PROVEN)) { uint32_t v = PROVEN_VER; shaAdd(&s, "XN_PROVEN:", 10); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_PIXEL && (o.flags & SHADER_OPT_PROVEN_PIXEL)) { uint32_t v = PROVEN_PIXEL_VER; shaAdd(&s, "XN_PROVEN:", 10); shaAdd(&s, &v, sizeof v); }
+  if (want == SHADER_STAGE_PIXEL && (o.target_uint_mask & SHADER_OPT_CLASS_BITS)) { uint32_t v = CLASS_BITS_VER; shaAdd(&s, "XN_CLASS:", 9); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_PIXEL && (o.flags & SHADER_OPT_JOIN_MANY)) { uint32_t v = JOIN_MANY_VER; shaAdd(&s, "XN_JOINM:", 9); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_SOFT_F64)) { uint32_t v = F64_VER; shaAdd(&s, "XN_F64:", 7); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_TEX_FENCE)) { uint32_t v = FENCE_VER; shaAdd(&s, "XN_FENCE:", 9); shaAdd(&s, &v, sizeof v); }
@@ -907,14 +916,18 @@ static void scWrite(const char *path, const ShaderOutput *so) {
 
 typedef struct {
   char class_path[704];
+  ShaderCompileOpts *car_opt;   // Exact options of the general vertex stage, including its inputs and outputs.
   void *lib; size_t bytes; ShaderReflect r; char sc_hex[17]; size_t stage_metallib_bytes; uint8_t sc_hit;
   ExecBindSlot *bind_slots; uint32_t nbind_slots; uint64_t bind_plan_hash;
   void *msc_abi; uint32_t msc_abi_bytes;
   uint32_t second, second_flags, second_mask;   // passes of a second form (xnHeavyFacts), and what the general one was asked for with, before stageAsk; 0: none
+  uint32_t wide_flags, wide_mask;   // Final compute options after stageAsk, including any route overrides.
   uint32_t asked_flags;   // the options the stage was asked for with, before stageAsk (roadLater)
 } Stage;
 #include "gfx_class_facts.h"
 #include "gfx_spare_pairs.h"
+static int laneOrderOk(void);
+#include "gfx_wide_groups.inc"
 
 static int loadOneClassStage(const Stage *st, ShaderOutput *out) {
   if (!st || !st->class_path[0] || st->msc_abi_bytes != sizeof(DxilAbi)) return 0;
@@ -943,7 +956,7 @@ static int classLayers(const Stage *layers, const ShaderOutput *so0, ExecPipelin
   alt->layers_bytes = pick == CLASS_LAYERS_GENERAL ? layers->bytes : pick == CLASS_LAYERS_OWN ? own->ir_len : 0;
   return pick != CLASS_LAYERS_NO_FIT;
 }
-static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipelineDesc *e, const Stage st[3], const Stage *layers, int is_compute) {
+static void loadClassPipelines(GfxDevice *d, GfxPso *p, ExecHandle base, const ExecPipelineDesc *e, const Stage st[3], const Stage *layers, int is_compute) {
   const char *mode = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);
   if (strcmp(mode, "cached")) return;
   const unsigned subst = is_compute ? (e->msc_abi ? 1u : 0u) : ((e->geom_msc_abi ? 1u : 0u) | (e->msc_abi ? 2u : 0u));
@@ -991,7 +1004,11 @@ static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipeline
     char why[160] = "";
     ExecHandle h = execPipeline(d->exec, &alt, why);
     if (listed && (subst & 1u)) heavyTellFixed(e, is_compute, !got0 ? "none known, the file without them plays" : h ? "ready" : "no pipeline, the file without them plays");
-    if (h) gfxNbAdoptClassPipe(d, base, h);
+    if (h) {
+      if (is_compute && p && p->lazy)
+        wideLater(d, h, p->lazy->blob[2], p->lazy->blob_len[2], &st[2], NULL, &so0, 0);
+      gfxNbAdoptClassPipe(d, base, h);
+    }
     else {   // the slower general version stays
       static _Atomic uint32_t left;
       const uint32_t n = atomic_fetch_add_explicit(&left, 1u, memory_order_relaxed) + 1u;
@@ -1008,12 +1025,13 @@ static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipeline
 
 static inline void stageFreeSlots(Stage *st) {
   if (!st) return;
+  free(st->car_opt); st->car_opt = NULL;
   free(st->lib); st->lib = NULL; st->bytes = 0;
   free(st->bind_slots); st->bind_slots = NULL; st->nbind_slots = 0u; st->bind_plan_hash = 0ull;
   free(st->msc_abi); st->msc_abi = NULL; st->msc_abi_bytes = 0u;
 }
 // Keep the stage buffers alive until the optional pipeline can load after the base pipeline is ready.
-typedef struct { ExecPipelineDesc e; Stage st[3], layers; ExecHandle base; int is_compute, pending; } PsoClassDefer;   // layers: gridLayersStage's, empty for all but the grid pipelines
+struct PsoClassDefer { ExecPipelineDesc e; Stage st[3], layers; ExecHandle base; int is_compute, pending; };   // layers: gridLayersStage's, empty for all but the grid pipelines
 static pthread_mutex_t g_cls_defer_mu = PTHREAD_MUTEX_INITIALIZER;
 static GfxPso *g_cls_defer_head;
 static _Atomic uint32_t g_cls_defer_pending;
@@ -1028,6 +1046,10 @@ static void psoClassDrop(PsoClassDefer *c) {
   stageFreeSlots(&c->layers);
   c->base = 0;
   c->pending = 0;
+}
+void gfxPsoFreeClass(PsoClassDefer *c) {
+  psoClassDrop(c);
+  free(c);
 }
 static void clsDeferUnlinkLocked(GfxPso *p) {
   if (!p->cls_defer_pprev) return;
@@ -1122,7 +1144,7 @@ void gfxPsoDrainDeferredClasses(GfxDevice *d) {
     for (int i = 0; i < 2; i++) {
       if (!stolen[i]) continue;
       if (!p->dropped && !atomic_load_explicit(&d->pso_quiesced, memory_order_acquire))
-        loadClassPipelines(d, stolen[i]->base, &stolen[i]->e, stolen[i]->st, &stolen[i]->layers, stolen[i]->is_compute);
+        loadClassPipelines(d, p, stolen[i]->base, &stolen[i]->e, stolen[i]->st, &stolen[i]->layers, stolen[i]->is_compute);
       psoClassDrop(stolen[i]);
       free(stolen[i]);
       atomic_fetch_add_explicit(&g_cls_drained_cnt, 1u, memory_order_relaxed);
@@ -1144,13 +1166,22 @@ static void psoClassRun(GfxDevice *d, GfxPso *p, int is_rect, PsoClassDefer *c) 
       psoClassDrop(c);
       return;
     }
+    // The general pipeline can draw already. Only the worker may translate or fill a missing pipeline.
+    if (c->st[0].car_opt && !c->layers.lib && !strcmp(xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES), "cached")) {
+      PsoClassDefer *job = malloc(sizeof *job);
+      if (job) {
+        *job = *c;
+        if (gfxNbQueueClass(d, c->base, job)) { memset(c, 0, sizeof *c); return; }
+        free(job);
+      }
+    }
     if (!legacy_inline && atomic_load_explicit(&d->pso_waiters, memory_order_acquire) != 0 &&
         clsDeferStash(p, is_rect, c)) {
       // The wait may have ended between the two: it saw an empty list and woke nobody.
       if (!atomic_load_explicit(&d->pso_waiters, memory_order_seq_cst)) gfxBgPsoClassWake(d);
       return;
     }
-    loadClassPipelines(d, c->base, &c->e, c->st, &c->layers, c->is_compute);
+    loadClassPipelines(d, p, c->base, &c->e, c->st, &c->layers, c->is_compute);
   }
   psoClassDrop(c);
   if (!legacy_inline && !atomic_load_explicit(&d->pso_waiters, memory_order_acquire))
@@ -1313,6 +1344,42 @@ static int constReadsOn(void) {
   const char *on = getenv("XNATIVE_CONST_READS");
   return on && !strcmp(on, "1");
 }
+// Opt in because an unprepared stage can compile in play.
+static int classBitsOn(void) {
+  const char *on = getenv("XNATIVE_CLASS_BITS");
+  return on && !strcmp(on, "1");
+}
+
+// Most pipelines reuse a pixel program already scanned with another set of formats.
+static int pixelClassBits(const void *code, size_t len, uint64_t hash) {
+  typedef struct ClassScan { struct ClassScan *next; uint64_t hash; size_t len; int eligible; } ClassScan;
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  static ClassScan *seen[4096];
+  const size_t slot = (hash ^ (hash >> 32)) & (sizeof seen / sizeof *seen - 1u);
+  pthread_mutex_lock(&mu);
+  for (const ClassScan *s = seen[slot]; s; s = s->next)
+    if (s->hash == hash && s->len == len) {
+      const int eligible = s->eligible;
+      pthread_mutex_unlock(&mu);
+      return eligible;
+    }
+
+  gpuProgram p;
+  GpuClassTests stats;
+  char why[160];
+  int eligible = 0;
+  if (gpuOpen(code, len, &p, why) == GPU_OK) {
+    eligible = gpuClassTests(&p, &stats, why) == GPU_OK && stats.eligible != 0u;
+    gpuClose(&p);
+  }
+  ClassScan *s = malloc(sizeof *s);
+  if (s) {
+    *s = (ClassScan){.next = seen[slot], .hash = hash, .len = len, .eligible = eligible};
+    seen[slot] = s;
+  }
+  pthread_mutex_unlock(&mu);
+  return eligible;
+}
 // Only a possible picture write needs another file. Look at every word, even past s_endpgm (a branch may land there).
 // MIMG as in decode.c, including the high opcode bit. A literal that looks like a store costs only a cache miss.
 static uint32_t constReadsFlag(const void *code, size_t len) {
@@ -1333,9 +1400,7 @@ static uint32_t constReadsFlag(const void *code, size_t len) {
   return flag;
 }
 // SHADER_OPT_SHORT_PIXEL for the pixel shaders of xn_short_pixels.h, SHADER_OPT_HELPERS for those of xn_helper_pixels.h (the short form has it anyway). The game (stageEx) and the precompile must ask alike, or the game misses its cache.
-static uint32_t shortPixelFlag(ShaderStage want, const void *code, size_t len) {
-  if (want != SHADER_STAGE_PIXEL || !code || !len) return 0u;
-  const uint64_t h = gfxHash(code, len);
+static uint32_t shortPixelFlag(const void *code, size_t len, uint64_t h) {
   return constReadsFlag(code, len) | (provenOn(2) ? (uint32_t)SHADER_OPT_PROVEN_PIXEL | (xnHalfPairs(h) ? (uint32_t)SHADER_OPT_HALF_PAIRS : 0u) : 0u) | (xnShortPixel(h) ? (uint32_t)SHADER_OPT_SHORT_PIXEL : xnHelperPixel(h) ? (uint32_t)SHADER_OPT_HELPERS : 0u);
 }
 // XNATIVE_FORMAT_TABLE=1: compute programs that read or write a buffer whose format is known only at run time look the format up in a constant table (SHADER_OPT_FORMAT_TABLE). No list: the
@@ -1446,8 +1511,14 @@ static uint32_t shiftForm(ShaderStage want, const void *code, size_t len, const 
 // whoever leaves something out writes files under a name the game never asks for.
 static const XnHeavy *stageAsk(ShaderStage want, const void *code, size_t len, ShaderCompileOpts *opt) {
   if (code && len && (want == SHADER_STAGE_MESH || want == SHADER_STAGE_COMPUTE)) opt->flags |= gfxStageRouteFlagsOpts(want, gfxHash(code, len), opt);
-  opt->flags |= shortPixelFlag(want, code, len) | leanGeometryFlag(want, code, len);
-  if (want == SHADER_STAGE_PIXEL && code && len && xnShortHand(gfxHash(code, len))) opt->target_uint_mask |= SHADER_PIXEL_FORM_HAND;
+  opt->flags |= leanGeometryFlag(want, code, len);
+  if (want == SHADER_STAGE_PIXEL && code && len) {
+    const uint64_t hash = gfxHash(code, len);
+    opt->flags |= shortPixelFlag(code, len, hash);
+    if (xnShortHand(hash)) opt->target_uint_mask |= SHADER_PIXEL_FORM_HAND;
+    if (classBitsOn() && (opt->flags & SHADER_OPT_NATIVE_BIND) && !(opt->flags & SHADER_OPT_NO_MSC) &&
+        mayUseMsc(mscMode(want)) && pixelClassBits(code, len, hash)) opt->target_uint_mask |= SHADER_OPT_CLASS_BITS;
+  }
   const XnHeavy *heavy = heavyAsk(want, code, len, opt);
   opt->flags |= roundsFlag(want, code, len, opt);
   opt->target_uint_mask |= shiftForm(want, code, len, opt);
@@ -1626,6 +1697,10 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
     if (opt.flags & SHADER_OPT_GPU_TRIPWIRES) atomic_fetch_add_explicit(&g_checked_stages[0], 1, memory_order_relaxed);
     if (opt.flags & SHADER_OPT_FAULT_TRAP) atomic_fetch_add_explicit(&g_checked_stages[1], 1, memory_order_relaxed);
   }
+  if (want == SHADER_STAGE_COMPUTE && !tls_live && !d->cfg.link && wideStarted()) {
+    o->wide_flags = opt.flags;
+    o->wide_mask = opt.target_uint_mask;
+  }
   o->r = so.reflect;
   if (want == SHADER_STAGE_MESH && p && p->wide) {   // the translator widens mesh programs that store nothing and have room (mesh.c meshWide)
     xnAlarmLooked(XN_ALARM_REPLACED_AT_CREATION, 1);
@@ -1651,6 +1726,10 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
     so.nbind_slots = 0u;
   }
   if (hr == S_OK && so.msc_abi && so.msc_abi_bytes > 0u) {
+    if (record_plan && want == SHADER_STAGE_VERTEX && g_sc_ok && p->lazy && xnCarFormats(p->lazy->desc.guest_hash[0])) {
+      o->car_opt = malloc(sizeof opt);
+      if (o->car_opt) *o->car_opt = opt;
+    }
     o->msc_abi = so.msc_abi;
     o->msc_abi_bytes = so.msc_abi_bytes;
     so.msc_abi = NULL;
@@ -3193,6 +3272,7 @@ static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *
                 p->compute ? st[2].sc_hex : st[0].sc_hex);
       }
     }
+    if (p->compute) wideLater(d, h, lz->blob[2], lz->blob_len[2], &st[2], NULL, NULL, 0);
     if (p->compute) roadLater(d, h, e.guest_hash[2], lz->blob[2], lz->blob_len[2], &st[2]);
     if (p->compute) secondLater(d, h, e.guest_hash[2], lz->blob[2], lz->blob_len[2], &st[2]);
     if (out_x11) {
@@ -4087,6 +4167,7 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     snprintf(eager_x11.sc_hex, sizeof eager_x11.sc_hex, "%s", hex ? hex : "");
     have_eager_x11 = 1;
     if (!p->h) FAIL(E_INVALIDARG, "execPipeline: %s", why);
+    if (compute) wideLater(d, p->h, f->cs.pShaderBytecode, f->cs.BytecodeLength, &st[2], NULL, NULL, 0);
   }
 done:
 #undef FAIL
@@ -4488,6 +4569,10 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
     Sha s; shaInit(&s); uint32_t v = CONST_READS_VER;
     shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
   }
+  if (classBitsOn()) {   // Enabling the switch asks precompile to make the extra files.
+    Sha s; shaInit(&s); uint32_t v = CLASS_BITS_VER;
+    shaAdd(&s, "XN_CLASS:", 9); shaAdd(&s, &v, sizeof v); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
+  }
   if (farSharpOn()) { Sha s; shaInit(&s); shaAdd(&s, "XN_FAR_SHARP", 12); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig); }   // the same for the files of shiftForm
   const char *g2 = gpuc2Mode();
   if (g2 && g2[0] && strcmp(g2, "0") != 0) {
@@ -4861,7 +4946,7 @@ static pthread_once_t g_facts_once = PTHREAD_ONCE_INIT;
 //   in play    msc_bind_stage samples 14 binds of every stage in its general form and execNbLearn* keeps what held in all of them, in <cache>/learned_facts.tsv
 //   building   the shader build reads that list behind the built-in one (the first line for a shader counts) and makes the missing .st.classes files
 //   next start loadClassPipelines finds them as it finds all others; the bind checks every fact, so a wrong line costs time and never a pixel
-// Nothing is translated during play, and a changed list does not make the build start by itself: slotFactsFingerprint leaves it out.
+// A changed list does not start a build. The optional car stages can also read the list on the background worker.
 static char *g_learned; static size_t g_learned_n;   // the built-in list and the learned one behind it
 static pthread_once_t g_learned_once = PTHREAD_ONCE_INIT;
 static int learnedPath(char *out, size_t cap) {
@@ -5334,6 +5419,7 @@ static void secondLater(GfxDevice *d, ExecHandle h, uint64_t guest, const void *
   *j = (SecondJob){.exec = d->exec, .h = h, .guest = guest, .flags = st->second_flags, .mask = st->second_mask | st->second, .abi = st->msc_abi != NULL, .r = st->r, .len = len};
   memcpy(j->code, code, len);
   dispatch_async_f(g_second_queue, j, secondRun);
+  wideLater(d, h, code, len, st, NULL, NULL, 1);
 }
 
 // The road shader uses the same bindings as the general form and is translated only when the menu option is on.
@@ -5522,6 +5608,9 @@ static int wlBuildClassStage(const ShaderOutput *so, const uint8_t *code, size_t
       !so->msc_abi || so->msc_abi_bytes != sizeof(DxilAbi)) return 0;
   ShaderCompileOpts o2 = *opt;
   (void)stageAsk(so->reflect.stage, code, len, &o2);
+  const uint64_t guest = gfxHash(code, len);
+  const int car = so->reflect.stage == SHADER_STAGE_VERTEX && xnCarFormats(guest);
+  if (car) o2.target_uint_mask |= SHADER_VERTEX_FORM_ONCE;
   opt = &o2;
   char key[640], cpath[704];
   scKeyPath(mscMode(so->reflect.stage), key, so->reflect.stage, opt, code, len);
@@ -5539,8 +5628,9 @@ static int wlBuildClassStage(const ShaderOutput *so, const uint8_t *code, size_t
   FILE *f = slotFactsOpen();
   if (!f) return 0;
   VariantProof vp = {0};
-  int use = classFacts(f, classKey(so->bind_plan_hash, so->nbind_slots, gfxHash(code, len)), so->nbind_slots, so->msc_abi, &vp);
+  int use = classFacts(f, classKey(so->bind_plan_hash, so->nbind_slots, guest), so->nbind_slots, so->msc_abi, &vp);
   fclose(f);
+  if (car) use = classCarFacts(so, guest, &vp);
   if (!use) return 0;
   if (compileStage(1, code, len, opt, &vp, &spec) == SHADER_OK &&
       so->reflect.stage == spec.reflect.stage &&
@@ -5551,6 +5641,49 @@ static int wlBuildClassStage(const ShaderOutput *so, const uint8_t *code, size_t
   }
   shaderFree(&spec);
   return 0;
+}
+
+// The worker pins the pipeline and its guest code. Use the same stage key and binding checks as the precompile.
+ExecHandle gfxPsoBuildClass(GfxDevice *d, GfxPso *p, PsoClassDefer *job) {
+  const Stage *st = &job->st[0];
+  if (!p->lazy || !p->lazy->blob[0] || !st->car_opt) return 0;
+  ShaderOutput general = {.reflect = st->r, .msc_abi = st->msc_abi, .msc_abi_bytes = st->msc_abi_bytes,
+                          .bind_slots = st->bind_slots, .nbind_slots = st->nbind_slots, .bind_plan_hash = st->bind_plan_hash};
+  ShaderOutput spec = {0};
+  char path[704] = "", why[160] = "";
+  const int ready = wlBuildClassStage(&general, p->lazy->blob[0], p->lazy->blob_len[0], st->car_opt, &spec, path);
+  const char *setting = getenv("XNATIVE_CAR_FORMATS");
+  const int tell = setting && !strcmp(setting, "2");
+  if (tell) {
+    const DxilAbi *a = spec.msc_abi;
+    unsigned typed = 0;
+    for (unsigned i = 0; a && i < a->n_res_heap; i++)
+      if (a->res_heap[i].kind == DX_BIND_TYPED_SRV && a->res_heap[i].atomic_u32) typed++;
+    fprintf(stderr, "[CAR_FORMATS] guest %016llx key %016llx slots %u stage %s fixed buffers %u once %u\n",
+            (unsigned long long)job->e.guest_hash[0], (unsigned long long)classKey(st->bind_plan_hash, st->nbind_slots, job->e.guest_hash[0]),
+            st->nbind_slots, !ready ? "unavailable" : path[0] ? "built" : "cached", typed, a && (a->flags & DXIL_ABI_F_VERTEX_ONCE));
+  }
+  if (!ready) return 0;
+  ExecPipelineDesc alt = job->e;
+  alt.nb_is_specialized = EXEC_BUILD_CLASS_ASYNC;
+  alt.geometry_lib = spec.ir_bytes;
+  alt.geometry_bytes = spec.ir_len;
+  alt.geom_msc_abi = spec.msc_abi;
+  alt.geom_msc_abi_bytes = spec.msc_abi_bytes;
+  // Keep the pixel version when a full precompile also prepared that stage.
+  ShaderOutput pixel = {0};
+  if (useSlotFacts() && alt.msc_abi && loadOneClassStage(&job->st[1], &pixel)) {
+    alt.pixel_lib = pixel.ir_bytes;
+    alt.pixel_bytes = pixel.ir_len;
+    alt.msc_abi = pixel.msc_abi;
+    alt.msc_abi_bytes = pixel.msc_abi_bytes;
+  }
+  const ExecHandle h = execPipeline(d->exec, &alt, why);
+  if (!h && tell) fprintf(stderr, "[CAR_FORMATS] guest %016llx pipeline failed %s\n", (unsigned long long)job->e.guest_hash[0], why);
+  if (h && path[0]) scWrite(path, &spec);
+  shaderFree(&pixel);
+  shaderFree(&spec);
+  return h;
 }
 
 // Tests: the options under which place 0 (the game), 1 (the precompile) or 2 (its version with fixed formats) looks for this stage's file. The code needn't be a shader, nothing is found or written.
@@ -5901,6 +6034,8 @@ static void *wlWorker(void *arg) {
         const int is_cs = h->kind == 2u;
         const unsigned subst = is_cs ? 1u : ((so[0].msc_abi ? 1u : 0u) | (so[1].msc_abi ? 2u : 0u));
         if (subst && useSlotFacts()) wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, subst);
+        else if (h->kind == 0u && (subst & 1u) && xnCarFormats(e.guest_hash[0]))
+          wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, 1u);
         execReleaseAfterQueued(w->exec, ph);
         it->status = WL_COMPILED;
         it->reason[0] = '\0';
@@ -6420,6 +6555,7 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
               (unsigned long long)key, (t1 - t0) * 1e-6, (t2 - t1) * 1e-6, (t0 - p->created_ns) * 1e-6, W,
               (unsigned long long)xnProf3dFrame(), pipe_out, h, vname);
   }
+  if (p->compute) wideLater(d, h, lz->blob[2], lz->blob_len[2], &st[2], vp0, NULL, 0);
   if (p->compute) secondLater(d, h, e.guest_hash[2], lz->blob[2], lz->blob_len[2], &st[2]);
   stageFreeSlots(&st_layers);
   for (int i = 0; i < 3; i++) stageFreeSlots(&st[i]);

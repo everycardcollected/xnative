@@ -1,5 +1,6 @@
 // Compute: the entry point, what the registers start with, and what the fixed macros of the text mean.
 #include "gpuc.h"
+#include "wide.h"
 static unsigned product(const C *c) { return c->p->group[0] * c->p->group[1] * c->p->group[2]; }
 void groupMacros(C *c, Text *t) {
   const gpuProgram *p = c->p;
@@ -181,8 +182,9 @@ void computePrologue(C *c, Text *t) {
   groupMacros(c, t);
   if (c->tg64 && c->waveSplit > 1u) textAdd(t, "/* XN_WAVE_SPLIT=%u */\n", c->waveSplit);
   if (c->more.n) textAdd(t, "%s", c->more.p);
-  textAdd(t, "[[kernel, max_total_threads_per_threadgroup(%u)]] void main0(constant gpuEnv &env [[buffer(0)]], uint3 group_ [[threadgroup_position_in_grid]], uint simd_ [[thread_index_in_simdgroup]], uint sg_ [[simdgroup_index_in_threadgroup]]", room);
-  textAdd(t, ") {\n");
+  if (c->p->forms & SHADER_FORM_WIDE_TEXT) gpuWideInputs(t, room, "");
+  else textAdd(t, "[[kernel, max_total_threads_per_threadgroup(%u)]] void main0(constant gpuEnv &env [[buffer(0)]], uint3 group_ [[threadgroup_position_in_grid]], uint simd_ [[thread_index_in_simdgroup]], uint sg_ [[simdgroup_index_in_threadgroup]]", room);
+  if (!(c->p->forms & SHADER_FORM_WIDE_TEXT)) textAdd(t, ") {\n");
   if (rounds && !borrow_lds) textAdd(t, "threadgroup atomic_uint live_;\n");
   groupStart(c, t);
   if (rounds && !borrow_lds) textAdd(t, "if (sg_ == 0u && simd_ == 0u) atomic_store_explicit(&live_, %uu, memory_order_relaxed);\nthreadgroup_barrier(mem_flags::mem_threadgroup);\n", waves);

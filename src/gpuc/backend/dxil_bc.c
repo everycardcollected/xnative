@@ -1693,6 +1693,73 @@ done:
   return ok;
 }
 
+// Inspect what will actually reach the converter, including scratch and
+// synchronization introduced by the wave lowering and the loop passes.
+unsigned dxilGroupUses(const DxilMod *m) {
+  unsigned uses = m->lds_nwords ? DX_GROUP_SHARED : 0;
+  for (uint32_t b = 0; b < m->nblk; b++) {
+    const DxBlock *bb = &m->blks[b];
+    for (uint32_t k = 0; k < bb->ninst; k++) {
+      const DxInst *in = &m->insts[bb->insts[k]];
+      if (in->kind != IK_CALL) continue;
+      const DxVal *a = m->args + in->arg_off;
+      uint32_t op;
+      switch (in->op) {
+        case DX_FN_BARRIER:
+          // Mode 2 is a device fence with no group wait.
+          if (in->nargs != 2 || !lvnIsConstU32(m, a[1], &op) || op != 2) uses |= DX_GROUP_SHARED;
+          break;
+        case DX_FN_QUAD_READ_LANE_I32: case DX_FN_QUAD_OP_I32:
+        case DX_FN_SAMPLE_F32: case DX_FN_SAMPLE_BIAS_F32: case DX_FN_SAMPLE_CMP_F32: case DX_FN_CALC_LOD:
+          uses |= DX_GROUP_QUAD;
+          break;
+        case DX_FN_UNARY_F32: case DX_FN_UNARY_F16:
+          if (!lvnIsConstU32(m, a[0], &op) || (op >= 83 && op <= 86)) uses |= DX_GROUP_QUAD;
+          break;
+        case DX_FN_THREAD_ID: uses |= DX_GROUP_UNKNOWN; break;
+      }
+    }
+  }
+  return uses;
+}
+
+// Run after the last optimization. Keep the original result numbers so
+// every consumer, including the group list and TG_SIZE, stays untouched.
+int dxilWideGroups(DxilMod *m, unsigned width) {
+  if (m->oom || m->stage != DX_STAGE_CS || m->gy != 1 || m->gz != 1) return 0;
+  for (uint32_t b = 0; b < m->nblk; b++) {
+    DxBlock *bb = &m->blks[b];
+    for (uint32_t k = 0; k < bb->ninst; k++) {
+      const uint32_t id = bb->insts[k];
+      const DxInst old = m->insts[id];
+      if (old.kind != IK_CALL || (old.op != DX_FN_GROUP_ID && old.op != DX_FN_FLAT_TID_IN_GROUP)) continue;
+      const int place = old.op == DX_FN_FLAT_TID_IN_GROUP;
+      uint32_t axis = 0;
+      if (!place && (!lvnIsConstU32(m, m->args[old.arg_off + 1], &axis) || axis > 2)) return 0;
+      const DxVal a[] = {dxilConstI32(m, 93), dxilConstI32(m, axis)};  // dx.op.threadId
+      if (axis) {
+        m->insts[id].op = DX_FN_THREAD_ID;
+        m->args[old.arg_off] = a[0];
+        m->fn_used[DX_FN_THREAD_ID] = 1;
+        continue;
+      }
+      dxilSetBlock(m, b);
+      const DxVal x = dxilCall(m, DX_FN_THREAD_ID, a, 2);
+      const DxVal args[] = {x, dxilConstI32(m, m->gx)};
+      const uint32_t off = pushArgs(m, args, 2);
+      if (m->oom || x == DX_VAL_NONE) return 0;
+      // dxilCall appended the grid read. Move it just before the division.
+      memmove(bb->insts + k + 1, bb->insts + k, (bb->ninst - k - 1) * sizeof *bb->insts);
+      bb->insts[k++] = x;
+      m->insts[id] = (DxInst){.kind = IK_BINOP, .ty = DX_TY_I32, .bb = b,
+        .op = place ? DX_BIN_UREM : DX_BIN_UDIV, .arg_off = off, .nargs = 2};
+    }
+  }
+  m->fn_used[DX_FN_GROUP_ID] = m->fn_used[DX_FN_FLAT_TID_IN_GROUP] = 0;
+  m->gx = width;
+  return !m->oom;
+}
+
 int dxilSerialize(DxilMod *m, uint8_t **out_dxbc, size_t *out_len) {
   if (!m || m->oom || !out_dxbc || !out_len || m->nblk == 0u) return -1;
 

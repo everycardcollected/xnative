@@ -816,5 +816,6 @@ void gfxPsoJobFinished(GfxDevice *d, int completed);
 void gfxPsoIdleJobQueued(GfxDevice *d);
 void gfxPsoIdleJobFinished(GfxDevice *d, int completed);
 void gfxBgPsoStop(GfxDevice *d);
+void gfxWideStop(void);
 static inline int gfxSharedLinearOn(const GfxDevice *d) { return d->shared_linear; }
 #endif

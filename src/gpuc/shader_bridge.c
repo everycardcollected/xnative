@@ -2,6 +2,7 @@
 // Compiles console RDNA2 containers directly to Metal 4 .metallib bytes consuming GpuEnv (buffer 0).
 #include "compile/join.h"
 #include "compile/join_many.h"
+#include "xn_wide_groups.h"
 #include "shader.h"
 #include "gpu.h"
 #include "decode.h"
@@ -135,9 +136,17 @@ ShaderErr shaderCompileBound(const uint8_t *guest_bytes, size_t guest_len,
     snprintf(out->why, sizeof out->why, "%s", why);
     return oe == GPU_BAD ? SHADER_BAD_INPUT : SHADER_REFUSED;
   }
+  if (opts && (opts->target_uint_mask & (SHADER_FORM_WIDE | SHADER_FORM_WIDE_TEXT)) && prog.stage != GPU_COMPUTE) {
+    snprintf(out->why, sizeof out->why, "%s", xnWideName(XN_WIDE_STAGE));
+    gpuClose(&prog);
+    return SHADER_REFUSED;
+  }
   if (opts && (opts->flags & SHADER_OPT_SHORT_PIXEL) && prog.stage == GPU_PIXEL) prog.flags |= GPU_F_SHORT_PIXEL;
   if (opts && (opts->flags & SHADER_OPT_CONST_READS) && prog.stage == GPU_PIXEL) prog.flags |= GPU_F_CONST_READS;
-  if (opts && prog.stage == GPU_PIXEL) prog.forms = opts->target_uint_mask & SHADER_PIXEL_FORMS;
+  if (opts && prog.stage == GPU_PIXEL) {
+    prog.forms = opts->target_uint_mask & (SHADER_PIXEL_FORMS & ~(uint32_t)SHADER_OPT_CLASS_BITS);
+    if (opts->target_uint_mask & SHADER_OPT_CLASS_BITS) prog.flags |= GPU_F_CLASS_BITS;
+  }
   if (opts && (opts->flags & SHADER_OPT_HELPERS) && prog.stage == GPU_PIXEL) prog.flags |= GPU_F_HELPERS;
   if (opts && (opts->flags & SHADER_OPT_LEAN_GEOMETRY) && (prog.stage == GPU_VERTEX || prog.stage == GPU_MESH)) prog.flags |= GPU_F_LEAN_GEOMETRY;
   if (opts && (opts->flags & SHADER_OPT_SOFT_F64) && !(opts->flags & SHADER_OPT_NO_MSC) && prog.stage == GPU_COMPUTE) prog.flags |= GPU_F_SOFT_F64;
@@ -151,6 +160,7 @@ ShaderErr shaderCompileBound(const uint8_t *guest_bytes, size_t guest_len,
   if (opts && (opts->flags & SHADER_OPT_FORMAT_TABLE) && prog.stage == GPU_COMPUTE) prog.flags |= GPU_F_FORMAT_TABLE;
   if (opts && (opts->flags & SHADER_OPT_PROVEN) && prog.stage == GPU_COMPUTE) prog.flags |= GPU_F_PROVEN;
   if (opts && (prog.stage == GPU_COMPUTE || prog.stage == GPU_MESH)) prog.forms = opts->target_uint_mask;   // two lists of bits: SHADER_FORM_ for compute, SHADER_MESH_FORM_ for mesh
+  if (opts && variant_proof && prog.stage == GPU_VERTEX && (opts->target_uint_mask & SHADER_VERTEX_FORM_ONCE)) prog.forms = SHADER_FORM_ONCE;
   if (prog.stage == GPU_COMPUTE && (prog.forms & SHADER_FORM_JOIN)) {   // its row in xn_heavy.h asks for it; the code lies in gpuOpen's own copy
     JoinPlan plan; char no[160];
     if (joinCopies((uint32_t *)(uintptr_t)prog.code, prog.words, prog.sgprs, &plan, no)) prog.sgprs = plan.regs + 6u;

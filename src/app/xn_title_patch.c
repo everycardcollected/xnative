@@ -8,6 +8,7 @@
 #define P(id, name, what) {name, what, kEdit_##id, (uint32_t)(sizeof kEdit_##id / sizeof *kEdit_##id)}
 const XnTitlePatch xn_title_patches[] = {
     P(real_step, "real-step", "the game's clock follows frames shorter than 1/30 s"),
+    P(end_search, "end-search", "the search for a drawn object ends when the object is not there"),
 };
 #undef P
 const uint32_t xn_title_patch_count = sizeof xn_title_patches / sizeof *xn_title_patches;
@@ -31,9 +32,9 @@ static bool edit_matches(const XnTpIo *io, const XnTitlePatch *p, const XnTpEdit
   return false;
 }
 
-static bool apply_one(const XnTpIo *io, const XnTitlePatch *p) {
+static int apply_one(const XnTpIo *io, const XnTitlePatch *p) {
   for (uint32_t i = 0; i < p->nedits; i++)
-    if (!edit_matches(io, p, &p->edits[i])) return false;
+    if (!edit_matches(io, p, &p->edits[i])) return -1;
   // Last edit first: new code is in place before the jump to it, which only matters if someone adds a late apply.
   for (uint32_t i = p->nedits; i--;) {
     const XnTpEdit *e = &p->edits[i];
@@ -43,12 +44,12 @@ static bool apply_one(const XnTpIo *io, const XnTitlePatch *p) {
     for (uint32_t k = i; k < p->nedits; k++) undone &= io->write(io->ctx, p->edits[k].rva, p->edits[k].was, p->edits[k].n);
     snprintf(line, sizeof line, "%s: write failed at +0x%x, %s", p->name, e->rva, undone ? "undone" : "NOT undone");
     io->log(io->ctx, line);
-    return false;
+    return undone ? -1 : XN_TP_BROKEN;
   }
   char line[160];
   snprintf(line, sizeof line, "%s: on (%s)", p->name, p->what);
   io->log(io->ctx, line);
-  return true;
+  return 1;
 }
 
 int xnTitlePatchApply(const XnTpIo *io, const char *list) {
@@ -72,7 +73,8 @@ int xnTitlePatchApply(const XnTpIo *io, const char *list) {
   int done = 0;
   for (uint32_t i = 0; i < xn_title_patch_count; i++) {
     if (!(want >> i & 1)) continue;
-    if (!apply_one(io, &xn_title_patches[i])) return -1;
+    const int r = apply_one(io, &xn_title_patches[i]);
+    if (r < 0) return r;
     done++;
   }
   return done;

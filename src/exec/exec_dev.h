@@ -121,6 +121,7 @@ typedef struct {
   uint8_t skin;        // RT_SPLIT distinguishes the five skinning shaders.
   uint8_t parts;       // xn_live_parts.inc: such a pipeline whose vertex shader it can follow
   uint8_t wire;        // xn_wires_after.inc: the overhead wires; our translator's program draws them once it is there (wa_own)
+  uint8_t car;         // pipelines: one of kXnCarFormats (xn_lean_geometry.h), whose versions with fixed formats can be switched in a running game
   uint64_t guest_geom; // pipelines: the game's own hash of the vertex or mesh shader (ExecPipelineDesc.guest_hash[0]), the same in every build of ours; 0: not given (xn_look_marks.h)
   uint8_t boom;        // exec_boom_skip.inc: a particle job over mesh triangles, 1 counts, 2 emits; else 0
   uint8_t lamp;        // exec_lamp_turns.inc: CS_DepthCopy
@@ -130,6 +131,7 @@ typedef struct {
   void *grid_layers;   // xn_grid_layers.inc: pipelines that sort lamps into the grid: the same pipeline once more, its triangles spread over the layers of the pass (a retained MTLRenderPipelineState); else NULL
   _Atomic(void *) road_form;     // xn_road_form.inc: the pipeline with SHADER_FORM_ROAD (SMOOTH_ROAD), a retained MTLComputePipelineState; NULL: none, or not ready
   _Atomic(void *) road_job;      // xn_road_form.inc: the job that makes it, until the row first asks
+  struct WideForms *wide_forms;  // Optional wide versions of this handle's compute pipelines.
   _Atomic(void *) second_form;   // exec_form_facts.inc: a compute pipeline's form with facts, a retained MTLComputePipelineState; NULL: none, or not ready
 } ExecObject;
 enum { EXEC_PIPE_GRAPHICS = 1, EXEC_PIPE_COMPUTE, EXEC_TEXTURE };

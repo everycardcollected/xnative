@@ -1,5 +1,6 @@
 // gpuCompile: the passes in order, and the text helpers they share.
 #include "gpuc.h"
+#include "wide.h"
 #include "ir.h"
 #include "../v2/v2.h"
 #include "shader.h"
@@ -2820,7 +2821,15 @@ int gpuOnlyMark(const C *c) {
   }
   return picture;
 }
-static void textFacts(const C *c, gpuReflect *r) {
+static void textFacts(const C *c, gpuReflect *r, const char *text) {
+  if (c->p->stage == GPU_COMPUTE && (c->p->forms & SHADER_FORM_WIDE_TEXT)) {
+    const char *body = strstr(text, "[[kernel,");
+    const int exchange = strstr(text, "threadgroup_barrier(") || strstr(text, "threadgroup ") ||
+                         (body && strstr(body, "FENCE_TEX_TG"));
+    const int quad = body && (strstr(body, "quad_") || strstr(body, "dfdx(") || strstr(body, "dfdy("));
+    r->wide_refusal = gpuWideReason(c, r->group[0], c->dual, exchange, quad,
+      !body || !strstr(body, "[[thread_position_in_grid]]") || r->group[1] != 1 || r->group[2] != 1 || r->simd != 32);
+  }
   r->cs_no_1d = csNo1d(c);
   r->const_reads = gpuOnlyMark(c);
 }
@@ -2895,7 +2904,7 @@ static gpuErr gpuTranslateOptsDual(const gpuProgram *p, const gpuOptions *o, int
       char v2_why[160] = "";
       int v2_rc = gpuc2TranslateFromCtx(c, text, n, r, v2_why);
       if (v2_rc == GPU2_OK) {
-        textFacts(c, r);
+        textFacts(c, r, *text);
         freeC(c); free(c);
         return GPU_OK;
       }
@@ -2940,7 +2949,7 @@ static gpuErr gpuTranslateOptsDual(const gpuProgram *p, const gpuOptions *o, int
       assemble(c, &t);
       if (c->coherent) coherentText(&t);
       *text = t.p, *n = t.n, *r = c->r;
-      textFacts(c, r);
+      textFacts(c, r, *text);
     }
   }
   freeC(c), free(c);
@@ -3075,7 +3084,7 @@ static gpuErr gpuTranslateBoundOpts(const gpuProgram *p, const gpuOptions *o, co
       analyzeWave64Single(c, try_single && !c->tg64);
     if (!(try_single && c->needDual) && !c->dual) {
       v2_rc = gpuc2TranslateBoundFromCtx(c, vp, text, n, r, bp_out, why);
-      if (v2_rc == GPU2_OK) textFacts(c, r);
+      if (v2_rc == GPU2_OK) textFacts(c, r, *text);
     } else if (try_single && c->needDual) {
       v2_rc = GPU2_NEED_DUAL;
     }
@@ -3301,6 +3310,11 @@ static gpuErr metalSource(const gpuProgram *p, const gpuOptions *o, gpuResult *r
     e = gpuTranslateOpts(p, &eff, &text, &n, &r->reflect, r->why);
   }
   if (e) return e;
+  if (p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_WIDE_TEXT) && (r->reflect.wide_refusal || shaderGpucLookDir())) {
+    free(text);
+    snprintf(r->why, sizeof r->why, "%s", xnWideName(r->reflect.wide_refusal ? r->reflect.wide_refusal : XN_WIDE_UNKNOWN));
+    return GPU_REFUSED;
+  }
   if (gpucLightBeams(p)) {
     size_t bn = 0;
     char *beams = gpucLightBeamsText(text, n, &bn);
@@ -3393,7 +3407,10 @@ gpuErr gpuCompile(const gpuProgram *p, const gpuOptions *o, gpuResult *r) {
   memset(r, 0, sizeof *r);
   {
     gpuOptions eff = resolveGpuOptions(o);
-    if (eff.native_bind && p && (p->stage == GPU_COMPUTE || p->stage == GPU_PIXEL || p->stage == GPU_MESH || p->stage == GPU_VERTEX) && gpuc2MscEnabled(p, &eff)) {
+    // A wide copy must use the same writer as the pipeline it accompanies.
+    if (p && p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_WIDE))
+      return gpuCompileMscOnly(p, &eff, r);
+    if (eff.native_bind && p && !(p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_WIDE_TEXT)) && (p->stage == GPU_COMPUTE || p->stage == GPU_PIXEL || p->stage == GPU_MESH || p->stage == GPU_VERTEX) && gpuc2MscEnabled(p, &eff)) {
       if (gpuCompileMscOpts(p, &eff, r) == GPU_OK) return GPU_OK;
       gpuFree(r);
     }

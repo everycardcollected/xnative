@@ -1300,7 +1300,7 @@ static int canon(const CacheDesc *in, CacheDesc *d, BOOL base) {
   if (d->kind > CACHE_MESH || d->targets > 8) return 0;
   if (d->kind == CACHE_COMPUTE) {
     if (!nameOk(&d->compute)) return 0;
-    CacheDesc z = {.kind = CACHE_COMPUTE, .compute = d->compute, .indirect = !!d->indirect};
+    CacheDesc z = {.kind = CACHE_COMPUTE, .compute = d->compute, .indirect = !!d->indirect, .non_uniform = !!d->non_uniform};
     memcpy(z.group, d->group, sizeof z.group);
     *d = z;
     return 1;
@@ -1363,6 +1363,7 @@ static void keyBytes(uint32_t flags, const CacheDesc *d, BOOL base, uint8_t out[
   const CacheStage *s[5] = {&d->compute, &d->vertex, &d->fragment, &d->object, &d->mesh};
   for (int i = 0; i < 5; i++) hashStage(&h, s[i]);
   CC_SHA256_Update(&h, d->group, sizeof d->group);
+  if (d->kind == CACHE_COMPUTE && d->non_uniform) CC_SHA256_Update(&h, "XN_WIDE", 7);
   CC_SHA256_Update(&h, d->format, sizeof d->format);
   CC_SHA256_Update(&h, d->blend, sizeof d->blend);
   uint32_t t[7] = {d->targets, d->samples, d->topology, d->mapping, d->alpha_to_coverage, d->alpha_to_one, d->indirect};
@@ -1505,7 +1506,7 @@ static MTL4PipelineDescriptor *describe(XNCache *c, const CacheDesc *d, BOOL bas
   if (d->kind == CACHE_COMPUTE) {
     MTL4ComputePipelineDescriptor *p = [MTL4ComputePipelineDescriptor new];
     p.computeFunctionDescriptor = function(c, &d->compute, why);
-    p.requiredThreadsPerThreadgroup = g;
+    if (!d->non_uniform) p.requiredThreadsPerThreadgroup = g;
     p.supportIndirectCommandBuffers = icb;
 #if defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0
     if (@available(macOS 27.0, *)) {

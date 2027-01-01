@@ -20,9 +20,6 @@ enum { BOOM_MS = 20 };   // ms a frame the test may take; after that jobs run wh
                          // than the test does
 __attribute__((constructor)) static void boom_dice_env(void) { const char *v = getenv("XNATIVE_BOOM_DICE"); if (v && (*v == '0' || *v == '1')) g_xn_boom_dice = (uint32_t)(*v - '0'); }
 static struct { uint64_t near, left, untold; } g_dice;   // groups in reach, those left, jobs whose triangles or time weren't there
-static uint8_t boom_kind(uint64_t guest) {
-  switch ((uint32_t)(guest >> 32)) { case 0xf378d3d0u: return 1u; case 0x103c8dd0u: case 0x95fb86e5u: case 0xd7244eb2u: case 0xafb969c4u: return 2u; default: return 0u; }
-}
 enum { BS_EMS = 1024, BS_SLOTS = 8192, BS_WAIT = 64, BS_EMIT = 1024, BS_LATE = 8, BS_TABS = 4, BS_RUNS = 1 << 17, BS_HIST = 64 };
 static const uint64_t BS_TRUST_NS = 200000000ull, BS_GAP_NS = 150000000ull, BS_AGAIN_NS = 3000000000ull;
 typedef struct { uint64_t ib, vb, ibn, vbn; uint32_t r2, r3, r6, r7, n, fl, sk, pad; } BsKey;

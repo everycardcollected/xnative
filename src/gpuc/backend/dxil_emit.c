@@ -1,6 +1,7 @@
 // dxil_emit.c: Direct V2Func + BindPlan -> DXIL SM 6.6 -> Apple Metal Shader Converter 4.0.4 backend.
 #include "dxil_emit.h"
 #include "dxil_bc.h"
+#include "../compile/wide.h"
 #include "dxil_fmt.h"
 #include "msc_host.h"
 #include "xn_group_list.h"
@@ -282,7 +283,7 @@ enum {
   LEAN_OWN_PIXEL = 536870912, // pixel stage: LEAN_OWN's idea with the proof of alone2.c: a lane answers "does any lane need this" for itself wherever v2Alone proves that nobody can tell
   LEAN_TURNS = 4096,          // A 64-lane wave can share a mask with one barrier when no other wave uses the group.
   LEAN_TABLE = 67108864,      // compute stage: a buffer format known only at run time is looked up in a constant table (each component's place and width, the kind of number) and only the wanted components are decoded or encoded
-  LEAN_ONCE = 268435456,      // compute stage: a descriptor out of memory is worked out once for all reads through it (dxil_once.h)
+  LEAN_ONCE = 268435456,      // Share the work for reads through the same descriptor (dxil_once.h).
   LEAN_STRAIGHT = 128      // a picture read that may find no picture reads the stand-in and drops the result, without a branch
 };
 // The exact ones that make the pixel shaders of xn_short_pixels.h shortest. A program asks for them with GPU_F_SHORT_PIXEL.
@@ -308,7 +309,7 @@ static unsigned dxLeanFor(const gpuProgram *p) {
          (p->stage == GPU_COMPUTE && (p->flags & GPU_F_PROVEN) ? (unsigned)kProvenForms : 0u) |
          (p->stage == GPU_PIXEL && (p->flags & GPU_F_PROVEN) ? (unsigned)kProvenPixelForms : 0u) |
          (p->stage == GPU_COMPUTE && (p->flags & GPU_F_ROUNDS) ? (unsigned)LEAN_ROUNDS : 0u) |
-         (p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_ONCE) ? (unsigned)LEAN_ONCE : 0u) |
+         ((p->stage == GPU_COMPUTE || p->stage == GPU_VERTEX) && (p->forms & SHADER_FORM_ONCE) ? (unsigned)LEAN_ONCE : 0u) |
          (p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_OWN) ? (unsigned)LEAN_OWN : 0u) |
          (p->stage == GPU_COMPUTE && (p->flags & GPU_F_SOFT_F64) ? (unsigned)LEAN_F64 : 0u);
 }
@@ -1219,7 +1220,8 @@ static DxVal dxEmitCmp(DxEmit *e, const V2Inst *in) {
   if (op == V2_CMP_CLASS) {
     DxVal a0 = dxModOp(e, av[0], 'u', v2ModNeg(mods,0), v2ModAbs(mods,0), v2ModSext(mods,0), v2ModSel(mods,0));
     const V2Inst *k = &e->fn->insts[e->fn->def_inst[av[1]]];
-    if ((dxLean() & LEAN_CLASS) && k->kind == V2_OP_CONST && !v2ModNeg(mods,1) && !v2ModAbs(mods,1) && !v2ModSext(mods,1) && v2ModSel(mods,1) == 6) return dxClassRanges(e, a0, (uint32_t)k->imm64);
+    const int ranges = (dxLean() & LEAN_CLASS) || (tc == 'f' && e->is_pixel && (e->fn->c->p->flags & GPU_F_CLASS_BITS));
+    if (ranges && k->kind == V2_OP_CONST && !v2ModNeg(mods,1) && !v2ModAbs(mods,1) && !v2ModSext(mods,1) && v2ModSel(mods,1) == 6) return dxClassRanges(e, a0, (uint32_t)k->imm64);
     DxVal a1 = dxModOp(e, av[1], 'u', v2ModNeg(mods,1), v2ModAbs(mods,1), v2ModSext(mods,1), v2ModSel(mods,1));
     return dxCmpClassF32(e, a0, a1);
   }
@@ -10103,7 +10105,8 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
     if (tell < 0) tell = getenv("XNATIVE_HELPER_GAPS") != NULL;
     if (tell && is_pixel) { unsigned s = 0, g = gpuc2NeighbourGaps(fn, &s); fprintf(stderr, "[HELPER_GAPS] neighbours %u pictures %u, helpers %s\n", g, s, dxLean() & LEAN_HELPERS ? "asked" : "left out"); } }
 
-  if ((dxLean() & LEAN_ONCE) && p->stage == GPU_COMPUTE && !paired) e.once = once = dxOncePlan(&e, skip_inst);
+  const int vertex_once = vertex && (p->forms & SHADER_FORM_ONCE) && vp && vp->specialize == VARIANT_MSC_SLOT_CLASSES;
+  if ((dxLean() & LEAN_ONCE) && (p->stage == GPU_COMPUTE || vertex_once) && !paired) e.once = once = dxOncePlan(&e, skip_inst);
   if (once && getenv("XNATIVE_ONCE_TELL")) { unsigned r = 0, g = 0; for (uint32_t i = 0; i < once->n; i++) if (once->g[i].reads > 1u) { g++; r += once->g[i].reads; } fprintf(stderr, "[ONCE] descriptors %u of %u, reads %u\n", g, once->n, r); }
 
   // 4. Emit all live instructions in RPO order
@@ -10819,6 +10822,9 @@ emit_half:
       dxFail(&e, "unsupported class variant flags"); goto cleanup;
     }
     local_abi.flags |= DXIL_ABI_F_SLOT_CLASSES;
+    if (vertex_once && once) {
+      for (uint32_t i = 0; i < once->n; i++) if (once->g[i].made) local_abi.flags |= DXIL_ABI_F_VERTEX_ONCE;
+    }
   }
 
   for (unsigned k = 0; k < e.ms_ngates; ++k) {
@@ -10849,6 +10855,16 @@ emit_half:
     (void)dxilLocalCse(e.m, NULL);   // Allocation failure leaves the module unchanged.
     if (is_pixel && ((p->flags & GPU_F_HALF_PAIRS) || getenv("XNATIVE_HALVES"))) {   // XNATIVE_HALVES (measurements): 1 in any pixel program, 2 also tells how many
       const int n = dxilSplitHalves(e.m); if (getenv("XNATIVE_HALVES") && atoi(getenv("XNATIVE_HALVES")) > 1) fprintf(stderr, "[HALVES] %d\n", n);
+    }
+    if (p->stage == GPU_COMPUTE && (p->forms & SHADER_FORM_WIDE)) {
+      const unsigned uses = dxilGroupUses(e.m);
+      const XnWideReason reason = gpuWideReason(fn->c, flat_n, paired,
+        fn->uses_lds || fn->uses_barriers || (uses & DX_GROUP_SHARED),
+        fn->uses_quads || (uses & DX_GROUP_QUAD), uses & DX_GROUP_UNKNOWN);
+      if (reason) { dxFail(&e, "%s", xnWideName(reason)); goto cleanup; }
+      if (!dxilWideGroups(e.m, XN_WIDE_THREADS)) { dxFail(&e, "%s", xnWideName(XN_WIDE_UNKNOWN)); goto cleanup; }
+      // local_abi.gx stays the original width. It describes the console dispatch.
+      flat_n = XN_WIDE_THREADS;
     }
     int rc = dxilSerialize(e.m, &dxbc, &dxbc_len);
     if (rc != 0) { dxFail(&e, "dxilSerialize failed %d", rc); goto cleanup; }

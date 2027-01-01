@@ -62,6 +62,7 @@ typedef struct {
   uint32_t mapping;              // MTL4LogicalToPhysicalColorAttachmentMappingState
   uint32_t alpha_to_coverage, alpha_to_one;
   uint32_t indirect;             // indirect command buffer support
+  uint32_t non_uniform;          // Compute groups can be short at the end of the grid.
 } CacheDesc;
 
 typedef struct {

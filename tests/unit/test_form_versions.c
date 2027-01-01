@@ -82,7 +82,11 @@ static uint64_t form(gpuStage stage, uint32_t flags, unsigned programs, unsigned
     pieces(0, 3 + (int)rnd(5));
     if (stage == GPU_MESH) { c[n++] = 0xf8000941u; c[n++] = 6u; }
     if (stage == GPU_COMPUTE && (flags & GPU_F_PROVEN) && k % 8u == 0u && n < 400u) sorted();
-    if (stage == GPU_PIXEL && flags == GPU_F_PROVEN && k % 4u == 0u && n < 400u) rowTwice();
+    if (stage == GPU_PIXEL && (flags & ~GPU_F_CLASS_BITS) == GPU_F_PROVEN && k % 4u == 0u && n < 400u) rowTwice();
+    if (stage == GPU_PIXEL && (flags & GPU_F_CLASS_BITS) && k % 4u == 1u) {
+      c[n++] = 0xd4880000u | VCC; c[n++] = V | 255u << 9; c[n++] = 0x1f8u;   // Test the class of the pixel position against a fixed mask.
+      c[n++] = vop2(1, 1, 128, 1);
+    }
     if (stage == GPU_COMPUTE) store(1); else { c[n++] = stage == GPU_PIXEL ? 0xf800180fu : 0xf80008cfu; c[n++] = 0x01010101u; }
     c[n++] = 0xbf810000u; if (n > 512u) abort();
     memcpy(g_big, c, n * 4u);
@@ -102,15 +106,45 @@ static const struct { const char *name; gpuStage stage; uint32_t flags; } F[] = 
   {"usual compute", GPU_COMPUTE, 0}, {"usual pixel", GPU_PIXEL, 0}, {"usual mesh", GPU_MESH, 0}, {"usual vertex", GPU_VERTEX, 0},
   {"PROVEN_VER", GPU_COMPUTE, GPU_F_PROVEN}, {"ROUNDS_VER", GPU_COMPUTE, GPU_F_ROUNDS}, {"F64_VER", GPU_COMPUTE, GPU_F_SOFT_F64}, {"FORMAT_TABLE_VER", GPU_COMPUTE, GPU_F_FORMAT_TABLE}, {"GROUP_LIST_VER", GPU_COMPUTE, GPU_F_GROUP_LIST},
   {"PROVEN_PIXEL_VER", GPU_PIXEL, GPU_F_PROVEN}, {"HALF_PAIRS_VER", GPU_PIXEL, GPU_F_PROVEN | GPU_F_HALF_PAIRS}, {"SHORT_VER", GPU_PIXEL, GPU_F_SHORT_PIXEL}, {"HELPERS_VER", GPU_PIXEL, GPU_F_HELPERS},
+  {"CLASS_BITS_VER", GPU_PIXEL, GPU_F_PROVEN | GPU_F_CLASS_BITS},
   {"ALONE_VER", GPU_MESH, GPU_F_ALONE}, {"QUAD_VER", GPU_MESH, GPU_F_QUAD_MESH}, {"LEAN_VER", GPU_MESH, GPU_F_MESH_FORMAT}, {"WIDE_VER", GPU_VERTEX, GPU_F_CONSERVATIVE}, {"GRID_LAYERS_VER", GPU_VERTEX, GPU_F_CONSERVATIVE | GPU_F_GRID_LAYERS},
 };
 enum { NF = sizeof F / sizeof *F, PROGRAMS = 300 };
 static long number(const char *src, const char *name) {   // "enum { ... NAME = 12u"
   char pat[64]; const int l = snprintf(pat, sizeof pat, " %s = ", name); const char *p = strstr(src, pat); return p ? strtol(p + l, NULL, 10) : -1;
 }
+static int scanClass(void) {
+  static const struct { const char *name; GpuClassTests want; uint32_t code[6]; } cases[] = {
+    {"VOP3 literal", {1, 1, 1}, {0xd488006au, V | 255u << 9, 0x1f8u, 0xbf810000u}},
+    {"VOP3 cmpx inline", {1, 1, 1}, {0xd498007eu, V | 130u << 9, 0xbf810000u}},
+    {"VOP3 register", {1, 0, 0}, {0xd488006au, V | (V + 1u) << 9, 0xbf810000u}},
+    {"VOP3 modified mask", {1, 1, 0}, {0xd488026au, V | 130u << 9, 0xbf810000u}},
+    {"SDWA cmpx inline", {1, 1, 1}, {0x7d3000f9u | 130u << 9, 0x86060000u, 0xbf810000u}},
+    {"SDWA mask slice", {1, 1, 0}, {0x7d1000f9u | 130u << 9, 0x85060000u, 0xbf810000u}},
+    {"VOPC moved literal", {1, 1, 1}, {0x7e0402ffu, 0x1f8u, 0x7d100500u, 0xbf810000u}},
+    {"opcode in a literal", {0, 0, 0}, {0xbe8003ffu, 0xd488006au, 0xbf810000u}},
+    {"after the end", {0, 0, 0}, {0xbf810000u, 0xd488006au, V | 130u << 9, 0xbf810000u}},
+    {"branch to class test", {1, 1, 1}, {0xbf820001u, 0xbf810000u, 0xd488006au, V | 130u << 9, 0xbf810000u}},
+    {"branch past the move", {1, 0, 0}, {0xbf820002u, 0x7e0402ffu, 0x1f8u, 0x7d100500u, 0xbf810000u}},
+  };
+  int bad = 0;
+  for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+    const gpuProgram p = {.stage = GPU_PIXEL, .code = cases[i].code, .words = sizeof cases[i].code / sizeof *cases[i].code};
+    GpuClassTests got;
+    char why[160];
+    if (gpuClassTests(&p, &got, why) == GPU_OK && got.tests == cases[i].want.tests &&
+        got.constant == cases[i].want.constant && got.eligible == cases[i].want.eligible) continue;
+    printf("class scan %s: %u tests, %u constant, %u eligible   WRONG %s\n", cases[i].name, got.tests, got.constant, got.eligible, why);
+    bad++;
+  }
+  printf("class scan: %zu shaders, %d wrong\n", sizeof cases / sizeof *cases, bad);
+  return bad != 0;
+}
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "--class-scan")) return scanClass();
   setenv("XNATIVE_GPUC2", "1", 1); setenv("XNATIVE_MSC_CS", "1", 1); setenv("XNATIVE_MSC_MESH", "1", 1); setenv("XNATIVE_MSC_PS", "1", 1); setenv("XNATIVE_MSC_VS", "1", 1);
-  const char *mode = argc > 3 ? argv[3] : ""; if (argc < 3) { printf("test_form_versions gfx_pso.c form_versions.txt [--write|--neg]\n"); return 2; }
+  const char *mode = argc > 3 ? argv[3] : ""; if (argc < 3) { printf("test_form_versions gfx_pso.c form_versions.txt [--write|--neg], or test_form_versions --class-scan\n"); return 2; }
+  if (scanClass()) return 1;
   gpuc2DxilBlobTap = blob; unsigned wrote[NF]; uint64_t h[NF];
   if (!strcmp(mode, "--neg")) {
     unsigned w, seen = 0; const uint64_t was = form(GPU_MESH, GPU_F_ALONE, PROGRAMS, &w), again = form(GPU_MESH, GPU_F_ALONE, PROGRAMS, &w);

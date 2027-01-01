@@ -13,8 +13,10 @@
 #include "../gfx/gfx_read_hold.h"
 #include "cache.h"
 #include "row_join.h"
+#include "xn_lean_geometry.h"
 #include "xn_same_staged.h"
 #include "exec_dev.h"
+#include "exec_wide_groups.h"
 #include "xn_picture.h"
 #include "xn_pub_tex.h"
 static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_stores & XN_STAGE_STORES_KNOWN) || (o->stage_stores & XN_STAGE_STORES_MEM) != 0u; }
@@ -39,6 +41,7 @@ static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_s
 #include "exec_rp_keep.h"
 #include "exec_ind_plan.h"
 #include "exec_bar_defer.h"
+#include "exec_wide_check.h"
 #include "exec_bd_tex.h"
 #include "exec_bd_co.h"   // BAR_DEFER x CULL_OVERLAP composition
 #include "exec_rb_slots.h"
@@ -255,7 +258,26 @@ typedef struct {
 enum { RT_SUB_TLAS_BUILD = 0, RT_SUB_TLAS_REFIT, RT_SUB_BLAS, RT_SUB_COMPACT, RT_SUB_N };
 typedef struct { uint32_t tlas_build, tlas_refit, tlas_inst, blas_batch, blas_build, blas_refit, pairs, compact, compacted, queries, copies, untimed; } RtSubCnt;
 typedef struct { uint32_t t0, t1; uint8_t cat, ok; } RtSubRec;
+// The upload arena holds this list until the command buffer's feedback.
+typedef struct WideSample {
+  union { XnWcResult value; uint8_t block[256]; } result[WC_MODES];
+  struct WideSample *next;
+  XnWcRow *row;
+  uint32_t words, modes;
+} WideSample;
+@interface WideCheck : NSObject { @public
+  XnWcBook book;
+  id<MTLBuffer> copies;
+  id<MTL4ArgumentTable> table;
+  id<MTLComputePipelineState> compare, first;
+  _Atomic int ready;
+  BOOL registered, reported;
+} @end
+@implementation WideCheck
+- (void)dealloc { xnWcFree(&book); }
+@end
 @interface ExecFrame : NSObject { @public // what one ticket writes
+  WideSample *wideSamples;
   uint64_t ticket, submit_ns, allocatorBytes, idleNs; BOOL allocatorNew; uint32_t heap_hw; id<MTL4CommandAllocator> allocator; id<MTL4CommandBuffer> commands; ExecChunks *upload, *scratch; id<MTL4ArgumentTable> tables[5];
   ExecChunks *retired;   // export step: lane image chunks retired while this ticket was encoded (freed at its end)
   id<MTLBuffer> status; NSMutableData *slots; ExecTime *times; uint32_t ntimes, room;
@@ -481,6 +503,8 @@ _Static_assert(XN_HW0_CONTIG_CAP == EXEC_FLIGHT, "exec_hw_contig.h ring capacity
 
 struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
 @interface ExecMetal : NSObject { @public
+  WideCheck *wideCheck;
+  os_unfair_lock wideCheckLock;
   _Atomic uint64_t heldSpecCs, heldSpecGfx;
   Exec *e; Mem *mem; ExecConfig c; id<MTLDevice> device; id<MTL4CommandQueue> queue, shows; id<MTLSharedEvent> showEvent; uint64_t showSignaled; ExecHwQueue *hw[EXEC_HW_QUEUES]; uint32_t nHw, curHw; Cache *cache; XnLedger *ledger; dispatch_queue_t ends, finishQ, display; XnMetalLock *lock; pthread_mutex_t pool_lock, scaler_lock;
   id<MTLTexture> fxFinite[8];
@@ -1124,7 +1148,16 @@ static inline void memo_sampler_bump(__unsafe_unretained ExecMetal *d) { atomic_
 // XNATIVE_FIXED_SHADERS=0 switches the class specs (.st.classes) off, and a control script may do so in a running game ("set
 // FIXED_SHADERS 0"), to compare both in one run: every draw and dispatch looks. Off, the base is bound first and the spec stays its class repair.
 uint32_t g_xn_fixed_shaders = 1u;
-// READY_AT_FRAME (exec_ready_at_frame.h): 1 a further version of a pipeline counts from the start of a picture, 0 from the moment it is ready. XNATIVE_READY_AT_FRAME is the start value.
+// Only the start value allows the background work. The control switch
+// can then change which pipeline runs without discarding any of them.
+uint32_t g_xn_wide_start, g_xn_wide_groups, g_xn_wide_check;
+static _Atomic uint32_t g_wide_picture;
+__attribute__((constructor)) static void wide_env(void) {
+  const char *v = getenv("XNATIVE_WIDE_GROUPS");
+  g_xn_wide_start = v && (!strcmp(v, "1") || !strcmp(v, "2")) ? (uint32_t)(v[0] - '0') : 0u;
+  g_xn_wide_groups = g_xn_wide_start != 0u;
+}
+// READY_AT_FRAME (exec_ready_at_frame.h) holds new pipelines until the next picture.
 uint32_t g_xn_ready_at_frame = 1u;
 __attribute__((constructor)) static void ready_env(void) { const char *v = getenv("XNATIVE_READY_AT_FRAME"); if (v && (*v == '0' || *v == '1') && !v[1]) g_xn_ready_at_frame = (uint32_t)(*v - '0'); }
 static uint32_t g_ready_pic;                          // encoding thread: this picture's number, 0 while the switch is off and before the first present
@@ -1134,6 +1167,7 @@ static void ready_present(void) {                     // encoding thread, a pict
   if (!__atomic_load_n(&g_xn_ready_at_frame, __ATOMIC_RELAXED)) { g_ready_pic = 0u; return; }
   if (!++n) n = 1u;
   g_ready_pic = n; g_ready_pics++;
+  if (g_xn_wide_start) atomic_store_explicit(&g_wide_picture, n, memory_order_release);
 }
 static void ready_summary(void) {
   if (g_ready_pics) fprintf(stderr, "[READY_AT_FRAME] %llu pictures; draws and dispatches that kept their version to the end of the picture although a newer one was ready: fixed formats %llu, facts %llu, copies %llu\n",
@@ -1184,6 +1218,20 @@ static void text_report(void) {
   fprintf(stderr, "[TEXT_FACTS] drawn with facts %llu, without %llu\n", (unsigned long long)g_text_drawn, (unsigned long long)g_text_other);
   for (int i = 0; i < 64 && g_text_uses[i].req; i++)
     fprintf(stderr, "[TEXT_FACTS] plan %016llx: facts held %llu of %llu\n", (unsigned long long)g_text_uses[i].plan, (unsigned long long)g_text_uses[i].held, (unsigned long long)g_text_uses[i].asked);
+}
+// XNATIVE_CAR_FORMATS, "set CAR_FORMATS 0|1": the cars' versions with fixed formats (kXnCarFormats). Encoding thread: what their draws got. With
+// XNATIVE_CAR_FORMATS=2 a line every 300 pictures.
+uint32_t g_xn_car_formats = 1u;
+enum { CAR_FIXED, CAR_OFF, CAR_NONE, CAR_LATE, CAR_REST, CAR_REFUSED, CAR_WAYS };
+static struct { uint64_t n[CAR_WAYS]; uint32_t pic, tell; } g_car;
+static __attribute__((noinline)) void car_note(int way, uint32_t pic) {
+  g_car.n[way]++;
+  if (!g_car.tell) { const char *t = getenv("XNATIVE_CAR_FORMATS"); g_car.tell = t && atoi(t) == 2 ? 2u : 1u; g_car.pic = pic; }
+  if (g_car.tell != 2u || pic - g_car.pic < 300u) return;
+  fprintf(stderr, "[CAR_FORMATS] %u pictures, draws with fixed formats %llu, general: switched off %llu, not ready %llu, came this picture %llu, resting %llu, refused at the bind %llu\n",
+          pic - g_car.pic, (unsigned long long)g_car.n[CAR_FIXED], (unsigned long long)g_car.n[CAR_OFF], (unsigned long long)g_car.n[CAR_NONE],
+          (unsigned long long)g_car.n[CAR_LATE], (unsigned long long)g_car.n[CAR_REST], (unsigned long long)g_car.n[CAR_REFUSED]);
+  memset(g_car.n, 0, sizeof g_car.n); g_car.pic = pic;
 }
 static inline const VariantProof *text_req(const ExecNbPipeState *st, int stage) {
   return st && __builtin_expect(st->text_req[stage] != NULL, 0) && __atomic_load_n(&g_xn_text_facts, __ATOMIC_RELAXED) ? st->text_req[stage] : NULL;
@@ -4741,6 +4789,7 @@ static void rt_shader_summary(void) {   // at the end of a run
 #include "exec_lane_order.inc"
 #include "xn_road_form.inc"
 #include "exec_form_facts.inc"
+#include "exec_wide_groups.inc"
 static inline void set_compute_pipe(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCommandEncoder> e, id<MTLComputePipelineState> p) {
   const void *raw = (__bridge const void *)p;
   if (d->boundComputePipe != raw) {
@@ -4748,6 +4797,7 @@ static inline void set_compute_pipe(__unsafe_unretained ExecMetal *d, id<MTL4Com
     d->boundComputePipe = raw;
   }
 }
+#include "exec_wide_check.inc"
 static void kernel(__unsafe_unretained ExecMetal *d, id<MTLComputePipelineState> p, const uint64_t *at, int n, MTLSize grid) {
   uint32_t kid_all = (p == d->transfer4444) ? 12u : (p == d->over) ? 1u : (p == d->fill) ? 2u : (p == d->bytes) ? 3u :
                      (p == d->clock) ? 4u : (p == d->binary) ? 5u : (p == d->blit2d) ? 6u :
@@ -7242,6 +7292,8 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
                 (unsigned long long)t, err_short(err_main, b0, sizeof b0), err_short(err_prefix, b1, sizeof b1));
       }
     }
+    // Read the check before publishing completion or recycling the upload chunks.
+    if (__builtin_expect(f->wideSamples != NULL, 0)) wide_check_done(d, f, !err_main && !err_prefix && !n);
     double gpu_ms = (!text && r.GPUStartTime > 0.0 && r.GPUEndTime > r.GPUStartTime) ? (r.GPUEndTime - r.GPUStartTime) * 1e3 : 0.0;
     if (__builtin_expect(g_xn_levels_check, 0)) wait_count_ended(t, gpu_ms > 0.0 ? (prefix_start > 0.0 ? prefix_start : r.GPUStartTime) : 0.0, gpu_ms > 0.0 ? r.GPUEndTime : 0.0);
     if (gpu_ms > 0.0 && f->lvCommit > 0.0) gfxReadHoldJob(f->lvCommit, r.GPUStartTime);
@@ -7914,6 +7966,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
   }
   double vm_com_t0 = __builtin_expect(pp_vm, 0) ? CACurrentMediaTime() : 0.0;
   starve_stamp_commit(f);
+  const BOOL checked_wide = f->wideSamples != NULL;
   const id<MTL4CommandBuffer> list[] = {f->commands}; [hq->queue commit:list count:1 options:o];
   xnWtMark(XN_WT_COMMIT, commit_ticket, commit_hw, 0, 0);
   {   // commit crumb
@@ -7937,6 +7990,12 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     } else {
       [hq->queue signalEvent:hq->event value:commit_ticket];
       hq->signaled_ev = commit_ticket;
+      if (__builtin_expect(checked_wide, 0)) {
+        // Keep later tickets on every other queue behind the full replay.
+        uint64_t after[EXEC_HW_QUEUES] = {0};
+        after[commit_hw] = commit_ticket;
+        for (unsigned q = 0; q < d->nHw; q++) if (q != commit_hw) hw_emit_waits(d, q, after);
+      }
     }
   }
   execCommitEnd(d->e);
@@ -8980,11 +9039,13 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           kept_spec = spec;
           spec = NULL;
         }
+        int car_way = spec ? CAR_REFUSED : CAR_NONE;
+        if (__builtin_expect(o->car, 0) && spec && !__atomic_load_n(&g_xn_car_formats, __ATOMIC_RELAXED)) { kept_spec = spec; spec = NULL; car_way = CAR_OFF; }
         const ExecObject *const class_tried = spec && (((spec->geom_msc_abi ? ((const DxilAbi *)spec->geom_msc_abi)->flags : 0u) | (spec->msc_abi ? ((const DxilAbi *)spec->msc_abi)->flags : 0u)) &
                                                        DXIL_ABI_F_SLOT_CLASSES) ? spec : NULL;
-        if (class_tried && !execNbClassTry(st, g_ready_pic)) { kept_spec = spec; spec = NULL; }   // given up for now; still there for a draw o cannot bind
+        if (class_tried && !execNbClassTry(st, g_ready_pic)) { kept_spec = spec; spec = NULL; car_way = CAR_REST; }   // given up for now; still there for a draw o cannot bind
         const BOOL too_new = st && !execNbSpecInTime(st, g_ready_pic) && spec;
-        if (too_new) { kept_spec = spec; spec = NULL; g_ready_held[0]++; }   // it came during this picture: the same
+        if (too_new) { kept_spec = spec; spec = NULL; g_ready_held[0]++; car_way = CAR_LATE; }   // it came during this picture: the same
         const VariantProof *const treq = !o->msc_abi && o->npixel_bind_slots ? text_req(st, 1) : NULL;
         const ExecObject *text_pipe = NULL;
         if (treq && execNbTextNow(st, g_ready_pic) && spec) spec = NULL;   // the version with facts has the plain vertex stage
@@ -9097,6 +9158,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
         if (spec && spec == class_tried && (spec_has_geom || spec_has_ps)) xnClassSaw(&st->class_tries, geom_spec || ps_spec);   // one stage of two is still worth it
         if (!ok_draw) d->mscLast1dUavCount = saved_1d_uav;
         specialized = (spec != NULL) && (!spec_has_geom || geom_spec) && (!spec_has_ps || ps_spec) && (geom_spec || ps_spec);
+        if (__builtin_expect(o->car, 0)) car_note(specialized && geom_spec ? CAR_FIXED : car_way, g_ready_pic);
         if (o->geom_msc_abi) {
           if (mesh) {
             if (ok_draw) d->mscMeshHits++;
@@ -10795,6 +10857,7 @@ static void fg_gate_report(__unsafe_unretained ExecMetal *d) {
 // Phase 1-B: 300-frame periodic heartbeat summaries on present (exec thread only, lock-free relaxed reads, < 5 us).
 static void hb_on_present(__unsafe_unretained ExecMetal *d) {
   ready_present();
+  if (g_xn_wide_start) xnWidePresent(&g_wide_stats, __atomic_load_n(&g_xn_wide_groups, __ATOMIC_RELAXED));
   const uint64_t f = ++d->hbPresentCount;
   if (__builtin_expect(f % XN_HB_EVERY != 0u, 1)) return;
   char buf[512];
@@ -15852,9 +15915,8 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     uint32_t g0 = o->guest_group[0] ? o->guest_group[0] : o->group[0];
     uint32_t g1 = o->guest_group[1] ? o->guest_group[1] : o->group[1];
     uint32_t g2 = o->guest_group[2] ? o->guest_group[2] : o->group[2];
-    n = MTLSizeMake((NSUInteger)(((uint64_t)c[0] + g0 - 1ull) / g0),
-                    (NSUInteger)(((uint64_t)c[1] + g1 - 1ull) / g1),
-                    (NSUInteger)(((uint64_t)c[2] + g2 - 1ull) / g2));
+    n = MTLSizeMake(xnGroupsForThreads(c[0], g0), xnGroupsForThreads(c[1], g1),
+                    xnGroupsForThreads(c[2], g2));
   } else {
     n = MTLSizeMake(c[0], c[1], c[2]);
   }
@@ -16338,7 +16400,23 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   }
   const uint32_t alt_group = shader_alt_lanes((__bridge void *)pso, usual_pso, use_o->shader_alt[0]);
   if (__builtin_expect(alt_group != 0u, 0)) g = MTLSizeMake(alt_group & 255u, alt_group >> 8 & 255u, alt_group >> 16 & 255u);
-  set_compute_pipe(d, e, pso);
+  // Every observer keeps the original counts, group size and form.
+  uint32_t wide_threads = 0;
+  void *wide = NULL;
+  if (__builtin_expect(__atomic_load_n(&g_xn_wide_groups, __ATOMIC_RELAXED) != 0, 0) && (!ind || clamped_args)) {
+    // Time all choices and only the wide pipeline sets. Keep the usual
+    // pipeline set and the accounting itself outside this interval.
+    const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    XnWideDispatch why = xnWideJob(ind, t_bl.bytes != 0, o->boom, thr, c, o->guest_group, o->group,
+                                  o->wave_split > 1 || use_o->wave_split > 1, alt_group != 0,
+                                  g.width == use_o->group[0] && g.height == 1 && g.depth == 1);
+    if (why == XN_WIDE_RUN) why = wide_pick(use_o, (__bridge void *)pso, (uint32_t)n.width, &wide_threads, &wide);
+    if (wide) set_compute_pipe(d, e, (__bridge id<MTLComputePipelineState>)wide);
+    const uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    xnWideCount(&g_wide_stats, o->wide_forms ? &o->wide_forms->row : NULL, o->facts_guest[1], why,
+                (uint32_t)n.width, (uint32_t)n.height, (uint32_t)n.depth, elapsed);
+  }
+  if (!wide) set_compute_pipe(d, e, pso);
   if ((d->curHw == 1u || o->part || g_xn_stall_look) && (!ind || clamped_args)) hn_note(s, x, o, b, d->f->ticket, op, ind != 0, t_bl.bytes);   // exec_hang_names.inc
   uint32_t hm = UINT32_MAX;   // exec_hang_marks.inc
   if (__builtin_expect(o->hang_mark && g_xn_hang_marks, 0) && (!ind || clamped_args)) {
@@ -16350,6 +16428,12 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       return;
     }
     [e dispatchThreadgroupsWithIndirectBuffer:clamped_args threadsPerThreadgroup:g];
+  } else if (wide) {
+    if (!__builtin_expect(__atomic_load_n(&g_xn_wide_check, __ATOMIC_RELAXED) != 0, 0) ||
+        !wide_check_dispatch(d, e, o->facts_guest[1], bd_t ? &bd_coll : NULL,
+                             (o->stage_stores | use_o->stage_stores) & XN_STAGE_STORES_IMG,
+                             pso, (__bridge id<MTLComputePipelineState>)wide, n, g, wide_threads))
+      [e dispatchThreads:MTLSizeMake(wide_threads, n.height, n.depth) threadsPerThreadgroup:MTLSizeMake(XN_WIDE_THREADS, 1, 1)];
   } else {
     MTLSize mn = n;
     if (o->wave_split > 1u) mn.depth *= (NSUInteger)o->wave_split;
@@ -21952,6 +22036,7 @@ static void t_drop_body(void *self, ExecObject *o) { D;
   void *raw_lin = o->lin; o->lin = NULL;   // given back after every ticket that may still name it (below)
   void *raw_m2  = (!o->view) ? o->msc_m2 : NULL; o->msc_m2 = NULL;
   void *raw_state = o->state; o->state = NULL;
+  WideForms *wide = o->wide_forms; o->wide_forms = NULL;
   void *raw_bslots = o->bind_slots; o->bind_slots = NULL; o->nbind_slots = 0u;
   void *raw_gslots = o->geom_bind_slots; o->geom_bind_slots = NULL; o->ngeom_bind_slots = 0u;
   void *raw_pslots = o->pixel_bind_slots; o->pixel_bind_slots = NULL; o->npixel_bind_slots = 0u;
@@ -22004,6 +22089,8 @@ static void t_drop_body(void *self, ExecObject *o) { D;
     d->lvStat.kept_young++;
     if (x) [d->kept addObject:x];
     if (m2) [d->kept addObject:m2];
+    for (int i = 0; wide && i < 2; i++)   // the GPU may still run the large forms too
+      if (wide->slot[i].pipe) [d->kept addObject:(__bridge id)wide->slot[i].pipe];
   } else {
     if (o->kind == EXEC_TEXTURE && !o->view && x) {
       xnLedgerRemoveMtl(d->ledger, x);
@@ -22016,6 +22103,7 @@ static void t_drop_body(void *self, ExecObject *o) { D;
     }
   }
   [d->lock unlock];
+  wide_free(wide);
   if (defer_cancel) {
     DematRetireCtx *ctx = calloc(1, sizeof *ctx);
     if (ctx) {
@@ -25070,6 +25158,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   const BOOL marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;
   o.parts = marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
   o.wire = x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && x->geom_msc_abi;   // whether our program fits it is asked at each draw (wa_own): that program may be finished later than this pipeline
+  o.car = !x->compute_lib && !x->mesh && xnCarFormats(x->guest_hash[0]);
   o.guest_geom = x->compute_lib ? 0ull : x->guest_hash[0];   // xn_look_marks.h: which vertex shader of the game this is
 
   // Content-hashed sharded Metal 4 pipeline cache (ignores caller-supplied x->key).
@@ -25077,7 +25166,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   if (x->compute_lib) {
     o.rt_shader = (uint8_t)xnRtShaderIndex(x->guest_hash[2]);
     o.skin = skin_kind(x->guest_hash[2]);
-    o.boom = boom_kind(x->guest_hash[2]);
+    o.boom = xnBoomKind(x->guest_hash[2]);
     o.part = hnPart(x->guest_hash[2]);
     o.hang_mark = hmShader(x->guest_hash[2]);   // exec_hang_marks.inc
     o.lamp = lamp_kind(x->guest_hash[2]);
@@ -25121,7 +25210,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   CacheOutcome co = CACHE_OUTCOME_FAIL;
   const char *gate = x->nb_is_specialized ? xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES) : NULL;
   const char *fill = getenv("XNATIVE_CLASSES_BUILD");   // 1: a test game compiles the pipelines its cache lacks instead of leaving the version with fixed formats out
-  int cached = gate && !strcmp(gate, "cached") && !(fill && !strcmp(fill, "1")) &&
+  int cached = gate && !strcmp(gate, "cached") && x->nb_is_specialized != EXEC_BUILD_CLASS_ASYNC && !(fill && !strcmp(fill, "1")) &&
                ((x->msc_abi && x->msc_abi_bytes == sizeof(DxilAbi) && (((const DxilAbi *)x->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)) ||
                 (x->geom_msc_abi && x->geom_msc_abi_bytes == sizeof(DxilAbi) && (((const DxilAbi *)x->geom_msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)));
   if (x->compute_lib) o.form = form_row(x->guest_hash[2]);
@@ -25241,7 +25330,8 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     }
   }
   [d->lock lock]; d->statLivePipes++; [d->lock unlock];
-  ExecHandle h = add(d, pipe, state, o); if (!h) { free(o.bind_slots); free(o.geom_bind_slots); free(o.pixel_bind_slots); free(o.nb_state); free(o.msc_abi); free(o.msc_const_samp_ids); free(o.geom_msc_abi); free(o.geom_msc_const_samp_ids); NO_("no more handles"); }
+  if (g_xn_wide_start && x->compute_lib && (g_xn_wide_start > 1u || xnWideGains(x->guest_hash[2]))) o.wide_forms = calloc(1, sizeof *o.wide_forms);
+  ExecHandle h = add(d, pipe, state, o); if (!h) { free(o.wide_forms); free(o.bind_slots); free(o.geom_bind_slots); free(o.pixel_bind_slots); free(o.nb_state); free(o.msc_abi); free(o.msc_const_samp_ids); free(o.geom_msc_abi); free(o.geom_msc_const_samp_ids); NO_("no more handles"); }
   if (__builtin_expect(atomic_load_explicit(&d->capRetain, memory_order_acquire), 0)) {
     CapPipeRec rec = {.handle = h, .desc = *x, .key32 = o.key32};
     if (x->geometry_lib && x->geometry_bytes) { rec.geom = malloc(x->geometry_bytes); if (rec.geom) memcpy(rec.geom, x->geometry_lib, x->geometry_bytes); }
@@ -26104,7 +26194,8 @@ static void msc_report(__unsafe_unretained ExecMetal *d) {
   }
 }
 static void exit_reports(__unsafe_unretained ExecMetal *d, int report_scene, int drained) {
-  shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
+  wide_check_summary(d);
+  shader_alt_summary(); wide_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
   if (report_scene) execRtSceneSummary(d->rt, drained);
   rt_shader_summary();
   held_spec_summary(d);
@@ -26984,6 +27075,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   for (uint32_t h = 0; h < EXEC_HW_QUEUES; h++) atomic_store_explicit(&d->hwQueueFailedClosed[h], 0, memory_order_relaxed);
   d->recLock = OS_UNFAIR_LOCK_INIT;
   d->hw0ContigLock = OS_UNFAIR_LOCK_INIT;
+  d->wideCheckLock = OS_UNFAIR_LOCK_INIT;
   d->retiredQueues = [NSMutableArray new];
   d->display = dispatch_queue_create("exec.display", DISPATCH_QUEUE_SERIAL); d->freed = dispatch_semaphore_create(0); d->commandLimit = xnTexmemParts() & XN_TEXMEM_GIVE_BACK ? (uint64_t)kCommandLimitMiB << 20 : UINT64_MAX; d->lock = [XnMetalLock new]; d->presentCond = [NSCondition new]; for (uint32_t pi = 0; pi < EXEC_PRESENTS2; pi++) { ExecPresent2Slot *sl = [ExecPresent2Slot new]; sl->owner = d; sl->index = pi; d->p2Slots[pi] = sl; } d->idle = [NSMutableArray new]; d->poolShared = [NSMutableArray new]; d->poolPrivate = [NSMutableArray new]; if (xnTmGateEvery(getenv("XNATIVE_MEMGATE"), NULL)) { d->chunksGone = [NSHashTable weakObjectsHashTable]; d->commandsGone = [NSHashTable weakObjectsHashTable]; } d->kept = [NSMutableArray new]; d->rowSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2d = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2dSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dSrc = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dQueued = calloc(MAX(c->view_rows, 1u), 1); d->mscRow2dFlags = calloc(MAX(c->view_rows, 1u), 1); d->rowMeta = calloc(MAX(c->view_rows, 1u), sizeof(RowMeta)); atomic_store_explicit(&d->rowGuardGen, 1u, memory_order_relaxed); d->frequency = [m queryTimestampFrequency]; { const char *sl = getenv("XNATIVE_STALL_LOOK"); g_xn_stall_look = sl && atoi(sl) > 0; } { const char *hm = getenv("XNATIVE_HANG_MARKS"); g_xn_hang_marks = hm ? (uint32_t)MAX(0, MIN(atoi(hm), 2)) : 0u; }
   d->msc1dDirtyRows = calloc(MAX(c->view_rows, 1u), sizeof(uint32_t));

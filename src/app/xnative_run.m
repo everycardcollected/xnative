@@ -1026,6 +1026,8 @@ static int g_fixed_step;   // XNATIVE_FIXED_STEP=1: comparisons only (xn_fixed_s
 static int g_ctl_on;       // XNATIVE_CONTROL (xnative_control.inc)
 static int rt_control_tick(XnRuntime *rt, uint64_t f3d, GameInputGamepadState *gs);
 static void rt_texmem_frame(XnRuntime *rt, uint64_t f3d);
+static void rt_title_tick(XnRuntime *rt, uint64_t fno);        // xnative_title.inc
+static void rt_title_report(XnRuntime *rt, const char *why);
 static void rt_waketrace_tick(XnRuntime *rt, uint64_t fno, uint64_t f3d);   // xnative_waketrace.inc
 static void rt_skip_tick(uint64_t fno, uint64_t f3d);          // xnative_skip.inc
 static void rt_looks_tick(uint64_t f3d);                       // xnative_looks.inc
@@ -1066,6 +1068,7 @@ static void rt_tick_input(XnRuntime *rt, uint64_t fno) {
   if (!rt || !rt->host_gameinput) return;
   // 3D presents finished before this one: PresentX counts its own only after this tick, so a recording and its replay
   // read the same value at the same frame.
+  rt_title_tick(rt, fno);
   const uint64_t f3d = xnProf3dFrame();
   rt_texmem_frame(rt, f3d);
   rt_waketrace_tick(rt, fno, f3d);
@@ -1715,6 +1718,8 @@ static void rt_exit_drain(const char *why, uint32_t ms) {
   rt_maps_epoch_report(g_rt, why);   // [MAPS_EPOCH], once
   rt_alarms_report();          // [ALARMS]: what went wrong without a word
   rt_com_places_report(g_rt, why);   // [COM_PLACES], once
+  static _Atomic int title_reported;
+  if (g_rt && !atomic_exchange(&title_reported, 1)) rt_title_report(g_rt, why);   // [TITLE]: what end-search found
   rt_looks_report(why);        // [LOOK_NO_MARKS]: what a look switch left out, once
   texLinEligReport(why);       // [LIN_ELIG_SUM] + [LIN_ELIG_VA], once (XNATIVE_RB_DIAG)
   rt_shared_lin_report(why);   // [SHARED_LIN], once
@@ -10247,7 +10252,7 @@ int main(int argc, char **argv) {
       rt_log("found __XMemAllocationHooks__ @ 0x%llx (rva=0x%x)",
              (unsigned long long)rt->xmem_hooks_va, xhooks.rva);
     }
-    rt_title_install(rt);   // before any title code is translated
+    if (!rt_title_install(rt)) return 1;   // before any title code is translated
     stream_keep_install(rt);
     rt_pool_install(rt);
     rt_freed_install(rt);

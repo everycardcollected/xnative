@@ -17,12 +17,20 @@ typedef struct {
   void (*log)(void *ctx, const char *line);
 } XnTpIo;
 
+// What the patched code counts, in zero bytes behind the title's .data.
+enum { XN_TP_STAT_RVA = 0xabce400 };
+typedef struct {
+  uint32_t search_ended;   // end-search: searches for an object that was not there. The title's own search goes on until another thread puts it in, or for ever
+} XnTpStat;
+
 extern const XnTitlePatch xn_title_patches[];
 extern const uint32_t xn_title_patch_count;
 
 // Applies every named patch, each whole or not at all: all bytes a patch touches are compared first, and a write that
-// fails is rolled back. Returns the number applied, or -1 when a name is unknown, a byte differs or a write failed; the
-// caller must not start the title then, because the run would not be what was asked for.
+// fails is rolled back. Returns the number applied, or -1 when a name is unknown, a byte differs or a write failed: the
+// title's code is whole then, without that patch. XN_TP_BROKEN: a write failed and so did putting the old bytes back. The
+// title's code is half written and must not be started.
+enum { XN_TP_BROKEN = -2 };
 int xnTitlePatchApply(const XnTpIo *io, const char *list);
 
 // The game's timers: {ms now, , ms before, step in s, ...}.

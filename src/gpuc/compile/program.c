@@ -66,17 +66,64 @@ static int resolveFarJump(const Inst *hist, const uint32_t *hpc, int hn, const I
   *out_getpc_at = getpc_at;
   return 1;
 }
-void programRead(C *c) {
+static int isClassOp(unsigned op) { return op == 136u || op == 152u; }
+
+static int classConstant(const Inst *i, unsigned src) {
+  uint32_t bits;
+  return inlineConstant(src, &bits) || src == R_NULL || (src == 255u && i->hasLiteral);
+}
+
+// Track an adjacent move so the scan can recognize a register mask without optimizing the shader.
+static int classMovedMask(const Inst *prev, unsigned src) {
+  if (!prev || prev->form != FORM_PLAIN) return 0;
+  if (src >= 256u && prev->row->enc == E_VOP1 && prev->row->op == 1u && src - 256u == instField(prev, 17, 8))
+    return classConstant(prev, instField(prev, 0, 9));
+  return src < R_VCC && prev->row->enc == E_SOP1 && prev->row->op == 3u &&
+         src == instField(prev, 16, 7) && classConstant(prev, instField(prev, 0, 8));
+}
+
+static void countClassTests(const gpuProgram *p, const uint8_t *mark, GpuClassTests *out) {
+  Inst prev;
+  uint32_t next = 0;
+  for (uint32_t w = 0; w < p->words; w++) {
+    if (!(mark[w] & 1u)) continue;
+    Inst i;
+    instDecode(p->code + w, p->words - w, &i);
+    const unsigned enc = i.row->enc;
+    if ((enc == E_VOPC || enc == E_VOP3) && isClassOp(i.row->op)) {
+      unsigned src = 256u + instField(&i, 9, 8);
+      int plain = 1;
+      if (enc == E_VOP3) {
+        src = instField(&i, 41, 9);
+        plain = !instField(&i, 9, 1) && !instField(&i, 62, 1);
+      } else if (i.form == FORM_SDWA) {
+        if (i.word[1] >> 31) src -= 256u;
+        plain = (i.word[1] >> 24 & 63u) == 6u;
+      }
+      const Inst *move = w && next == w && !(mark[w] & 2u) ? &prev : NULL;
+      const int constant = classConstant(&i, src) || classMovedMask(move, src);
+      out->tests++;
+      out->constant += constant;
+      out->eligible += constant && plain;
+    }
+    prev = i;
+    next = w + i.words;
+  }
+}
+
+static void programReadOrScan(C *c, GpuClassTests *tests) {
   const gpuProgram *p = c->p;
   uint32_t n = p->words, top = 0;
   uint8_t *mark = calloc(n + 1, 1); // 1 read, 2 starts a block, 4 far-jump s_getpc_b64
   uint32_t *todo = malloc((n + 1) * 4);
   uint32_t *farTo = calloc(n + 1, 4);
   uint32_t *farGpc = calloc(n + 1, 4); // farGpc[setpc_w] = getpc_w + 1
-  int *opAt = malloc((n + 1) * sizeof(int)), *blockAt = malloc((n + 1) * sizeof(int));
+  if (!mark || !todo || !farTo || !farGpc) {
+    free(mark), free(todo), free(farTo), free(farGpc);
+    refuse(c, "out of memory reading the program");
+  }
   Inst i;
   todo[top++] = 0, mark[0] = 2;
-  c->op = calloc(n + 1, sizeof(Op));
   Op fail = {0};
   while (top) {
     uint32_t w = todo[--top];
@@ -85,7 +132,7 @@ void programRead(C *c) {
       if (mark[w] & 2) hn = 0; // block leader reached by fallthrough resets far-jump history
       if (w >= n || !instDecode(p->code + w, n - w, &i)) {
         fail.at = w, c->now = 0;
-        free(mark), free(todo), free(farTo), free(farGpc), free(opAt), free(blockAt);
+        free(mark), free(todo), free(farTo), free(farGpc);
         refuse(c, "0x%04x no instruction", w * 4);
       }
       mark[w] |= 1;
@@ -93,7 +140,7 @@ void programRead(C *c) {
       if (isSetpc(&i)) {
         uint32_t to = 0, gpc = 0;
         if (!resolveFarJump(hist, hpc, hn, &i, n, &to, &gpc)) {
-          free(mark), free(todo), free(farTo), free(farGpc), free(opAt), free(blockAt);
+          free(mark), free(todo), free(farTo), free(farGpc);
           refuse(c, "0x%04x s_setpc_b64: not supported", w * 4);
         }
         farTo[w] = to;
@@ -105,7 +152,7 @@ void programRead(C *c) {
       }
       if (isBranch(&i)) {
         int64_t to = (int64_t)next + (int16_t)(i.bits & 0xffff);
-        if (to < 0 || to >= n) { free(mark), free(todo), free(farTo), free(farGpc), free(opAt), free(blockAt); refuse(c, "0x%04x a branch out of the program", w * 4); }
+        if (to < 0 || to >= n) { free(mark), free(todo), free(farTo), free(farGpc); refuse(c, "0x%04x a branch out of the program", w * 4); }
         if (!mark[to]) todo[top++] = (uint32_t)to;
         mark[to] |= 2;
         if (!ends(&i)) mark[next < n ? next : n] |= 2;
@@ -124,12 +171,19 @@ void programRead(C *c) {
     uint32_t gpc = farGpc[w] - 1u;
     for (uint32_t k = gpc + 1u; k <= w; k++) {
       if ((mark[k] & 1) && (mark[k] & 2)) {
-        free(mark), free(todo), free(farTo), free(farGpc), free(opAt), free(blockAt);
+        free(mark), free(todo), free(farTo), free(farGpc);
         refuse(c, "0x%04x s_setpc_b64: interior block leader at 0x%04x", w * 4, k * 4);
       }
     }
   }
   free(farGpc);
+  if (tests) {
+    countClassTests(p, mark, tests);
+    free(mark), free(todo), free(farTo);
+    return;
+  }
+  int *opAt = malloc((n + 1) * sizeof(int)), *blockAt = malloc((n + 1) * sizeof(int));
+  c->op = calloc(n + 1, sizeof(Op));
   for (uint32_t w = 0; w < n; w++)
     if (mark[w] & 1) {
       if (mark[w] & 2) c->nblock++;
@@ -160,4 +214,31 @@ void programRead(C *c) {
       t->prev[t->nprev++] = b;
     }
   free(mark), free(todo), free(farTo), free(opAt), free(blockAt);
+}
+
+void programRead(C *c) { programReadOrScan(c, NULL); }
+
+gpuErr gpuClassTests(const gpuProgram *p, GpuClassTests *out, char why[160]) {
+  *out = (GpuClassTests){0};
+  why[0] = 0;
+  if (p->stage != GPU_PIXEL) return GPU_OK;
+  uint32_t w = 0;
+  // A word that looks like a class opcode only asks for the instruction scan.
+  for (; w < p->words; w++) {
+    const uint32_t code = p->code[w];
+    if ((code >> 25 == 0x3eu && isClassOp(code >> 17 & 255u)) ||
+        (code >> 26 == 0x35u && isClassOp(code >> 16 & 1023u))) break;
+  }
+  if (w == p->words) return GPU_OK;
+  C *c = calloc(1, sizeof *c);
+  if (!c) { snprintf(why, 160, "out of memory"); return GPU_REFUSED; }
+  c->p = p;
+  if (setjmp(c->fail)) {
+    snprintf(why, 160, "%s", c->why);
+    free(c);
+    return GPU_REFUSED;
+  }
+  programReadOrScan(c, out);
+  free(c);
+  return GPU_OK;
 }

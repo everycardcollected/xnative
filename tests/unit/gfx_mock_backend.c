@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #include "gfx_mock.h"
 #include "xn_ra.h"
+#include "../../src/gpuc/gpu.h"
+#include "xn_wide_groups.h"
 
 // errors
 static uint32_t nerrors; static char error_text[256];
@@ -1005,3 +1007,10 @@ __attribute__((weak)) uint32_t execNbLearnInto(const char *path) { (void)path; r
 __attribute__((weak)) int shaderReadsFormats(const uint8_t *code, size_t len) { (void)code; (void)len; return 0; }
 __attribute__((weak)) int gpuc2Corners(void) { return 0; }   // XNATIVE_CORNERS stays off
 __attribute__((weak)) int shaderReadsCorners(const uint8_t *code, size_t len) { (void)code; (void)len; return 0; }
+__attribute__((weak)) gpuErr gpuClassTests(const gpuProgram *p, GpuClassTests *out, char why[160]) {
+  (void)p; (void)out; (void)why; return GPU_REFUSED;
+}
+// gfx_wide_groups.inc: large thread groups stay off in tests without the engine
+__attribute__((weak)) uint32_t g_xn_wide_start, g_xn_wide_groups;
+__attribute__((weak)) int execWideWants(ExecHandle h) { (void)h; return 0; }
+__attribute__((weak)) void execWideBuild(Exec *e, ExecHandle h, unsigned second, unsigned g, XnWideReason why, const void *lib, size_t bytes) { (void)e; (void)h; (void)second; (void)g; (void)why; (void)lib; (void)bytes; }

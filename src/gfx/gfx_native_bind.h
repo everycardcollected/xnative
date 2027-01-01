@@ -10,6 +10,11 @@ void gfxNbAttachDevice(GfxDevice *d);
 void gfxLearnStart(void);   // gfx_pso.c, XNATIVE_LEARN_FACTS
 void gfxNbStopDevice(GfxDevice *d);
 void gfxNbAdoptClassPipe(GfxDevice *d, ExecHandle base, ExecHandle spec);
+// The worker owns the stage buffers only if the job was queued.
+typedef struct PsoClassDefer PsoClassDefer;
+int gfxNbQueueClass(GfxDevice *d, ExecHandle base, PsoClassDefer *job);
+ExecHandle gfxPsoBuildClass(GfxDevice *d, GfxPso *p, PsoClassDefer *job);
+void gfxPsoFreeClass(PsoClassDefer *job);
 void gfxNbRegisterPso(GfxDevice *d, ExecHandle bound_pipe, GfxPso *p, int want_rect);
 void gfxNbUnregisterPso(GfxDevice *d, GfxPso *p);
 // Every built PSO of d once, each pinned (gfxLifeDrop); free(*out).
