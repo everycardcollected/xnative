@@ -101,6 +101,14 @@ int main(void) {
   for (int p = 0; p < XN_GM_PROFILES; p++) { xnGmTake(&q, p); CHECK(q.want[road] < 0); }
   CHECK(xnGmChoose(&q, road, 1) && xnGmSave(&q, line, sizeof line) && strstr(line, "\nsmooth_road = On\n"));
   xnGmInit(&q); CHECK(!xnGmLoad(&q, line) && q.want[road] == 1);
+  // the dark areas: as in the game until somebody chooses, in no profile, and the choice is in the file
+  const int dark = find("dark_areas");
+  CHECK(dark == up + 1 && kXnGm[dark].kind == XN_GM_FREE && kXnGm[dark].when == XN_GM_LIVE && !strcmp(kXnGm[dark].sw, "DARK_LIFT") && kXnGm[dark].n == 4 && kXnGm[dark].x == 0);
+  for (int i = 0; i < 4; i++) CHECK(kXnGm[dark].c[i].v == i);
+  xnGmInit(&q); CHECK(xnGmUse(&q, dark) < 0 && xnGmChoose(&q, dark, 2));
+  for (int p = 0; p < XN_GM_PROFILES; p++) { xnGmTake(&q, p); CHECK(q.want[dark] == 2 && xnGmProfile(&q) == p); }
+  CHECK(xnGmSave(&q, line, sizeof line) && strstr(line, "\ndark_areas = Much lighter\n"));
+  xnGmInit(&q); CHECK(!xnGmLoad(&q, line) && q.want[dark] == 2);
   // no profile holds a size of the picture
   for (int i = 0; i < XN_GM_N; i++) CHECK(!xnGmField(&kXnGm[i]) || !(kXnGm[i].at == 0x594 || (kXnGm[i].at >= 0x638 && kXnGm[i].at < 0x644) || (kXnGm[i].at >= 0x654 && kXnGm[i].at < 0x65c)));
 

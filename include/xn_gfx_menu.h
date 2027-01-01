@@ -49,6 +49,8 @@ static const XnGmOption kXnGm[] = {
      2, 0, 0, XN_GM_PLANT == 4, -1, {{"Off", 0}, {"On", 8}}},   // 8 selects GFX_SHOW_AT_INPUT.
     {"upscaler", "Upscaler", "What makes the small picture large: Apple's, AMD's FSR 4 with a light, a large or a full-size network, or Arm's. Changes at once.", XN_GM_PICTURE, XN_GM_FREE, 0, "UPSCALER", XN_GM_LIVE,
      5, 1, 1, 1, -1, {{"Apple", 1}, {"FSR 4", 0}, {"FSR 4 large", 2}, {"FSR 4 max", 3}, {"Arm", 4}}},
+    {"dark_areas", "Dark areas", "Lifts the dark tones, so nights are easier to see. Bright areas stay as they are. Not with HDR.", XN_GM_PICTURE, XN_GM_FREE, 0, "DARK_LIFT", XN_GM_LIVE,
+     4, 0, 0, 0, -1, {{"As in the game", 0}, {"Lighter", 1}, {"Much lighter", 2}, {"Lightest", 3}}},   // xn_screen_space.h. In no profile: the person chooses it
     {"counter", "On-screen counter", "The number of real pictures a second. Details adds milliseconds, upscaler and frame generation. The panel also shows what sets the pace. F3 changes it, too.", XN_GM_PICTURE, XN_GM_FREE, 0, "COUNTER", XN_GM_LIVE,
      4, 1, 1, 1, -1, {{"Off", 0}, {"Number", 3}, {"Details", 4}, {"Panel", 2}}},
 

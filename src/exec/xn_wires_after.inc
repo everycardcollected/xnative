@@ -17,9 +17,9 @@ enum { WA_JOBS = 4 };
 typedef struct { const ExecStream *s; uint32_t from, to; BOOL direct; uint64_t args; } WaJob;
 static struct {   // the encoding thread's, but for `state`
   _Atomic int state;                        // 0 not asked for, 1 being made, 2 ready, 3 does not work here
-  id<MTLRenderPipelineState> draw, over[2]; MTLPixelFormat over_fmt[2]; id<MTLFunction> vs, fs[2];
+  id<MTLRenderPipelineState> draw, over[4]; MTLPixelFormat over_fmt[4]; id<MTLFunction> vs, fs[4];   // over: by kind of depth, 2 and 3 count (WIRES_COUNT)
   id<MTLComputePipelineState> guide; XnFgCamMat cam; uint64_t cam_seq;   // the camera of the last picture frame generation got
-  dispatch_data_t own; uint64_t own_plan;   // our translator's library, and the table of bindings it reads (execWireShader); set before the first pipeline that plays it
+  dispatch_data_t own; uint64_t own_plan;   // our translator's library, and the table of bindings it reads (execWireShader)
   id<MTLDepthStencilState> depth; id<MTLTexture> cover;     // x how much of the pixel is covered, y the depth of the nearest wire
   uint32_t rw, rh, ow, oh;                  // the last upscale: from, to
   WaJob job[WA_JOBS]; uint32_t n; BOOL drawn;   // drawn: the image holds wires of the picture being made
@@ -34,9 +34,42 @@ uint32_t g_xn_wires_dark = 150u, g_xn_wires_left = 15u;   // 150: at 100 far wir
                                                           // WIRES_DARK", "set WIRES_LEFT", in percent: the covered share times this; what
                                                           // is left of the light behind a wire that covers all of a pixel
 uint32_t g_xn_wires_guide = 1u;   // "set WIRES_GUIDE": 1 tells frame generation where the wires are and how they move
+// "set WIRES_COUNT 1" or XNATIVE_WIRES_COUNT=1, for the picture check of a version (tools/picture): how many pixels of each picture the wires really darken, for a pass that
+// runs and lays over the picture may still show nothing. The GPU counts into a place of its own for each picture, which is read WA_BEHIND pictures later.
+uint32_t g_xn_wires_count;
+__attribute__((constructor)) static void wires_count_env(void) { const char *v = getenv("XNATIVE_WIRES_COUNT"); if (v && !strcmp(v, "1")) g_xn_wires_count = 1u; }
+enum { WA_RING = 64, WA_BEHIND = 48, WA_SEEN = 200 };   // WA_SEEN: pixels from which wires count as visible
+typedef struct { uint64_t judged, seen, covered, pixels; uint32_t most; } WaCount;
+static struct { id<MTLBuffer> buf; uint64_t at, blind, draws; uint32_t width[WA_RING]; WaCount all, last; } g_wac;   // blind: pictures whose top row was not counted in full
+static void wa_count_line(void) {
+  const WaCount *const a = &g_wac.all, *const b = &g_wac.last; const uint64_t n = MAX(b->judged, 1u);
+  fprintf(stderr, "[WIRES] 3: COUNT f3d=%llu: wires visible in %llu of %llu pictures, %llu pixels each, %u at most; counter wrong in %llu; the last %llu: visible in %llu, each %llu draws, %llu pixels covered, %llu darkened\n", (unsigned long long)xnProf3dFrame(),
+          (unsigned long long)a->seen, (unsigned long long)a->judged, (unsigned long long)(a->judged ? a->pixels / a->judged : 0), a->most, (unsigned long long)g_wac.blind, (unsigned long long)b->judged, (unsigned long long)b->seen,
+          (unsigned long long)((g_wa.draws - g_wac.draws) / n), (unsigned long long)(b->covered / n), (unsigned long long)(b->pixels / n));
+  g_wac.draws = g_wa.draws; g_wac.last = (WaCount){0};
+}
+// The place for this picture's three counts (wire_count); 0: none.
+static uint64_t wa_count(__unsafe_unretained ExecMetal *d, uint32_t width) {
+  if (!g_wac.buf) {
+    g_wac.buf = [d->device newBufferWithLength:WA_RING * 16u options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (!g_wac.buf) return 0;
+    memset(g_wac.buf.contents, 0, WA_RING * 16u); resident(d, g_wac.buf, XN_LEDGER_EXEC_MISC);
+  }
+  if (g_wac.at >= WA_BEHIND) {
+    const uint32_t k = (uint32_t)((g_wac.at - WA_BEHIND) % WA_RING); uint32_t *const n = (uint32_t *)g_wac.buf.contents + 4u * k;
+    const uint32_t covered = n[0], dark = n[1]; g_wac.blind += n[2] != g_wac.width[k]; memset(n, 0, 16);
+    WaCount *const c[2] = {&g_wac.all, &g_wac.last};
+    for (int i = 0; i < 2; i++) { c[i]->judged++; c[i]->seen += dark >= WA_SEEN; c[i]->covered += covered; c[i]->pixels += dark; c[i]->most = MAX(c[i]->most, dark); }
+    if (g_wac.last.judged == 100u) wa_count_line();
+  }
+  const uint32_t k = (uint32_t)(g_wac.at++ % WA_RING);
+  g_wac.width[k] = width;
+  return g_wac.buf.gpuAddress + 16u * k;
+}
+static inline BOOL wa_own(const ExecObject *o) { const uint64_t plan = __atomic_load_n(&g_wa.own_plan, __ATOMIC_ACQUIRE); return o->wire && plan && o->geom_bind_plan_hash == plan; }   // our translator's program reads its arguments as this pipeline does
 static inline BOOL wa_is(const ExecObject *o) {
   if (__builtin_expect(!o || o->guest_geom != WA_GEOM, 1)) return NO;
-  if (o->wire) return YES;
+  if (wa_own(o)) return YES;
   const ShaderAltCell *const c = o->shader_alt[0];   // the row's thin form was made for these very bytes: so does ours fit
   return c && c->guest[1] == WA_PIXEL && __atomic_load_n(&c->want[SHADER_ALT_WIRES], __ATOMIC_RELAXED);
 }
@@ -76,11 +109,12 @@ static void wa_make(__unsafe_unretained ExecMetal *d) {
     }
     if (p) resident_ensure(keep, (id<MTLAllocation>)p, XN_LEDGER_PIPELINE);
     g_wa.draw = p; g_wa.vs = [own newFunctionWithName:@"blit2d_vs"]; g_wa.fs[0] = [own newFunctionWithName:@"wire_over_fs_depth"]; g_wa.fs[1] = [own newFunctionWithName:@"wire_over_fs_float"];
+    g_wa.fs[2] = [own newFunctionWithName:@"wire_count_fs_depth"]; g_wa.fs[3] = [own newFunctionWithName:@"wire_count_fs_float"];
     g_wa.depth = [dev newDepthStencilStateWithDescriptor:[MTLDepthStencilDescriptor new]];
     id<MTLFunction> const gf = [own newFunctionWithName:@"wire_guide"];
     g_wa.guide = gf ? [dev newComputePipelineStateWithFunction:gf error:&err] : nil;
     if (g_wa.guide) resident_ensure(keep, (id<MTLAllocation>)g_wa.guide, XN_LEDGER_PIPELINE);
-    const BOOL ok = p && g_wa.guide && g_wa.vs && g_wa.fs[0] && g_wa.fs[1] && g_wa.depth;
+    const BOOL ok = p && g_wa.guide && g_wa.vs && g_wa.fs[0] && g_wa.fs[1] && g_wa.fs[2] && g_wa.fs[3] && g_wa.depth;
     fprintf(stderr, "[WIRES] 3: %s%s%s\n", ok ? made ? "ready, with our translator's program" : "ready" : "DOES NOTHING, its pipeline could not be made: ", ok || !err ? "" : err.localizedDescription.UTF8String, ok ? "" : path.UTF8String);
     atomic_store_explicit(&g_wa.state, ok ? 2 : 3, memory_order_release);
   } });
@@ -165,7 +199,8 @@ static void wa_after_scale(__unsafe_unretained ExecMetal *d, const ExecCopy *x) 
   g_wa.drawn = NO; g_wa.not_laid++;
   id<MTLTexture> const t = texture_mat(d, x->to_texture), z = texture_mat(d, (uint32_t)x->from_va);
   if (!t || !z || !(t.usage & MTLTextureUsageRenderTarget) || !(x->fill & 4) || g_wa.cover.width != x->to_origin[0] || g_wa.cover.height != x->to_origin[1] || t.width != x->to_origin[0] || t.height != x->to_origin[1]) return;
-  const int kind = z.pixelFormat == MTLPixelFormatDepth32Float || z.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 || z.pixelFormat == MTLPixelFormatDepth16Unorm ? 0 : 1;
+  const uint64_t count = __builtin_expect(__atomic_load_n(&g_xn_wires_count, __ATOMIC_RELAXED) != 0u, 0) ? wa_count(d, (uint32_t)t.width) : 0;
+  const int kind = (z.pixelFormat == MTLPixelFormatDepth32Float || z.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 || z.pixelFormat == MTLPixelFormatDepth16Unorm ? 0 : 1) + (count ? 2 : 0);
   if (!g_wa.over[kind] || g_wa.over_fmt[kind] != t.pixelFormat) {
     MTLRenderPipelineDescriptor *const q = [MTLRenderPipelineDescriptor new];
     q.vertexFunction = g_wa.vs; q.fragmentFunction = g_wa.fs[kind];
@@ -191,6 +226,7 @@ static void wa_after_scale(__unsafe_unretained ExecMetal *d, const ExecCopy *x) 
   [r setViewport:(MTLViewport){0.0, 0.0, (double)t.width, (double)t.height, 0.0, 1.0}];
   id<MTL4ArgumentTable> const ft = d->f->tables[1];
   [ft setAddress:a.gpu atIndex:0]; [ft setTexture:g_wa.cover.gpuResourceID atIndex:0]; [ft setTexture:z.gpuResourceID atIndex:1];
+  if (count) [ft setAddress:count atIndex:1];
   [r setArgumentTable:ft atStages:MTLRenderStageFragment];
   [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
   wa_times(d, r, 0x57495232u, s, (uint32_t)t.width, (uint32_t)t.height, YES);
@@ -227,6 +263,7 @@ static void wa_guide(__unsafe_unretained ExecMetal *d, BOOL cut) {
 }
 static void wa_summary(void) {
   if (!atomic_load(&g_wa.state)) return;
+  if (g_wac.all.judged) wa_count_line();
   fprintf(stderr, "[WIRES] 3: pictures with wires drawn the OLD WAY: %llu (before the first of ours %llu; draws %llu, of an unknown kind %llu)\n", (unsigned long long)g_wo.pictures, (unsigned long long)g_wo.early, (unsigned long long)g_wo.seen, (unsigned long long)g_wo.unknown);
   fprintf(stderr, "[WIRES] 3: %llu passes with %llu draws beside the picture (%llu more had no arguments), %llu laid over the output, %llu NOT laid over, %llu told to frame generation; passes that kept the game's wires %llu\n", (unsigned long long)g_wa.passes,
           (unsigned long long)g_wa.draws, (unsigned long long)g_wa.unbound, (unsigned long long)g_wa.laid, (unsigned long long)g_wa.not_laid, (unsigned long long)g_wa.guided, (unsigned long long)g_wa.kept);

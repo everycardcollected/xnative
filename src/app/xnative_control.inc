@@ -37,8 +37,8 @@ extern uint32_t g_xn_waves, g_xn_rt_split, g_xn_boom_skip, g_xn_boom_list, g_xn_
 extern uint32_t g_xn_edit_runs;   // xnative_run.m
 extern const uint32_t *_Atomic g_xn_rt_off_words; extern uint64_t g_xn_rt_off_slim, g_xn_rt_counted[4];   // exec_rt.m
 extern uint32_t g_xn_rt_health, g_xn_rt_places, g_xn_rt_off, g_xn_rt_off_min, g_xn_rt_evict_less, g_xn_rt_limit_mb, g_xn_rt_full_pct;                             // exec_rt.m
-extern uint32_t g_xn_screen_gamma;   // xnative_window.m
-extern uint32_t g_xn_free_waits, g_xn_shader_alt, g_xn_wires, g_xn_smooth_road, g_xn_wires_dark, g_xn_wires_left, g_xn_wires_guide;   // exec_metal.m
+extern uint32_t g_xn_screen_gamma, g_xn_dark_lift;   // xnative_window.m
+extern uint32_t g_xn_free_waits, g_xn_shader_alt, g_xn_wires, g_xn_smooth_road, g_xn_wires_dark, g_xn_wires_left, g_xn_wires_guide, g_xn_wires_count;   // exec_metal.m
 extern int execShaderAltLoad(uint32_t set);
 extern uint32_t execShaderAltWaiting(void), execShaderAltMade(void);   // xn_shader_alt.inc
 extern uint32_t g_xn_rows_sleep;   // exec_metal.m
@@ -73,7 +73,7 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"SHADER_ALT", &g_xn_shader_alt, 0, 3},                    // xn_shader_alt.inc: changed copies of shaders instead of the shaders
     {"WIRES", &g_xn_wires, 0, 3},                              // xn_shader_alt.inc, the menu's row "Power lines": NOT the exact picture above 0. 3: xn_wires_after.inc, drawn after the upscaler
     {"SMOOTH_ROAD", &g_xn_smooth_road, 0, 1},                  // xn_shader_alt.inc, the menu's row "Smooth road near cars": NOT the exact picture at 1
-    {"WIRES_DARK", &g_xn_wires_dark, 0, 400}, {"WIRES_LEFT", &g_xn_wires_left, 1, 100}, {"WIRES_GUIDE", &g_xn_wires_guide, 0, 1},   // xn_wires_after.inc, percent: how much of a wire shows, and the light left behind it
+    {"WIRES_DARK", &g_xn_wires_dark, 0, 400}, {"WIRES_LEFT", &g_xn_wires_left, 1, 100}, {"WIRES_GUIDE", &g_xn_wires_guide, 0, 1}, {"WIRES_COUNT", &g_xn_wires_count, 0, 1},   // xn_wires_after.inc, percent: how much of a wire shows, and the light left behind it
     {"SHADER_ALT_TURNS", &g_alt_turns, 0, 100000},             // N: sets 1 and 2 by turns, N frames each, so that one drive times both; frames where 3D frame / N is even have set 1. 0: stays where it is
     {"LOOK_DETAIL", &g_look_detail, 30, 100},                 // xnative_looks.inc, a look switch: NOT the exact picture below 100. Percent of the game's own detail scale of the world
     {"BLAST_FORCE", &g_blast_force, 0, 1},                    // dyn_blast_hook
@@ -102,6 +102,7 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"HDR_PAPER", &g_xn_hdr_paper, 80, 500},                  // xn_hdr.h: nits of the game that are as bright as white; only with XNATIVE_HDR=1
     {"SHOW_EVEN", &g_xn_show_even, 0, 8},                     // gfx_show_even.h: pictures stay 33.3 ms, finished ones wait; 7 and 8 with no more reserve than needed
     {"SCREEN_GAMMA", &g_xn_screen_gamma, 0, 24},              // xnative_window.m: 0 the sRGB curve, 22 or 24 gamma 2.2 or 2.4
+    {"DARK_LIFT", &g_xn_dark_lift, 0, 3},                     // xn_screen_space.h, the menu's row "Dark areas": 0 as in the game, 1 to 3 lighter dark tones
     {"ROWS_SLEEP", &g_xn_rows_sleep, 0, 2},                   // exec_metal.m: a row change that only waits for a level with gaps does not count as pending
     {"GAP_HOLD", &g_xn_gap_hold, 0, 600},                     // exec_metal.m: a texture level with unfilled parts stays hidden for so many 3D frames at most
     {"STAGE_KEPT", &g_xn_stage_kept, 0, 1},                   // gfx.h: another texture goes into a slot whose old one is changing its levels, without a wait

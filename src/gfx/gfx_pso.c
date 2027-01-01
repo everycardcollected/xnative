@@ -324,6 +324,7 @@ enum { QUAD_VER = 1u };   // the same for SHADER_OPT_QUAD_MESH (LEAN_QUAD_MESH, 
 enum { FORMAT_TABLE_VER = 1u };   // the same for SHADER_OPT_FORMAT_TABLE (LEAN_TABLE, dxil_emit.c)
 enum { PROVEN_VER = 13u, PROVEN_PIXEL_VER = 8u };   // the same for SHADER_OPT_PROVEN (kProvenForms, dxil_emit.c)
 enum { FORMS_VER = 5u };   // the same for SHADER_FORM_* of compute programs (xn_heavy.h); the forms themselves are in the key as target_uint_mask
+enum { WIRE_VER = 2u };   // the same for SHADER_MESH_FORM_WIRE (wire2.c). 2: the upscaler's shift from the right matrix
 enum { CONST_READS_VER = 1u };   // SHADER_OPT_CONST_READS, including the checks in airreads.h
 enum { GROUP_LIST_VER = 1u };   // the same for SHADER_OPT_GROUP_LIST
 enum { BEAMS_VER = 2u };  // the same for the light beam shader ca29e9772ae6cf15 (gpucLightBeamsText, compile.c)
@@ -744,6 +745,7 @@ static void stageKey(char out_hex[65], ShaderStage want, const ShaderCompileOpts
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_ROUNDS)) { uint32_t v = ROUNDS_VER; shaAdd(&s, "XN_ROUNDS:", 10); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_FORMAT_TABLE)) { uint32_t v = FORMAT_TABLE_VER; shaAdd(&s, "XN_FTAB:", 8); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && o.target_uint_mask) { uint32_t v = FORMS_VER; shaAdd(&s, "XN_FORMS:", 9); shaAdd(&s, &v, sizeof v); }
+  if (want == SHADER_STAGE_MESH && (o.target_uint_mask & SHADER_MESH_FORM_WIRE)) { uint32_t v = WIRE_VER; shaAdd(&s, "XN_WIRE:", 8); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_PIXEL && (o.flags & SHADER_OPT_CONST_READS)) { uint32_t v = CONST_READS_VER; shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_COMPUTE && (o.flags & SHADER_OPT_PROVEN)) { uint32_t v = PROVEN_VER; shaAdd(&s, "XN_PROVEN:", 10); shaAdd(&s, &v, sizeof v); }
   if (want == SHADER_STAGE_PIXEL && (o.flags & SHADER_OPT_PROVEN_PIXEL)) { uint32_t v = PROVEN_PIXEL_VER; shaAdd(&s, "XN_PROVEN:", 10); shaAdd(&s, &v, sizeof v); }

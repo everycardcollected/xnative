@@ -32,3 +32,7 @@ Planted into real pictures of a game, 100 of each, at 12 cells:
 | lost tile | 0% | 2% | 19% | 60% |
 
 Early starts: with all waits of a step taken away 124 of 954 were noticed, nearly all in steps whose draw arguments the GPU itself writes (that test can hang the GPU and is not part of the check). With only the waits of the pixels taken away 0 of 3,095 were noticed: such a mistake it would probably not see. Whether it sees later work overwriting what a step still reads has not been tested; only that the comparison works is proven in each game.
+
+## Overhead wires
+Ours are laid over the finished picture by a pass that can run and show nothing, as in versions 74 to 82. So the game counts them (`XNATIVE_WIRES_COUNT=1`, off in play): a picture shows wires when they darken 200 pixels or more. DAMAGED when fewer than half of the pictures show wires (version 82: 0%, version 83: 86%), or when any wire is drawn the game's way because our program does not know it. NOT CHECKED when fewer than 1,000 pictures were counted or the counter missed pixels; it proves itself by counting the picture's top row, which must come to the full width.
+It counts pixels, not places: wires in the wrong place or too bold are for the eye.

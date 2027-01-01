@@ -46,12 +46,9 @@ static NSString *const kCompositeMSL = @
 // SCREEN_GAMMA (live switch, 0 by default; no menu row): the curve the finished picture is shown with. 0: sRGB, which lifts the dark tones over what
 // a television makes of the same numbers. Else gamma in tenths, 22 or 24. Only the layer's label changes, no pixel of ours. Not with HDR.
 uint32_t g_xn_screen_gamma = 0u;
-static CGColorSpaceRef xnScreenSpace(uint32_t gamma) {
-  if (!gamma) return CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  const CGFloat g = gamma / 10.0, white[3] = {0.9505, 1.0, 1.0890}, black[3] = {0, 0, 0}, gam[3] = {g, g, g};
-  const CGFloat to_xyz[9] = {0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505};   // the primaries of sRGB: colours keep their hue
-  return CGColorSpaceCreateCalibratedRGB(white, black, gam, to_xyz);
-}
+// DARK_LIFT (live switch, the menu's row "Dark areas"; 0 by default): 1 to 3 show the dark tones lighter, black and white stay. The layer's label again
+// (xn_screen_space.h). It wins over SCREEN_GAMMA. Not with HDR.
+uint32_t g_xn_dark_lift = 0u;
 // Where the picture is in the view, in points: what lies over the picture is placed by it, not by the view.
 static NSRect xnPictureRect(NSRect view) {
   double w, h;
@@ -244,6 +241,7 @@ static void xnHudLookDraw(const XnHud *h, NSSize size);      // flipped: 0, 0 is
 }
 @end
 #include "xn_hud_look.inc"
+#include "xn_screen_space.h"
 
 // The in-game graphics menu. It only draws: keys and pad arrive as buttons of the game's pad (xnative_gfxmenu.inc). Redrawn when something changed.
 enum { XN_MENU_W = 520, XN_MENU_ROW = 22, XN_MENU_HEAD = 28, XN_MENU_TOP = 54, XN_MENU_FOOT = 78, XN_MENU_MARGIN = 16 };
@@ -593,7 +591,7 @@ struct XnWindow {
   BOOL debug_title; // title shows frame/FPS stats only when set (--debug-title)
   _Atomic uint64_t replaced_frames;
   BOOL synced;       // display_q: the layer waits for the display (SHOW_EVEN, frame generation)
-  uint32_t gamma_set; // main thread: the value of SCREEN_GAMMA the layer has
+  uint32_t gamma_set, lift_set; // main thread: the values of SCREEN_GAMMA and DARK_LIFT the layer has
   FILE *shown_tsv;   // XNATIVE_SHOWN_TSV
   uint64_t last_fps_ns;
   uint64_t last_fps_frame;
@@ -1145,14 +1143,17 @@ static void xnWindowSendEvent(NSWindow *window, NSEvent *ev) {
   else [NSApp sendEvent:ev];
 }
 
-// SCREEN_GAMMA changed in the running game.
+// SCREEN_GAMMA or DARK_LIFT changed in the running game.
 static void xnWindowFollowGamma(XnWindow *win) {
-  const uint32_t want = __atomic_load_n(&g_xn_screen_gamma, __ATOMIC_RELAXED);
-  if (want == win->gamma_set || win->hdr_headroom > 1.0) return;
+  const uint32_t lift = __atomic_load_n(&g_xn_dark_lift, __ATOMIC_RELAXED), want = lift ? 0u : __atomic_load_n(&g_xn_screen_gamma, __ATOMIC_RELAXED);
+  if ((want == win->gamma_set && lift == win->lift_set) || win->hdr_headroom > 1.0) return;
   win->gamma_set = want;
-  CGColorSpaceRef cs = xnScreenSpace(want);
+  win->lift_set = lift;
+  CGColorSpaceRef cs = xnScreenSpace(want, lift);
   if (cs) { win->layer.colorspace = cs; CGColorSpaceRelease(cs); }
-  fprintf(stderr, "[SCREEN_GAMMA] the picture is shown with %s %.1f\n", want ? "gamma" : "the sRGB curve,", want ? want / 10.0 : 0.0);
+  if (!cs) fprintf(stderr, "[SCREEN_GAMMA] macOS does not take the colour space (gamma %u, dark lift %u), the old one stays\n", want, lift);
+  else if (lift) fprintf(stderr, "[DARK_LIFT] the picture is shown with lighter dark tones, level %u\n", lift);
+  else fprintf(stderr, "[SCREEN_GAMMA] the picture is shown with %s %.1f\n", want ? "gamma" : "the sRGB curve,", want ? want / 10.0 : 0.0);
 }
 
 void xnWindowRunLoop(XnWindow *win, XnOverlaySource source, void *ctx) {

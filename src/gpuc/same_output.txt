@@ -2,4 +2,5 @@
 # <hash of the compiler sources> <build id to keep>, and converter:<hash> <id> for the sources of the converter route (Makefile, gpuc_build_id.h).
 # Each line holds for one exact state of the sources. Add one only after comparing the output of the recorded shaders.
 6f071b708d5053062ee374861d310c59b012358a643f8a64482f06f57e38e50d affff2956ceab0a7a26b30dd24f3ddb6e81f7c46d39eb2bb72c97a89071e86d0
+98a952e4b3e4c69860a723b856a4d72ba77010cdc79043d0546104fa313c4fe9 affff2956ceab0a7a26b30dd24f3ddb6e81f7c46d39eb2bb72c97a89071e86d0
 converter:f02e7a99778dc115c18e749edeb630fee29e1647318753c5b0ddc68a73aff78d 68a84c189c00d8c89bffd044c632948cf337ab1b763616ead3df7587f2e56826

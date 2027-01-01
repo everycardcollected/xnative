@@ -236,6 +236,18 @@ template <typename D> float4 wire_over(float2 xy, constant WireArgs &a, texture2
 }
 fragment float4 wire_over_fs_depth(BlitVOut in [[stage_in]], constant WireArgs &a [[buffer(0)]], texture2d<float, access::read> cover [[texture(0)]], depth2d<float, access::read> scene [[texture(1)]]) { return wire_over(in.pos.xy, a, cover, scene); }
 fragment float4 wire_over_fs_float(BlitVOut in [[stage_in]], constant WireArgs &a [[buffer(0)]], texture2d<float, access::read> cover [[texture(0)]], texture2d<float, access::read> scene [[texture(1)]]) { return wire_over(in.pos.xy, a, cover, scene); }
+// "set WIRES_COUNT 1": the same, and what came of the wires: n[0] pixels a wire covers before the drawn depth hides it, n[1] pixels darkened by a tenth or more, n[2] the top row of the picture, wire or
+// not, which must come to its width: it proves that counting works.
+template <typename D> float4 wire_count(float2 xy, constant WireArgs &a, device atomic_uint *n, texture2d<float, access::read> cover, D scene) {
+  const uint2 p = uint2(xy);
+  if (p.y == 0) atomic_fetch_add_explicit(n + 2, 1u, memory_order_relaxed);
+  if (cover.read(p).x * a.dark >= 0.004f) atomic_fetch_add_explicit(n, 1u, memory_order_relaxed);
+  const float4 c = wire_over(xy, a, cover, scene);
+  if (c.y < 0.9f) atomic_fetch_add_explicit(n + 1, 1u, memory_order_relaxed);
+  return c;
+}
+fragment float4 wire_count_fs_depth(BlitVOut in [[stage_in]], constant WireArgs &a [[buffer(0)]], device atomic_uint *n [[buffer(1)]], texture2d<float, access::read> cover [[texture(0)]], depth2d<float, access::read> scene [[texture(1)]]) { return wire_count(in.pos.xy, a, n, cover, scene); }
+fragment float4 wire_count_fs_float(BlitVOut in [[stage_in]], constant WireArgs &a [[buffer(0)]], device atomic_uint *n [[buffer(1)]], texture2d<float, access::read> cover [[texture(0)]], texture2d<float, access::read> scene [[texture(1)]]) { return wire_count(in.pos.xy, a, n, cover, scene); }
 struct WireGuide { float4x4 back; float x, y, a, b, w, pad; packed_float2 mv; };
 kernel void wire_guide(constant WireGuide &g [[buffer(0)]], texture2d<float> cover [[texture(0)]], texture2d<float, access::read_write> depth [[texture(1)]], texture2d<float, access::write> motion [[texture(2)]],
                        uint2 p [[thread_position_in_grid]]) {

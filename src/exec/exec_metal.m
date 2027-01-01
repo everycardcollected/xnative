@@ -9272,7 +9272,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
       uint32_t live[LIVE_RUNS + 1][2], lives = 0;   // xn_live_parts.inc: the ranges of triangles that can be seen
       if (__builtin_expect(o->parts, 0)) lives = live_parts(d, s, b, x, !mesh && !args && m->topology == 4u && !(x->flags & EXEC_DRAW_INDEXED) && geom_is_msc, live);
       if (__builtin_expect(t_wa == 2u, 0)) {
-        if (!geom_is_msc || !mesh || (o->wire && draw_pipe->geom_bind_plan_hash != g_wa.own_plan)) { g_wa.unbound++; continue; }   // its arguments are not laid out as our program reads them
+        if (!geom_is_msc || !mesh || (o->wire && draw_pipe->geom_bind_plan_hash != __atomic_load_n(&g_wa.own_plan, __ATOMIC_ACQUIRE))) { g_wa.unbound++; continue; }   // its arguments are not laid out as our program reads them
         run_pipe = (__bridge void *)g_wa.draw; g_wa.draws++;
       }
       const uint32_t alt_lanes = __builtin_expect(t_wa == 2u, 0) ? 0u : shader_alt_lanes(run_pipe, draw_pipe->object, draw_pipe->shader_alt[0]);
@@ -25039,7 +25039,8 @@ void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) {
   static _Atomic int had;
   (void)e;
   if (!lib || !bytes || atomic_exchange(&had, 1)) return;
-  g_wa.own_plan = plan; g_wa.own = dispatch_data_create(lib, bytes, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+  g_wa.own = dispatch_data_create(lib, bytes, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+  __atomic_store_n(&g_wa.own_plan, plan, __ATOMIC_RELEASE);   // last: from now on wa_own knows its pipelines, those made before it too
 }
 ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *out_outcome, char why[160]) { @autoreleasepool {
   if (out_outcome) *out_outcome = EXEC_PIPE_OUTCOME_FAIL;
@@ -25068,7 +25069,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   o.watched = x->compute_lib ? 0 : xnWatchedOf(x->guest_hash[0]);
   const BOOL marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;
   o.parts = marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
-  o.wire = x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && g_wa.own && x->geom_msc_abi && x->geom_bind_plan_hash == g_wa.own_plan;
+  o.wire = x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && x->geom_msc_abi;   // whether our program fits it is asked at each draw (wa_own): that program may be finished later than this pipeline
   o.guest_geom = x->compute_lib ? 0ull : x->guest_hash[0];   // xn_look_marks.h: which vertex shader of the game this is
 
   // Content-hashed sharded Metal 4 pipeline cache (ignores caller-supplied x->key).

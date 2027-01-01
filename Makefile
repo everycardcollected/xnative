@@ -2664,6 +2664,16 @@ $(BUILD)/test_xn_gfx_menu_f%: tests/unit/test_xn_gfx_menu.c include/xn_gfx_menu.
 test_xn_gfx_menu: $(BUILD)/test_xn_gfx_menu $(foreach f,1 2 3 4 5 6,$(BUILD)/test_xn_gfx_menu_f$(f))
 	@$<
 	@for f in 1 2 3 4 5 6; do if $(BUILD)/test_xn_gfx_menu_f$$f > /dev/null 2>&1; then echo "planted fault $$f was not found"; exit 1; fi; done; echo "planted faults: all 6 found"
+# The label of the finished picture, SCREEN_GAMMA and DARK_LIFT (src/app/xn_screen_space.h). CPU only; each planted fault must be found.
+$(BUILD)/xnative_run $(BUILD)/test_window_fg: src/app/xn_screen_space.h
+$(BUILD)/test_screen_space: tests/unit/test_screen_space.c src/app/xn_screen_space.h | $(BUILD)
+	$(CC) $(CFLAGS) -Isrc/app $< -framework CoreGraphics -framework CoreFoundation -lm -o $@
+$(BUILD)/test_screen_space_f%: tests/unit/test_screen_space.c src/app/xn_screen_space.h | $(BUILD)
+	$(CC) $(CFLAGS) -Isrc/app -DXN_SS_PLANT=$* $< -framework CoreGraphics -framework CoreFoundation -lm -o $@
+.PHONY: test_screen_space
+test_screen_space: $(BUILD)/test_screen_space $(foreach f,1 2 3,$(BUILD)/test_screen_space_f$(f))
+	@$<
+	@for f in 1 2 3; do if $(BUILD)/test_screen_space_f$$f > /dev/null 2>&1; then echo "planted fault $$f was not found"; exit 1; fi; done; echo "planted faults: all 3 found"
 # LAMP_TURNS (include/xn_lamp_turns.h): which lamp shadow maps are left out; no map may end up with doubled or missing shadows. CPU only.
 $(OBJ)/exec_metal.o: include/xn_lamp_turns.h
 $(BUILD)/test_xn_lamp_turns: tests/unit/test_xn_lamp_turns.c include/xn_lamp_turns.h | $(BUILD)

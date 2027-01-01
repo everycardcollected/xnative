@@ -7,6 +7,7 @@ import glob, hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; REPO = HERE.parents[1]; ROOT = Path(subprocess.check_output(["git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()).parent; REF = ROOT / "runs/picture-reference"
 KEYS = {"c9cd1910": "d699b1ba2552b947", "21846425": "55d87af28220c51f", "7b29e959": "b9759034cf60373f", "d19cf140": "aadfa55da9f766d4"}   # recorded job: the game's shader
+WIRES = 0.5     # share of the pictures in which wires must darken 200 pixels or more: version 82 had 0%, version 83 had 86% (check83-1), 99% at places with wires (wires-short-6)
 FAIL = 12       # cells of the flash watch; the game reports from 6 on
 NAMES = {"c9cd1910": "spread of the moving zone", "21846425": "final gather, first", "7b29e959": "final gather, second", "d19cf140": "time step of the light"}
 FIRST = {"c9cd1910": "ae3f0313b35e35f1", "21846425": "aaf5bc13d6488c0a", "7b29e959": "84e617b3cbfefdba", "d19cf140": "597a75a8993a3864"}   # for the first reference
@@ -120,7 +121,16 @@ def judge(tag):
     other = [l for l in W if "not to be judged, versions changed" in l]   # another pipeline for the same draw: no missing wait. With READY_AT_FRAME 1 there should be none
     if other: note += [f"steps not to be judged because a version of a pipeline changed between the step and its repeat: {len(other)}"] + ["  " + l for l in other[:5]]
     note += [l for l in W if " SUM" in l][-1:]
-    # 3 shaders and lighting against the reference
+    # 3 overhead wires: laid over the picture by a pass of ours, which may run and show nothing (versions 74 to 82)
+    C = [re.search(r"COUNT f3d=\d+: wires visible in (\d+) of (\d+) pictures, (\d+) pixels each, (\d+) at most; counter wrong in (\d+)", l) for l in L if l.startswith("[WIRES] 3: COUNT")]
+    if not C or not C[-1] or int(C[-1][2]) < 1000 or int(C[-1][5]): blind.append("overhead wires: counted in fewer than 1,000 pictures (WIRES_COUNT), or the counter missed pixels")
+    else:
+        seen, of, mean, most = map(int, C[-1].groups()[:4]); ok = seen >= WIRES * of
+        (good if ok else bad).append(f"overhead wires: visible in {seen} of {of} pictures with wires near the road, {mean} pixels each, {most} at most" + ("" if ok else f"; {WIRES:.0%} of the pictures are needed"))
+        K = [re.search(r"of an unknown kind (\d+)\)", l) for l in L if "drawn the OLD WAY" in l]; kind = int(K[-1][1]) if K and K[-1] else None
+        if kind is None: blind.append("overhead wires: the game's last line about wires drawn the old way is missing")
+        elif kind: bad.append(f"overhead wires: {kind} draws of wires our program does not know, drawn the game's way")
+    # 4 shaders and lighting against the reference
     log = (ROOT / "runs/bench" / tag / "log.txt").read_text(errors="replace"); packless = not re.search(r"\[SHADER_PACK\] dir=\S+ loaded", log)
     if packless:   # every shader is another one on purpose: there is nothing to compare with
         note.append("without a shader pack: shaders and lighting are NOT compared with the reference, look at the pictures")
