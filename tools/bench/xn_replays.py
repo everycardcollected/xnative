@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPLAYS = ("drawtape", "raytape", "tilerace")
 GENTLE = b"XN_REPLAY_GENTLE_END_1"        # stands in the program, tools/raytape/replay.h
+GENTLE2 = b"XN_REPLAY2_GENTLE_END_1"      # the same for the player of tools/replay2, which has its own rules: one load, a memory limit, no restart after an error
 LIMIT_GB = 1.5                             # until the games after the restart give a better one; the file kernel_gb in the queue's folder changes it
 AGE_S, SCRIPTS_S = 10, 60                   # so long a reading of the memory and of a job's scripts holds
 WORD = re.compile(r"""[^\s"'`;|&<>()=,]+""")
@@ -35,8 +36,13 @@ def program(p):
     except OSError: return False
 
 
+def player(p):
+    """The player of tools/replay2; its bare name is too common, so the folder counts too."""
+    return Path(p).name == "play" and "replay2" in Path(p).parts
+
+
 def gentle(p):
-    try: return GENTLE in Path(p).read_bytes()
+    try: return (GENTLE2 if player(p) else GENTLE) in Path(p).read_bytes()
     except OSError: return False
 
 
@@ -58,7 +64,7 @@ def replays(cmd, cwd, repo):
         nxt = []
         for word, bases, names in todo:
             word = expand(word, names); base = word.rsplit("/", 1)[-1]
-            replay = base.startswith(REPLAYS) and Path(base).suffix not in (".sh", ".py", ".md", ".txt", ".mm", ".m", ".inc", ".h", ".tsv", ".json", ".log")
+            replay = player(word) or base.startswith(REPLAYS) and Path(base).suffix not in (".sh", ".py", ".md", ".txt", ".mm", ".m", ".inc", ".h", ".tsv", ".json", ".log")
             script = base.endswith((".sh", ".py", ".zsh", ".bash"))
             if not replay and not script: continue
             files = [b / word for b in bases + [Path(repo)]] if "$" not in word else []

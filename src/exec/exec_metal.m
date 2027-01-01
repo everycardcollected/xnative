@@ -25134,7 +25134,8 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   void *raw = cached ? cachePipelineWarm(d->cache, &cd, why) : cachePipelineEx(d->cache, &cd, &co, why);
   if (!raw) return 0;
   if (__builtin_expect(shader_alt_on(), 0)) shader_alt_pipes(d, &cd, x, &o.shader_alt[0]);
-  if (__builtin_expect(x->layers_lib != NULL && x->layers_bytes != 0u, 0) && !x->compute_lib && !x->mesh && !x->targets && !cached)
+  // Also for a version with fixed formats, whose own pipeline comes only from the cache: it is the one that draws. Five pipelines, built at most once.
+  if (__builtin_expect(x->layers_lib != NULL && x->layers_bytes != 0u, 0) && !x->compute_lib && !x->mesh && !x->targets)
     o.grid_layers = gridLayersPipe(d, &cd, x, o.shader_alt[0] != NULL);
   id pipe = (__bridge id)raw;
   if (x->compute_lib) {
