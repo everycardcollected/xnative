@@ -7,7 +7,7 @@ import xn_lock as L
 base = Path(L.REPO) / "runs/tmp"; base.mkdir(parents=True, exist_ok=True)
 T = Path(tempfile.mkdtemp(prefix="queue-", dir=base)); Q, B = T / "queue", T / "bench"; B.mkdir()
 os.environ.pop("XN_LOCK_HELD", None)
-os.environ.update(XN_QUEUE_DIR=str(Q), XN_QUEUE_BENCH=str(B), XN_LOCK_DIR=str(T / "lock"), XN_LOCK_USED_GB="20/50", XN_LOCK_PRESSURE="1", XN_LOCK_GAMES="no-such-game", XN_QUEUE_SLOW_S="1")
+os.environ.update(XN_QUEUE_QUIET_S="0.2,0.5", XN_QUEUE_DIR=str(Q), XN_QUEUE_BENCH=str(B), XN_LOCK_DIR=str(T / "lock"), XN_LOCK_USED_GB="20/50", XN_LOCK_PRESSURE="1", XN_LOCK_GAMES="no-such-game", XN_QUEUE_SLOW_S="1")
 import xn_queue as X
 
 

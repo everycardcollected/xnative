@@ -658,6 +658,10 @@ uint64_t execLastShaderTicket(Exec *);
 uint64_t execExecutedArrival(Exec *);
 // 1 while a fence or label wait is queued on `queue`: what was queued behind it may run after work queued later elsewhere.
 int execQueueWaits(Exec *, uint32_t queue);
+// While the caller owns the queue's submit lock, take one snapshot for a raw read and its completion
+// record. These disjoint address ranges [lo, hi) change pages before the next submit. Free *out after use.
+typedef struct { uint64_t lo, hi; } ExecEditRange;
+uint32_t execPendingEdits(Exec *, uint32_t queue, ExecEditRange **out);
 // The highest arrival dequeued by ticket t's commit (>= the arrival of every item encoded into t; 0 = unknown).
 uint64_t execTicketArrivalHi(Exec *, uint64_t ticket);
 uint64_t execTicketArrivalLo(Exec *, uint64_t ticket);   // tk_lo, 0 = unknown

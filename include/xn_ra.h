@@ -552,6 +552,13 @@ typedef struct XnCohRawCommitItem {
   uint64_t write_gen;
 } XnCohRawCommitItem;
 _Static_assert(sizeof(XnCohRawCommitItem) == 24, "XnCohRawCommitItem layout must match CohRawCommitItem");
+// Reserve at most four items per page. On success they stay busy until the ticket ends, including on failure (ticket zero).
+uint32_t xn_coh_view_begin(XnRa *, uint64_t va, uint64_t end, const uint32_t *pages, uint32_t n, uint8_t join_only,
+                           XnCohRawCommitItem *items, uint32_t *count, XnCohJobList *jobs);
+void xn_coh_view_end(XnRa *, const XnCohRawCommitItem *, uint32_t n, uint64_t ticket, XnCohMarkList *);
+int32_t xn_coh_visit_begin(XnRa *, uint32_t stor_id, uint8_t undefined,
+                           XnCohMark *, uint32_t, XnCohMarkList *, XnCohOldItem *, uint32_t, XnCohOldItemList *,
+                           const XnCohRawCommitItem *check, uint32_t n);
 uint32_t xn_coh_gpu_newer_in_page(const XnRa *ra, uint32_t page, uint32_t lo_off, uint32_t hi_off);   // its stor_id, 0 for none
 // Write-backs of texture bytes that nobody drew (coherence.rs UNDRAWN_*), by kind: 0 to 2 no longer happen (seen at a CPU store,
 // at a GPU command that reads by address, at one in the batch that draws), 3 do (the texture was only created or activated). The call

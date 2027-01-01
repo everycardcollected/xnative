@@ -12,7 +12,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gpu_abi.h"
+#include "exec.h"
+#include "mem.h"
 #include "xn_ra.h"
+
+// Visit the pieces of one read that still use the current pages. The edit itself exports the other
+// pages before replacing them. Count a partial page once, even when several edits cover it.
+typedef void (*GfxRawPieceFn)(void *ctx, uint64_t va, uint64_t bytes);
+static inline uint64_t gfx_raw_unedited(const ExecEditRange *edits, uint32_t n, uint64_t va, uint64_t bytes,
+                                        GfxRawPieceFn piece, void *ctx) {
+  if (!va || !bytes) return 0;
+  const uint64_t end = bytes > UINT64_MAX - va ? UINT64_MAX : va + bytes;
+  uint64_t left = 0;
+  for (uint32_t i = 0; i < n && edits[i].lo < end; i++) {
+    if (edits[i].hi <= va) continue;
+    if (va < edits[i].lo) { piece(ctx, va, edits[i].lo - va); va = edits[i].lo; }
+    const uint64_t to = edits[i].hi < end ? edits[i].hi : end;
+    left += (to - 1) / MEM_PAGE - va / MEM_PAGE + 1;
+    va = to;
+  }
+  if (va < end) piece(ctx, va, end - va);
+  return left;
+}
 
 // A texture, and which levels and slices of it a command wrote.
 typedef XnCohWrote GfxWrote;

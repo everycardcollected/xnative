@@ -1746,6 +1746,28 @@ impl Coherence {
         }
     }
 
+    // A view pins even a released storage until its export ends. What a command wrote by address since, or a mark on its way,
+    // doesn't keep the claim alive: the surface's bytes are home, and that write is newer in memory.
+    pub(super) fn raw_item_matches(&self, it: &CohRawCommitItem, pinned: bool) -> bool {
+        let part = it.part as usize;
+        if part >= 4 || it.page == MEM_NONE { return false; }
+        self.stor(StorId(it.stor_id)).is_some_and(|st| {
+            (pinned || !st.removed)
+                && st.n_gpu > 0
+                && st.handle != 0
+                && st.rep == Representation::PrivateTwin
+                && !st.sl_detach_pending
+                && st.tex_all.is_some()
+                && st.write_gen == it.write_gen
+                && st.slots.get(it.slot_idx as usize).is_some_and(|sl| {
+                    sl.page == Some(it.page)
+                        && sl.state[part] == PartState::Gpu
+                        && (sl.busy | sl.gmerge | if pinned { 0 } else { sl.marking | sl.rawm }) & (1 << part) == 0
+                        && sl.span_lo[part] < sl.span_hi[part]
+                })
+        })
+    }
+
     /// Commits listed parts `Gpu -> Both` with `MEM_R` marks, after the export ticket has ended. A part is skipped if its
     /// storage was removed, flipped, remapped or written meanwhile (`write_gen`), or if it is not plain `Gpu` any more
     /// (`busy`, `marking`, `gmerge`). Returns the parts changed.
@@ -1753,26 +1775,9 @@ impl Coherence {
         if items.is_empty() { return 0; }
         let mut n = 0u32;
         for it in items {
+            if !self.raw_item_matches(it, false) { continue; }
             let part = it.part as usize;
-            if part >= 4 || it.page == MEM_NONE { continue; }
             let sid = StorId(it.stor_id);
-            let bit = 1u8 << part;
-            let ok = self.stor(sid).is_some_and(|st| {
-                !st.removed
-                    && st.n_gpu > 0
-                    && st.handle != 0
-                    && st.rep == Representation::PrivateTwin
-                    && !st.sl_detach_pending
-                    && st.tex_all.is_some()
-                    && st.write_gen == it.write_gen
-                    && st.slots.get(it.slot_idx as usize).is_some_and(|sl| {
-                        sl.page == Some(it.page)
-                            && sl.state[part] == PartState::Gpu
-                            && ((sl.busy | sl.marking | sl.gmerge | sl.rawm) & bit) == 0
-                            && sl.span_lo[part] < sl.span_hi[part]
-                    })
-            });
-            if !ok { continue; }
             self.set_part_state_why(sid, it.slot_idx as usize, part, PartState::Both, 8);
             self.want_mark(Some(it.page), part, marks);
             n += 1;

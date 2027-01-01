@@ -120,6 +120,8 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"DUMP_NEXT", &g_ctl_dump_left, 0, 2000},                // above
     {"LOCK_SPIN", &g_xn_lock_spin, 0, 1000}, {"LOCK_METER", &g_xn_lock_meter, 0, 1},   // xn_lockmeter.h
     {"TM_COUNT_EVERY", &g_xn_tm_count_every, 0, 100000},     // xn_tm_game.c: the storage count for reports, after every n-th scan
+    {"HOME_ASYNC", &g_xn_home_async, 0, 2},
+    {"HOME_LEVELS", &g_xn_home_levels, 0, 1},                // xn_tm_game.c: 0 = all levels come home, for tests
     {"WAKE_TRACE", &g_wt_ask, 0, 100000},                     // xn_waketrace.h: record this many presents from now
     {"NO_GPU", &g_no_gpu.script, 0, XN_NO_GPU_MAX}};          // xn_skip.h: this many presents without draws
 

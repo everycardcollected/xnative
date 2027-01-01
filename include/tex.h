@@ -197,6 +197,14 @@ uint32_t texRawUploads(Tex *, uint64_t va, uint64_t bytes, int how, const struct
 uint32_t texExportGpuRawRange(Tex *, uint64_t va, uint64_t bytes, GpuConvertJob *out, uint32_t max);
 // Does a surface, also one that was removed, have bytes of [va, va + bytes) newer than guest memory? Asks only.
 int texSurfaceNewer(Tex *, uint64_t va, uint64_t bytes);
+enum { TEX_HOME_OK, TEX_HOME_BUSY, TEX_HOME_SHARED, TEX_HOME_MERGE, TEX_HOME_MAP, TEX_HOME_OTHER,
+       TEX_HOME_JOINED, TEX_HOME_CHECKED, TEX_HOME_REASONS };
+typedef struct { uint64_t compared, differing, skipped; } TexHomeCheck;
+typedef void (*TexHomeQueue)(void *, const GpuConvertJob *, uint32_t, void (*)(void *, uint64_t), void *);
+typedef int (*TexHomeVisit)(void *, uint64_t, uint64_t);
+typedef void (*TexHomeNote)(void *, uint64_t, uint64_t, int failed);
+// A null queue can only join a pending export. A visitor asks to check its bytes too.
+uint32_t texHomeView(Tex *, uint64_t va, uint64_t bytes, void *ctx, TexHomeQueue, TexHomeNote, TexHomeVisit, TexHomeCheck *);
 // Snapshot the exported PrivateTwin Gpu parts (with write_gen) over [va, va + bytes) at enqueue time, and commit those parts Gpu -> Both (applying
 // MEM_R marks) ONLY when the GPU ticket has completed.
 struct XnCohRawCommitItem;

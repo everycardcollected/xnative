@@ -49,6 +49,7 @@ void gfxDiscardReport(const char *why);
 // submit-time raw-read exports (lists, jobs, collector growths past 64 jobs, batches past 128 written twins:
 // both silent drops before) and the [RAW_EXPORT] line, printed once.
 void gfxRawExportStats(uint64_t out[4]);
+uint64_t gfxRawEditedPages(void);   // pages left out of raw exports, counted once per read
 void gfxRawExportReport(const char *why);
 // XNATIVE_TEXMEM=...-ownrow: a slot whose new texture's row is in use gets a row of its own, instead of a wait for the upload on the CPU
 // (gfx_desc.c). Before the first descriptor is written. Report: [OWN_ROW].

@@ -514,6 +514,8 @@ pub struct Coherence {
     pub(super) alive: u32,
     pub(super) by_va: FastMap<u64, Vec<(StorId, u32)>>,
     pub(super) by_page: FastMap<u32, Vec<(StorId, u32)>>,
+    // A second view can use the same busy part only for the same draw.
+    view_exports: FastMap<(StorId, u32, u8), u64>,
     /// By claimed part: the bytes a command wrote by address since (`raw_wrote_page`). The claim does not reach them.
     pub(super) raw_over: FastMap<(StorId, u32, u8), Vec<RawOver>>,
     /// By `Stale` part: CPU stores its texture has not got yet (`owe`). The next sync uploads just these bytes.
@@ -641,6 +643,7 @@ impl Coherence {
             stors: vec![None], free_stors: Vec::new(),
             ids: vec![IdEntry::default()], free_ids: Vec::new(), alive: 0,
             by_va: FastMap::default(), by_page: FastMap::default(), raw_over: FastMap::default(),
+            view_exports: FastMap::default(),
             owed: FastMap::default(), stale_store: true, stale_n: [0; STALE_NSTATS],
             demat_cands: FastSet::default(),
             sweep_tick: 0, stor_seq: 0,
@@ -917,6 +920,8 @@ impl Coherence {
         for &(sid, si) in holders {
             let Some(st) = self.stor(sid) else { continue };
             let s = st.slots[si as usize].state[part];
+            // Even a retired surface may still be writing this page.
+            if st.slots[si as usize].busy & (1 << part) != 0 && self.view_exports.contains_key(&(sid, si, part as u8)) { return 0; }
             // The texture of a removed SharedLinear storage is guest memory until its last user has ended.
             let sl_direct = self.sl_direct_read && st.rep == Representation::SharedLinear;
             match s {
@@ -1526,6 +1531,10 @@ impl Coherence {
         });
         let bit = 1u8 << part;
         let holders = self.by_page.get(&page).map(|v| SmallHolders::from_slice(v)).unwrap_or_else(SmallHolders::empty);
+
+        if !self.view_exports.is_empty() && holders.as_slice().iter().any(|&(sid, si)| self.view_exports.contains_key(&(sid, si, part as u8))) {
+            return TouchBeginResult::WaitTurn;
+        }
 
         if first_iter {
             if is_write { self.counts.store_faults += 1; } else { self.counts.load_faults += 1; }
@@ -2625,13 +2634,115 @@ impl Coherence {
         mask
     }
 
+    // A raw snapshot omits parts it cannot commit. A view must instead take them all or use the visitor.
+    pub fn view_begin(&mut self, va: u64, end: u64, pages: &[u32], join_only: bool,
+                      items: &mut Vec<CohRawCommitItem>, jobs: &mut Vec<CohConvertJob>) -> u32 {
+        // Reasons in tex.h.
+        const BUSY: u32 = 1;
+        const SHARED: u32 = 2;
+        const MERGE: u32 = 3;
+        const MAP: u32 = 4;
+        const OTHER: u32 = 5;
+        let mut joined = false;
+        for (i, &pg) in pages.iter().enumerate() {
+            let base = (va & !(MEM_PAGE - 1)) + i as u64 * MEM_PAGE;
+            if pg == MEM_NONE || self.is_va_map_fenced(base) { return MAP; }
+            let lo = va.saturating_sub(base);
+            let hi = (end - base).min(MEM_PAGE);
+            let Some(holders) = self.by_page.get(&pg) else { continue };
+            let (mut take, mut pending) = (0u8, 0u8);
+            for &(sid, si) in holders {
+                let Some(st) = self.stor(sid) else { continue };
+                let sl = &st.slots[si as usize];
+                for p in 0..4 {
+                    let bit = 1u8 << p;
+                    if !sl.overlaps_in_page(st.layout.va, p, lo, hi) { continue; }
+                    if st.rep == Representation::SharedLinear || st.sl_detach_pending { return SHARED; }
+                    if (sl.marking | sl.rawm | sl.gmerge) & bit != 0 || sl.merge[p] != 0 || sl.snap[p] != 0
+                        || sl.jobs[p] == self.handed.wrapping_add(1) || self.owed.contains_key(&(sid, si, p as u8)) { return MERGE; }
+                    if sl.busy & bit != 0 {
+                        if sl.va == base && sl.state[p] == PartState::Gpu && take & bit == 0
+                            && self.view_exports.get(&(sid, si, p as u8)) == Some(&st.write_gen) {
+                            pending |= bit;
+                            joined = true;
+                            continue;
+                        }
+                        return BUSY;
+                    }
+                    if matches!(sl.state[p], PartState::None | PartState::Stale | PartState::Meta) { continue; }
+                    if !st.writable && matches!(sl.state[p], PartState::Cpu | PartState::Both) { continue; }
+                    // Boosts test virtual addresses. Two names for a page need the old wait.
+                    if sl.va != base { return MAP; }
+                    if pending & bit != 0 { return BUSY; }
+                    if st.removed || !st.writable || st.handle == 0 || st.tex_all.is_none()
+                        || sl.state[p] != PartState::Gpu || take & bit != 0 { return OTHER; }
+                    take |= bit;
+                }
+            }
+            let first = items.len();
+            self.snapshot_gpu_raw_page(pg, lo, hi, items);
+            if items.len() - first != take.count_ones() as usize { return OTHER; }
+            // Do not export an adjacent part a second time while its first ticket owns it.
+            while take != 0 {
+                let a = take.trailing_zeros();
+                let b = a + (take >> a).trailing_ones();
+                take &= !((1u8 << b) - 1);
+                let before = jobs.len();
+                self.export_gpu_raw_page_peek(pg, lo.max(a as u64 * PART_BYTES), hi.min(b as u64 * PART_BYTES), jobs);
+                if jobs.len() == before { return OTHER; }
+            }
+        }
+        if items.is_empty() { return if joined { 0 } else { OTHER }; }
+        if join_only { return OTHER; }
+        for it in items {
+            let sid = StorId(it.stor_id);
+            self.note_gpu_use(sid);
+            self.view_exports.insert((sid, it.slot_idx, it.part), it.write_gen);
+            let st = self.stor_mut(sid).unwrap();
+            let sl = &mut st.slots[it.slot_idx as usize];
+            sl.busy |= 1 << it.part;
+            sl.h.bump();
+            st.pins += 1;
+        }
+        0
+    }
+
+    pub fn view_end(&mut self, items: &[CohRawCommitItem], ticket: u64, marks: &mut Vec<CohMark>) {
+        self.home_by(ticket, items.iter().map(|it| (StorId(it.stor_id), it.slot_idx, it.part as usize)));
+        for it in items {
+            let (sid, si, p) = (StorId(it.stor_id), it.slot_idx as usize, it.part as usize);
+            self.view_exports.remove(&(sid, it.slot_idx, it.part));
+            let st = self.stor_mut(sid).unwrap();
+            let sl = &mut st.slots[si];
+            sl.busy &= !(1 << p);
+            sl.h.bump();
+            st.pins -= 1;
+            let removed = st.removed;
+            // Like the visitor, give up the claim. Both would allow another export over a later store.
+            if ticket != 0 && self.raw_item_matches(it, true) {
+                self.raw_drop(sid, si, p, u64::MAX);   // the next upload brings the whole part
+                self.set_part_state(sid, si, p, if removed { PartState::None } else { PartState::Stale });
+                if !removed { self.stor_mut(sid).unwrap().slots[si].aged |= 1 << p; }
+            }
+            self.want_mark(Some(it.page), p, marks);
+        }
+    }
+
     pub fn current_begin(&mut self, sid: StorId, undefined: bool) -> CurrentBeginResult {
+        self.visit_begin(sid, undefined, &[])
+    }
+
+    // The comparison visitor borrows the original export's pins. No store or page edit can get between the two copies.
+    pub fn visit_begin(&mut self, sid: StorId, undefined: bool, check: &[CohRawCommitItem]) -> CurrentBeginResult {
+        let checking = !check.is_empty();
         let (nslots, stor_va, shared_slots) = match self.stor(sid) {
             Some(st) => (st.slots.len(), st.layout.va, st.shared_page_slots),
             None => return CurrentBeginResult::Ready { marks: Vec::new(), olds: Vec::new() },
         };
         if shared_slots == 0 {
-            if let Some(st) = self.stor_mut(sid) { st.pins += 1; }
+            if !checking {
+                if let Some(st) = self.stor_mut(sid) { st.pins += 1; }
+            }
             return CurrentBeginResult::Ready { marks: Vec::new(), olds: Vec::new() };
         }
         let next_handed = self.handed.wrapping_add(1);
@@ -2648,10 +2759,20 @@ impl Coherence {
                     let Some(ost) = self.stor(osid) else { continue };
                     let oslot = &ost.slots[osi as usize];
                     let ost_p = oslot.state[p];
-                    if oslot.holds[p] == PartState::None || (ost.removed && ost_p != PartState::Gpu) { continue; }
+                    if oslot.holds[p] == PartState::None { continue; }
                     let (l, h) = oslot.span_in_page(ost.layout.va, p);
                     if !(l < hi && lo < h) { continue; }
-                    if (oslot.busy >> p) & 1 != 0 || self.is_va_map_fenced(oslot.va) { return CurrentBeginResult::WaitTurn; }
+                    if checking {
+                        if ost_p != PartState::Gpu || oslot.rawm & (1 << p) != 0
+                            || !check.iter().any(|it| it.stor_id == osid.0 && it.slot_idx == osi && it.part == p as u8
+                                && Some(it.page) == oslot.page && it.write_gen == ost.write_gen) { continue; }
+                    } else {
+                        if ost.removed && ost_p != PartState::Gpu {
+                            if self.view_exports.contains_key(&(osid, osi, p as u8)) { return CurrentBeginResult::WaitTurn; }
+                            continue;
+                        }
+                        if (oslot.busy >> p) & 1 != 0 || self.is_va_map_fenced(oslot.va) { return CurrentBeginResult::WaitTurn; }
+                    }
                     let delta = sl.va.wrapping_sub(oslot.va);
                     let covered = stor_va.wrapping_add(sl.span_lo[p]) <= ost.layout.va.wrapping_add(oslot.span_lo[p]).wrapping_add(delta)
                         && stor_va.wrapping_add(sl.span_hi[p]) >= ost.layout.va.wrapping_add(oslot.span_hi[p]).wrapping_add(delta);
@@ -2668,14 +2789,16 @@ impl Coherence {
         }
         let mut marks = Vec::new();
         let mut out_olds = Vec::with_capacity(olds.len());
-        for &(osid, osi, p) in &olds {
-            let st = self.stors[osid.0 as usize].as_mut().unwrap();
-            st.slots[osi as usize].busy |= 1u8 << p;
-            st.slots[osi as usize].h.bump();
-            st.pins += 1;
+        if !checking {
+            for &(osid, osi, p) in &olds {
+                let st = self.stors[osid.0 as usize].as_mut().unwrap();
+                st.slots[osi as usize].busy |= 1u8 << p;
+                st.slots[osi as usize].h.bump();
+                st.pins += 1;
+            }
+            for &(osid, _, _) in &olds { self.note_gpu_use(osid); }
+            if let Some(st) = self.stor_mut(sid) { st.pins += 1; }
         }
-        // `current()` resolves the bytes of an overlapping storage: a GPU use.
-        for &(osid, _, _) in &olds { self.note_gpu_use(osid); }
         for &(osid, osi, p) in &olds {
             let (promote, pg) = {
                 let sl = &self.stor(osid).unwrap().slots[osi as usize];
@@ -2693,7 +2816,6 @@ impl Coherence {
                 lo: sl.span_lo[p], hi: sl.span_hi[p], has_merge: sl.merge[p] != 0 || sl.rawm & (1u8 << p) != 0,
             });
         }
-        if let Some(st) = self.stor_mut(sid) { st.pins += 1; }
         CurrentBeginResult::Ready { marks, olds: out_olds }
     }
 

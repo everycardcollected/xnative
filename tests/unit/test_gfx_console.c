@@ -5118,7 +5118,7 @@ static void test_mixed_bar_ranges_omit_priv_tex(void) {
 // A list that execute() cuts for XnTmOps.copied_next arrives whole and in order
 // The owner is a stand-in that asks for a cut before every single op. All ops, with every barrier, binding and copy they name, must
 // arrive as from the uncut list, the wait in the list must stay at its place, and copied_into must follow each piece at once.
-static struct { Exec *exec; int cut; uint32_t next, pieces, wrong; uint64_t ticket; ExecHandle tex; uint32_t told, homes; TexId surface; int has_surface; uint64_t seen; char said[32]; } g_lc;
+static struct { Exec *exec; int cut, open; uint32_t next, pieces, wrong, refused; uint64_t ticket; ExecHandle tex; uint32_t told, homes; TexId surface; int has_surface; uint64_t seen; char said[32]; } g_lc;
 // What execute() does, in order: S a piece queued, Y the owner's textures held, M the surface marked as written, H its bytes brought home.
 static void lc_made(XnTmGame *g, const TexDesc *d, uint64_t va) { (void)g; (void)d; (void)va; }
 static void lc_say(char c) {
@@ -5144,8 +5144,16 @@ static uint32_t lc_copied_next(XnTmGame *g, const uint32_t *ids, uint32_t n, con
   (void)g; (void)ids; (void)n; (void)s;
   return g_lc.cut && from + 1 < to ? from + 1 : to;
 }
+static void lc_copied_begin(XnTmGame *g) {
+  (void)g;
+  g_lc.wrong += g_lc.open || mockLastTicket() != g_lc.ticket;
+  g_lc.open = 1;
+}
 static void lc_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) {
   (void)g; (void)q; (void)ids; (void)n; (void)s;
+  g_lc.wrong += !g_lc.open;
+  g_lc.open = 0;
+  if (from == to) { g_lc.refused++; return; }
   g_lc.wrong += from != g_lc.next || to <= from || mockLastTicket() != g_lc.ticket + 1;
   g_lc.next = to; g_lc.ticket = mockLastTicket(); g_lc.pieces++;
 }
@@ -5539,7 +5547,7 @@ static void raw_write_beside_a_store(TestEnv *e, ID3D12CommandQueue *q, ID3D12Re
 static void test_list_cut_for_the_texture_owner(void) {
   static const XnTmOps ops = {
     .take = lc_take, .give = lc_give, .row = lc_row, .name = lc_name, .sync_words = lc_sync_words, .device = lc_device, .hold = lc_hold, .let_go = lc_ids, .sync = lc_sync,
-    .wrote = lc_wrote, .copied_into = lc_copied_into, .surface = lc_surface, .surface_wrote = lc_surface_wrote, .made = lc_made,
+    .wrote = lc_wrote, .copied_begin = lc_copied_begin, .copied_into = lc_copied_into, .surface = lc_surface, .surface_wrote = lc_surface_wrote, .made = lc_made,
     .home = lc_home, .barrier = lc_barrier,
     .copied_next = lc_copied_next, .copied = lc_copied, .over = lc_over,
   };
@@ -5642,6 +5650,16 @@ static void test_list_cut_for_the_texture_owner(void) {
     CHECK(nbar == 4, "list cut: the list has %u barriers, not 4", nbar);
     CHECK(n[0] && n[0] == n[1] && !memcmp(whole, cut, n[0] * sizeof *whole), "list cut: the ops of the cut list differ (%u, %u)", n[0], n[1]);
     CHECK(waits[0] == 1 && waits[1] == 1 && waits_at[0] == waits_at[1], "list cut: the wait moved (after %u, %u ops)", waits_at[0], waits_at[1]);
+    const unsigned faults = e.faults;
+    void *lists[1] = { cl };
+    g_lc.wrong = g_lc.refused = g_lc.pieces = 0;
+    g_lc.ticket = mockLastTicket();
+    mockFailSubmit(1);
+    q->v->ExecuteCommandLists(q, 1, lists);
+    mockFailSubmit(0);
+    CHECK(e.faults > faults && !g_lc.wrong && !g_lc.open && !g_lc.pieces && g_lc.refused == 1,
+          "list cut: a refused piece must end the copy step without a write-back");
+    e.faults = faults;
   }
   if (ok) list_cut_over_a_drawn_surface(&e, q, t, buf);
   if (ok) list_cut_between_two_levels(&e, q, t, buf);

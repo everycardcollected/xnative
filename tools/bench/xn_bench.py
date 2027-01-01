@@ -233,8 +233,13 @@ def run(a, extra):
             began = time.time(); mem = Memory(R / "stop"); mem.start()
             game = out("pgrep", "-P", str(p.pid)).split()          # the launcher and the game are one process
             others = Others(int(game[0]) if game else None)
+        t0 = time.time()
         with open(tsv) as f:
             f.seek(pos); chunk = tail + f.read(); pos = f.tell()
+        tail_bytes(R / "log.txt", 1)
+        if time.time() - t0 > 2:           # the drive did not answer, or the whole Mac stood still; the game stands still with it
+            meta.setdefault("blocked_reads", []).append([round(t0, 1), round(time.time() - t0, 1)])
+            print(f"{a.tag}: reading the game's files took {time.time() - t0:.1f} s: the drive or the Mac stood still, not the game alone", flush=True)
         lines = chunk.split("\n"); tail = lines.pop()
         new = sum(1 for l in lines if (c := l.split("\t", 2))[0].isdigit() and int(c[1]) >= D3)
         if lines:

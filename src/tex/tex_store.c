@@ -1307,6 +1307,145 @@ static int touch_impl(Tex *t, uint32_t page, uint32_t part, uint32_t access, Tou
   return ret;
 }
 
+typedef struct {
+  Tex *tex;
+  uint32_t n;
+  uint64_t ticket, va, bytes;
+  void *ctx;
+  TexHomeNote note;
+  _Atomic int arrived;
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  TexHomeCheck *check;
+  uint8_t *saved;
+  XnCohRawCommitItem items[];
+} ViewExport;
+
+static void view_release(ViewExport *v) {
+  Tex *t = v->tex;
+  if (!v->ticket) v->note(v->ctx, v->va, v->bytes, 1);
+  XnCohMarkList marks = {0};
+  big_lock(t, XN_ST_HOLD_OTHER);
+  xn_coh_view_end(t->ra, v->items, v->n, v->ticket, &marks);
+  if (marks.count) apply_marks(t, marks.items, marks.count);
+  xn_coh_marks_free(&marks);
+  big_unlock(t);
+  next_turn(t);
+  tell(t);
+  free(v->saved);
+  free(v);
+}
+
+// A refusal can arrive inside the queue call. Report failure after the caller has announced the queued write.
+static void view_arrived(ViewExport *v) {
+  if (atomic_exchange(&v->arrived, 1)) view_release(v);
+}
+
+static void view_ended(void *ctx, uint64_t ticket) {
+  ViewExport *v = ctx;
+  if (!v->check) {
+    v->ticket = ticket;
+    view_arrived(v);
+    return;
+  }
+  // Only the caller can run the comparison. The completion thread must never wait on itself.
+  pthread_mutex_lock(&v->mu);
+  v->ticket = ticket;
+  pthread_cond_signal(&v->cv);
+  pthread_mutex_unlock(&v->mu);
+}
+
+static _Thread_local ViewExport *checking;
+static int same_draw(ViewExport *v, uint32_t i) {
+  XnCohStorDiag d;
+  return xn_coh_stor_diag(v->tex->ra, v->items[i].stor_id, &d) && d.write_gen == v->items[i].write_gen;
+}
+static void compare_visit(ViewExport *v, const XnCohOldItemList *old) {
+  static _Atomic uint32_t said;
+  // Two pieces of a visitor can meet in the same part.
+  uint8_t *seen = v->saved + (size_t)v->n * PART;
+  for (uint32_t k = 0; k < old->count; k++) {
+    const XnCohOldItem *o = old->items + k;
+    for (uint32_t i = 0; i < v->n; i++) {
+      XnCohRawCommitItem *it = v->items + i;
+      if (seen[i] || it->stor_id != o->stor_id || it->slot_idx != o->slot_idx || it->part != o->part || it->page != o->page || !same_draw(v, i)) continue;
+      const uint8_t *p = memPagePin(v->tex->mem, it->page);
+      if (!p) break;
+      const uint64_t va = xn_coh_stor_va(v->tex->ra, o->stor_id) + o->lo;
+      const uint8_t *a = v->saved + (size_t)i * PART + va % PART, *b = p + va % MEM_PAGE;
+      const size_t n = o->hi - o->lo;
+      seen[i] = 1;
+      v->check->compared++;
+      v->check->skipped--;
+      if (memcmp(a, b, n)) {
+        v->check->differing++;
+        if (atomic_fetch_add(&said, 1) < 8) {
+          size_t j = 0;
+          while (a[j] == b[j]) j++;
+          fprintf(stderr, "[HOME_ASYNC] byte %llx queued %02x visitor %02x\n", (unsigned long long)(va + j), a[j], b[j]);
+        }
+      }
+      memPageUnpin(v->tex->mem, it->page);
+      break;
+    }
+  }
+}
+
+uint32_t texHomeView(Tex *t, uint64_t va, uint64_t bytes, void *ctx, TexHomeQueue queue, TexHomeNote note, TexHomeVisit visit, TexHomeCheck *check) {
+  const uint64_t base = va & ~(MEM_PAGE - 1ull);
+  const uint32_t n = (uint32_t)((va + bytes - base + MEM_PAGE - 1) / MEM_PAGE);
+  ViewExport *v = calloc(1, sizeof *v + (size_t)n * 4 * sizeof *v->items);
+  uint32_t *pages = malloc((size_t)n * sizeof *pages);
+  if (!v || !pages) die("memory");
+  XnCohJobList jobs = {0};
+  raw_held_ran(t);
+  big_lock(t, XN_ST_HOLD_OTHER);
+  for (uint32_t i = 0; i < n; i++) pages[i] = memGpuPageAt(t->mem, base + (uint64_t)i * MEM_PAGE);
+  uint32_t why = xn_coh_view_begin(t->ra, va, va + bytes, pages, n, !queue, v->items, &v->n, &jobs);
+  // A shared storage can change handles before the last texture goes.
+  if (jobs.count) emit_pin(t);
+  big_unlock(t);
+  free(pages);
+  if (why || !jobs.count) { free(v); return why ? why : TEX_HOME_JOINED; }
+  v->tex = t;
+  v->va = va; v->bytes = bytes; v->ctx = ctx; v->note = note;
+  if (visit) {
+    v->check = check;
+    v->ticket = UINT64_MAX;
+    pthread_mutex_init(&v->mu, NULL);
+    pthread_cond_init(&v->cv, NULL);
+  }
+  queue(ctx, (const GpuConvertJob *)jobs.items, jobs.count, view_ended, v);
+  emit_unpin(t);
+  xn_coh_jobs_free(&jobs);
+  note(ctx, va, bytes, 0);
+  if (!visit) { view_arrived(v); return TEX_HOME_OK; }
+
+  pthread_mutex_lock(&v->mu);
+  while (v->ticket == UINT64_MAX) pthread_cond_wait(&v->cv, &v->mu);
+  pthread_mutex_unlock(&v->mu);
+  pthread_cond_destroy(&v->cv);
+  pthread_mutex_destroy(&v->mu);
+  check->skipped += v->n;
+  if (!(v->saved = calloc(v->n, PART + 1))) die("memory");
+  int any = 0;
+  for (uint32_t i = 0; v->ticket && i < v->n; i++) {
+    XnCohRawCommitItem *it = v->items + i;
+    const uint8_t *p = memPagePin(t->mem, it->page);
+    if (!p) { any = 0; break; }
+    memcpy(v->saved + (size_t)i * PART, p + it->part * PART, PART);
+    memPageUnpin(t->mem, it->page);
+    any |= same_draw(v, i);
+  }
+  if (any) {
+    checking = v;
+    visit(ctx, va, bytes);
+    checking = NULL;
+  }
+  view_release(v);
+  return TEX_HOME_CHECKED;
+}
+
 // current()
 static void current(Tex *t, uint32_t sid, int undefined, uint8_t start_state) {
   raw_held_ran(t);
@@ -1319,8 +1458,8 @@ static void current(Tex *t, uint32_t sid, int undefined, uint8_t start_state) {
     const uint32_t turn = atomic_load(&t->turn);
     XnCohMark mbuf[64];
     XnCohMarkList mlist = {0};
-    int ready = xn_coh_current_begin(t->ra, sid, (uint8_t)(undefined ? 1 : 0),
-                                     mbuf, 64, &mlist, obuf, 64, &olist);
+    int ready = xn_coh_visit_begin(t->ra, sid, undefined != 0, mbuf, 64, &mlist, obuf, 64, &olist,
+                                   checking ? checking->items : NULL, checking ? checking->n : 0);
     if (ready) {
       if (mlist.count) apply_marks(t, mlist.items, mlist.count);
       xn_coh_marks_free(&mlist);
@@ -1376,6 +1515,18 @@ static void current(Tex *t, uint32_t sid, int undefined, uint8_t start_state) {
       g_xn_home_wait.format = dg.format; g_xn_home_wait.width = dg.width; g_xn_home_wait.height = dg.height; g_xn_home_wait.jobs += back.n;
       g_xn_home_wait.va = dg.va; g_xn_home_wait.bytes = dg.bytes; g_xn_home_wait.removed = dg.removed;
       g_xn_home_wait.gen = dg.write_gen; g_xn_home_wait.epoch = dg.rb_epoch; g_xn_home_wait.poison = dg.rb_poison;
+      pthread_mutex_lock(&t->hist_mu);
+      const TexHistEntry *e = hist_find_locked(t, dg.handle);
+      g_xn_home_wait.surface = e ? e->tid : 0;
+      pthread_mutex_unlock(&t->hist_mu);
+      g_xn_home_wait.first = UINT64_MAX;
+      g_xn_home_wait.last = 0;
+      for (uint32_t i = 0; i < olist.count; i++) {
+        const XnCohOldItem *o = olist.items + i;
+        if (o->stor_id != olist.items[0].stor_id) continue;
+        if (dg.va + o->lo < g_xn_home_wait.first) g_xn_home_wait.first = dg.va + o->lo;
+        if (dg.va + o->hi > g_xn_home_wait.last) g_xn_home_wait.last = dg.va + o->hi;
+      }
     }
     pthread_mutex_lock(&t->cb_mu);
     TexRun run_fn = t->run; void *run_ctx = t->run_ctx;
@@ -1394,7 +1545,14 @@ static void current(Tex *t, uint32_t sid, int undefined, uint8_t start_state) {
       xnrecEmit(XNREC_ALIAS, &r, sizeof r);
     }
     big_lock(t, XN_ST_HOLD_OTHER);
-    xn_coh_home_by(t->ra, by, olist.items, olist.count);
+    if (checking) compare_visit(checking, &olist);
+    else xn_coh_home_by(t->ra, by, olist.items, olist.count);
+  }
+  if (checking) {
+    xn_coh_old_items_free(&olist);
+    big_unlock(t);
+    free(back.at);
+    return;
   }
   if (waited) xnProfAddReadback(waited, xn_coh_stor_va(t->ra, sid), 0);
   XnCohMark fmbuf[128];

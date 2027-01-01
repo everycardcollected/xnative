@@ -994,6 +994,7 @@ void gpuc2VariantProofDigest(const void *p, const void *vp, uint8_t out_sha256[3
   if (out_sha256) memset(out_sha256, 0, 32);
 }
 int execQueueWaits(Exec *e, uint32_t q) { (void)e; (void)q; return 0; }   // nothing here ever waits
+uint32_t execPendingEdits(Exec *e, uint32_t q, ExecEditRange **out) { (void)e; (void)q; *out = NULL; return 0; }
 void execQueryResults(uint64_t *written, uint64_t *lost) { *written = *lost = 0; }   // no visibility counts here
 uint32_t execTextureShows(ExecHandle h, uint32_t level) { (void)h; (void)level; return 2; }
 void execLeftBoundAdd(Exec *e, const ExecConvert *j, uint64_t va, uint64_t bytes) { (void)e; (void)j; (void)va; (void)bytes; }

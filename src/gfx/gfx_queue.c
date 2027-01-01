@@ -1046,6 +1046,8 @@ static void emit_queue_sync_one_cb(void *ctx, const GpuConvertJob *jobs, uint32_
 // [RAW_EXPORT] totals (gfxRawExportReport): lists with raw reads exported, jobs, collector growths past the initial 64
 // jobs, batches whose written-twin set grew past 128 ids.
 static _Atomic uint64_t g_raw_lists, g_raw_jobs, g_raw_grew, g_bw_grew;
+static _Atomic uint64_t g_raw_edited_pages;
+uint64_t gfxRawEditedPages(void) { return atomic_load_explicit(&g_raw_edited_pages, memory_order_relaxed); }
 static _Atomic uint64_t g_raw_up, g_raw_up_jobs, g_raw_up_bytes;   // writes by address that surfaces take behind the command (raw_uploads)
 static _Atomic uint64_t g_raw_writes, g_raw_ns;   // writes by address looked up among the textures, and the time for that
 static _Atomic uint64_t g_raw_over, g_raw_over_bytes, g_raw_over_held;   // writes by address where a surface had newer bytes (16 KiB parts)
@@ -1086,37 +1088,6 @@ static int blobHasRawRead(const GfxBlob *b) {
   return 0;
 }
 
-static void gfxCollectBlobRawReads(GfxDevice *d, const GfxBlob *b, const GfxWrote *batch_written, uint32_t nbatch_written,
-                                   GfxRawWb *w) {
-  if (!b || !d || !d->tex) return;
-  for (uint32_t k = 0; k < b->s.ncopies; k++) {
-    const ExecCopy *cp = &b->s.copies[k];
-    if ((cp->kind == EXEC_COPY_MEMORY || cp->kind == EXEC_COPY_TO_TEXTURE) && cp->from_va && cp->bytes)
-      gfx_raw_collect_range(w, cp->from_va, cp->bytes, batch_written, nbatch_written, raw_range_src, raw_tex_src, d);
-  }
-  for (uint32_t k = 0; k < b->s.ncopy_as; k++) {
-    if (b->s.copy_as[k].src_va)
-      gfx_raw_collect_range(w, b->s.copy_as[k].src_va, 65536ull, batch_written, nbatch_written, raw_range_src, raw_tex_src, d);
-  }
-  for (uint32_t k = 0; k < b->s.nbuild_as; k++) {
-    const ExecBuildAS *ba = &b->s.build_as[k];
-    if (ba->instances_va && ba->instance_count)
-      gfx_raw_collect_range(w, ba->instances_va, (uint64_t)ba->instance_count * 64ull, batch_written, nbatch_written,
-                            raw_range_src, raw_tex_src, d);
-    for (uint32_t g = 0; g < ba->geom_count && ba->first_geom + g < b->s.nrt_geoms; g++) {
-      const ExecRtGeom *eg = &b->s.rt_geoms[ba->first_geom + g];
-      if (eg->vertex_va && eg->vertex_count && eg->vertex_stride)
-        gfx_raw_collect_range(w, eg->vertex_va,
-                              (uint64_t)eg->vertex_count * (ba->blas_builder ? eg->vertex_stride & 0x7fffu : eg->vertex_stride),
-                              batch_written, nbatch_written, raw_range_src, raw_tex_src, d);
-      if (eg->index_va && eg->index_count)
-        gfx_raw_collect_range(w, eg->index_va,
-                              (uint64_t)eg->index_count * (eg->index_format == DXGI_FORMAT_R32_UINT ? 4ull : 2ull),
-                              batch_written, nbatch_written, raw_range_src, raw_tex_src, d);
-    }
-  }
-}
-
 // Deferred PrivateTwin Gpu -> Both raw-export commit node. Snapshotted with write_gen
 // at enqueue time, bound to the execConvertAsyncOnQueue ticket in raw_commit_on_submit (strictly before retire_hold
 // releases), and applied ONLY on GPU ticket completion in gfxEnded -> gfxDrainRawCommits.
@@ -1148,54 +1119,61 @@ static void raw_commit_append_range(Tex *tex, uint64_t va, uint64_t bytes,
   *n += got;
 }
 
-static GfxPendingRawCommit *gfxPrepareBlobRawCommit(GfxDevice *d, const GfxBlob *b) {
-  if (!b || !d || !d->tex) return NULL;
-  XnCohRawCommitItem *buf = NULL;
-  uint32_t n = 0, cap = 0;
-  for (uint32_t k = 0; k < b->s.ncopies; k++) {
-    const ExecCopy *cp = &b->s.copies[k];
-    if ((cp->kind == EXEC_COPY_MEMORY || cp->kind == EXEC_COPY_TO_TEXTURE) && cp->from_va && cp->bytes)
-      raw_commit_append_range(d->tex, cp->from_va, cp->bytes, &buf, &n, &cap);
+// Both passes and the snapshot use the same ranges, even if the executor finishes an edit between calls.
+typedef struct {
+  GfxDevice *d;
+  const GfxBlob *b;
+  const GfxWroteSet *written;
+  ExecEditRange *edits;
+  uint32_t nedits;
+  GfxRawWb *jobs;
+  XnCohRawCommitItem *items;
+  uint32_t nitems, cap;
+  GfxPendingRawCommit *rc;
+} RawHome;
+static void raw_piece(void *ctx, uint64_t va, uint64_t bytes) {
+  RawHome *h = ctx;
+  if (h->jobs)
+    gfx_raw_collect_range(h->jobs, va, bytes, h->written->at, h->written->n, raw_range_src, raw_tex_src, h->d);
+  else
+    raw_commit_append_range(h->d->tex, va, bytes, &h->items, &h->nitems, &h->cap);
+}
+static void raw_read(RawHome *h, uint64_t va, uint64_t bytes) {
+  const uint64_t left = gfx_raw_unedited(h->edits, h->nedits, va, bytes, raw_piece, h);
+  if (left && h->jobs && !h->rc) atomic_fetch_add_explicit(&g_raw_edited_pages, left, memory_order_relaxed);
+}
+static void gfxCollectBlobRawReads(RawHome *h) {
+  if (!h->d->tex) return;
+  const ExecStream *s = &h->b->s;
+  for (uint32_t k = 0; k < s->ncopies; k++) {
+    const ExecCopy *cp = &s->copies[k];
+    if (cp->kind == EXEC_COPY_MEMORY || cp->kind == EXEC_COPY_TO_TEXTURE) raw_read(h, cp->from_va, cp->bytes);
   }
-  for (uint32_t k = 0; k < b->s.ncopy_as; k++) {
-    if (b->s.copy_as[k].src_va)
-      raw_commit_append_range(d->tex, b->s.copy_as[k].src_va, 65536ull, &buf, &n, &cap);
-  }
-  for (uint32_t k = 0; k < b->s.nbuild_as; k++) {
-    const ExecBuildAS *ba = &b->s.build_as[k];
-    if (ba->instances_va && ba->instance_count)
-      raw_commit_append_range(d->tex, ba->instances_va, (uint64_t)ba->instance_count * 64ull, &buf, &n, &cap);
-    for (uint32_t g = 0; g < ba->geom_count && ba->first_geom + g < b->s.nrt_geoms; g++) {
-      const ExecRtGeom *eg = &b->s.rt_geoms[ba->first_geom + g];
-      if (eg->vertex_va && eg->vertex_count && eg->vertex_stride)
-        raw_commit_append_range(d->tex, eg->vertex_va,
-                                (uint64_t)eg->vertex_count * (ba->blas_builder ? eg->vertex_stride & 0x7fffu : eg->vertex_stride),
-                                &buf, &n, &cap);
-      if (eg->index_va && eg->index_count)
-        raw_commit_append_range(d->tex, eg->index_va,
-                                (uint64_t)eg->index_count * (eg->index_format == DXGI_FORMAT_R32_UINT ? 4ull : 2ull),
-                                &buf, &n, &cap);
+  for (uint32_t k = 0; k < s->ncopy_as; k++) raw_read(h, s->copy_as[k].src_va, 65536ull);
+  for (uint32_t k = 0; k < s->nbuild_as; k++) {
+    const ExecBuildAS *ba = &s->build_as[k];
+    raw_read(h, ba->instances_va, (uint64_t)ba->instance_count * 64ull);
+    for (uint32_t g = 0; g < ba->geom_count && ba->first_geom + g < s->nrt_geoms; g++) {
+      const ExecRtGeom *eg = &s->rt_geoms[ba->first_geom + g];
+      raw_read(h, eg->vertex_va, (uint64_t)eg->vertex_count * (ba->blas_builder ? eg->vertex_stride & 0x7fffu : eg->vertex_stride));
+      raw_read(h, eg->index_va, (uint64_t)eg->index_count * (eg->index_format == DXGI_FORMAT_R32_UINT ? 4ull : 2ull));
     }
   }
-  if (!n) { free(buf); return NULL; }
-  GfxPendingRawCommit *node = calloc(1, sizeof *node);
-  if (!node) { free(buf); return NULL; }
-  node->dev = d;
-  node->items = buf;
-  node->nitems = n;
-  return node;
 }
-
-// What gfx_raw_home asks for one list.
-typedef struct { GfxDevice *d; const GfxBlob *b; const GfxWroteSet *written; GfxPendingRawCommit *rc; } RawHome;
 static void raw_home_jobs(void *ctx, GfxRawWb *w) {
-  const RawHome *h = (const RawHome *)ctx;
-  gfxCollectBlobRawReads(h->d, h->b, h->written->at, h->written->n, w);
+  RawHome *h = ctx;
+  h->jobs = w;
+  gfxCollectBlobRawReads(h);
 }
 static int raw_home_parts(void *ctx) {
-  RawHome *h = (RawHome *)ctx;
-  h->rc = gfxPrepareBlobRawCommit(h->d, h->b);
-  return h->rc != NULL;
+  RawHome *h = ctx;
+  h->jobs = NULL;
+  gfxCollectBlobRawReads(h);
+  if (!h->nitems || !(h->rc = calloc(1, sizeof *h->rc))) { free(h->items); return 0; }
+  h->rc->dev = h->d;
+  h->rc->items = h->items;
+  h->rc->nitems = h->nitems;
+  return 1;
 }
 static void raw_home_count(GfxDevice *d, const GfxRawWb *w) {
   uint64_t bytes = 0;
@@ -1916,7 +1894,9 @@ retry_submit:
         GfxRawWb rw;
         gfx_raw_wb_init(&rw, raw_stack, 64);
         RawHome home = {.d = d, .b = b, .written = &bw};
+        home.nedits = execPendingEdits(d->exec, q->index, &home.edits);
         gfx_raw_home(&rw, raw_home_jobs, raw_home_parts, &home);   // never truncated (gfx_raw_export.h)
+        free(home.edits);
         if (rw.n) {
           if (b->s.nbuild_as) {   // counter a34 of xn_hunt.h: what a ray build reads was not written in this list, so the old texture bytes may cover it
             uint32_t k = 0;
@@ -1969,8 +1949,10 @@ retry_submit:
           }
           if (from < to) s->s.ops += from;
           s->s.nops = to - from;
+          const int into = tm && b->ntm_into;
+          if (into) tm->copied_begin(tm->g);
           refused = (submit(d, q, s, W) != S_OK);
-          if (!refused && tm && b->ntm_into) tm->copied_into(tm->g, q->index, b->tm_into, b->ntm_into, &b->s, from, to);
+          if (into) tm->copied_into(tm->g, q->index, b->tm_into, b->ntm_into, &b->s, from, refused ? from : to);
           if (raws && !refused) { gfxUnlock(d); const uint64_t t0 = raw_clock(0); raw_uploads(d, q, (const GfxBlob *const *)blobs, j, run_end, &drawn, from, to); raw_clock(t0); gfxLock(d); }
         }
         from = to;

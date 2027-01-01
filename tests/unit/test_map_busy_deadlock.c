@@ -179,6 +179,7 @@ typedef struct {
 // A test that wants to know what the device is given, in its order (test_tm_home.c); NULL = nobody.
 static void (*m_saw_jobs)(Mem *, const ExecConvert *, uint32_t n);
 static void (*m_saw_ops)(Mem *, const ExecStream *, uint32_t from, uint32_t to);
+static int (*m_take_ticket)(MockDev *, uint64_t);
 
 static void *finish_thr(void *arg) {
   MockDev *d = (MockDev *)arg;
@@ -232,6 +233,7 @@ static int m_commit_checked(void *self) {
     return 0;
   }
   execCommitEnd(d->e);
+  if (m_take_ticket) return m_take_ticket(d, t);
   execTicketEnded(d->e, t, 0, NULL, 0, 0);
   return 1;
 }

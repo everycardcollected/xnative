@@ -61,6 +61,8 @@ typedef struct XnTmOps {
   // goes back to guest memory, which stays the truth. It has to be queued directly behind the copies: the next op may write that
   // memory, or tell somebody who then does. copied_next says where to cut [from, to) for that. `to`: nothing follows that could.
   uint32_t (*copied_next)(XnTmGame *, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to);
+  // Under gfxLock, pair these around each submit of a list with copy destinations. On refusal pass an empty piece.
+  void (*copied_begin)(XnTmGame *);
   void (*copied_into)(XnTmGame *, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to);
   // The copy commands of all of s reported as writes, once their write-backs are queued. `at`: the position behind them.
   void (*copied)(XnTmGame *, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint64_t at);
@@ -68,7 +70,7 @@ typedef struct XnTmOps {
   // ended, and a report that comes later marks nothing. What its pages have newer than guest memory stays noted.
   void (*surface)(XnTmGame *, TexId id, uint64_t va, uint64_t bytes);
   void (*surface_wrote)(XnTmGame *, uint32_t q, TexId id, uint64_t at);
-  // Where the old path would call texRevive for texture `id`: what a surface has newer of its bytes comes home, and the caller waits.
+  // Bring the newer bytes home before conversion. Only a view may leave the export in the queue.
   // `take` and `hold` do it themselves. The caller's resource keeps the texture.
   // mips: the levels that are about to be seen, for HOME_LEVELS; XN_TM_COPY_OVER: all, for a copy into it over a surface.
   void (*home)(XnTmGame *, uint32_t id, uint32_t mips);
@@ -110,6 +112,7 @@ void     xnTmGameMappedRun(XnTmGame *, const XnTmEdit *, uint32_t n);
 // conversions are the signal's own (execSignalMaintOwned) and widen [*lo, *hi].
 void xnTmGameEarly(XnTmGame *);
 extern uint32_t g_xn_home_levels;   // a surface's bytes come home only for the levels that a view or a command uses (home, xn_tm_game.c). On by default
+extern uint32_t g_xn_home_async;    // 1 queues view exports, 2 also compares the bytes
 void xnTmGameLoaded(XnTmGame *, uint64_t va, uint64_t bytes);
 void xnTmGameLoadedPage(XnTmGame *, uint32_t page, uint32_t offset, uint32_t bytes);
 void xnTmGameFence(XnTmGame *, int owned, uint64_t *lo, uint64_t *hi);
@@ -136,6 +139,7 @@ typedef struct {
   uint64_t jobs, job_bytes, early, conservative; // conversions queued; early ones; ones that wait for earlier readers
   uint64_t exports;                              // parts (16 KiB) that were converted although a surface has them newer: only named
   uint64_t homes, homed, home_refused;           // waits for a surface's bytes; parts brought home (or found home); ranges that could not be read
+  uint64_t home_queued, home_joined, compared, differing, skipped;
   uint64_t claims_kept;                          // of the refused: pages where a surface stays the newest, so that its old pixels may be written over newer bytes
   // Parts that were drawn and have been home since: nothing is brought home, or the surface would write them again. And
   // parts with a write by address that may still be queued (rather too many): brought home all the same; of the skipped ones.
@@ -150,6 +154,9 @@ typedef struct {
   uint64_t home_ns, home_max_ns;                 // the time of those waits
   uint64_t copied, writebacks, splits;           // copy commands into a texture; conversions queued for them; lists cut for that
   uint64_t copied_up;                            // conversions of copied bytes into the old engine's surfaces there
+  uint64_t sync_waits, copy_waits, copy_hits;    // syncs that waited, waited across a write-back, converted one of those textures
+  uint64_t sync_wait_ns, sync_wait_max, begin_waits, begin_wait_ns, begin_wait_max;   // syncs behind copies, and copies behind a sync
+  uint64_t pairs, pair_ns, pair_max;             // copies with their write-back: how long the lock was held
   uint64_t held_writes, reported_again;
   // A shader's writes to a surface are reported only when their ticket has ended. Parts (16 KiB) of such reports where a write by
   // address was queued later: late, surely later; late_maybe, later or in the same ticket or one of the two before (too many are

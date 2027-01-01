@@ -92,6 +92,8 @@ typedef struct {
   uint64_t take_ns, end_ns, turn_ns;      // until the executor took the conversion; from then until its ticket ended; for another user of the pages
   uint64_t ticket, ended;                 // the last such ticket, and the newest one that had ended when it was queued
   uint32_t format, width, height, jobs;   // the surface of the last one, and the conversions
+  uint32_t surface;
+  uint64_t first, last;                  // first byte and one past the last byte it had
   uint64_t va, bytes; int removed;        // that surface's place; removed: the title has given it up
   uint64_t gen, epoch; int poison;        // its write_gen, rb_epoch and rb_poison: a draw raises the epoch, an old copy made the newest one again sets poison
 } XnHomeWait;

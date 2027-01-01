@@ -6,13 +6,15 @@
 // run LOST everything that can run has run, no surface has the bytes newer, and game memory is still behind the newest write The orders are random
 // but legal: two accesses to the same 4 KiB of which one writes are either on one queue, or a fence is between them. test_tm_writes [first [seeds]]
 // random orders without the open faults below, then the fixed cases; exit 1 = a fault that is not known test_tm_writes --open NAME first n random
-// orders that may run into the open fault NAME: exit 1 with the first failing seed test_tm_writes --case NAME one fixed case: exit 1 = it shows its
+// orders that may run into the open fault NAME: exit 1 with the first failing seed test_tm_writes --shrink SEED the shortest order that still fails; test_tm_writes --case NAME one fixed case: exit 1 = it shows its
 // fault execute (gfx_queue.c) needs the whole gfx device, so its calls are repeated here in its order (run_lists). A rule that is taken out of
 // gfx_queue.c itself is for tm_cut_mutants.py to find.
 #define main map_busy_main
 #include "test_map_busy_deadlock.c"
 #undef main
+#include <fcntl.h>
 #include <signal.h>
+#include <unistd.h>
 #include "exec_upload.h"
 #include "gfx_internal.h"
 #include "tex_internal.h"
@@ -30,8 +32,10 @@ static Mask cells(uint32_t from, uint32_t n) { Mask m = 0; for (uint32_t i = 0; 
 static Mask parts_of(Mask m) { Mask r = 0; for (uint32_t p = 0; p < CELLS; p += 4) if (m >> p & 15) r |= (Mask)15 << p; return r; }
 
 // The open faults. The random orders keep away from each unless its bit is set.
-enum { HELD_EXPORT = 2, HELD_DRAW = 4, SPLIT_WRITE_BACK = 8, STALE_DRAW = 32, REMOVED_THEN_EDIT = 64, WRITE_BEHIND_EDIT = 128 };
+enum { HELD_EXPORT = 2, HELD_DRAW = 4, STORE_IN_GAP = 8, STALE_DRAW = 32, REMOVED_THEN_EDIT = 64, WRITE_BEHIND_EDIT = 128 };
 static uint32_t allow;
+enum { NO_FAULT, NO_COPY_LOCK, IGNORE_EDITS };
+static int planted;
 
 // the versions
 typedef struct { uint32_t handle, w, h; uint64_t va; uint32_t *v; } DevTex;
@@ -42,6 +46,8 @@ static struct {
   uint32_t suspects;
   DevTex tex[256]; uint32_t ntex;
   uint32_t older, lost, home_jobs, up_jobs;
+  uint32_t watch_page, wrong_export;   // a raw export reached the replacement page
+  uint32_t check_reads, reads, stale_reads;
   char what[400];
 } V = {.mu = PTHREAD_MUTEX_INITIALIZER};
 enum { ROW_COPIED, ROW_WAITED, ROW_RAW_EXPORT, ROW_PREMAP, ROW_CPU, ROW_HOME, ROW_REMOVED, ROW_BETWEEN, ROW_RAW_UP, ROWS_N };
@@ -104,11 +110,13 @@ static void move(void *ctx, uint32_t x, uint32_t y, uint64_t at) {
   *g = *t;
 }
 static void w_jobs(Mem *mem, const ExecConvert *j, uint32_t n) {
-  (void)mem;
   pthread_mutex_lock(&V.mu);
   for (uint32_t i = 0; i < n; i++) {
     DevTex *t = dev_tex(j[i].texture);
     if (j[i].to_title) V.home_jobs++; else V.up_jobs++;
+    const uint64_t watch = VA + 3 * MEM_PAGE;
+    if (V.watch_page && j[i].to_title && j[i].va <= watch && watch < j[i].va + j[i].bytes &&
+        mem->gpu_pages[3] == V.watch_page) V.wrong_export++;
     if (verbose) printf("      run %s %u %llx+%x\n", j[i].to_title ? "texture -> memory" : "memory -> texture", j[i].texture, (unsigned long long)(j[i].va - VA), (uint32_t)j[i].bytes);
     CHECK(t || !j[i].to_title, "a write-back of an unknown texture");
     if (t) { Move m = {&j[i], t}; elements(&j[i], move, &m); }   // unknown: the visitor of op_home, which nobody reads
@@ -124,7 +132,17 @@ static void w_ops(Mem *mem, const ExecStream *s, uint32_t from, uint32_t to) {
   (void)mem;
   pthread_mutex_lock(&V.mu);
   for (uint32_t i = from; i < to; i++) {
-    if (s->ops[i].op == EXEC_OP_COPY && s->copies[s->ops[i].at].to_va >= VA + SCRATCH * MEM_PAGE) continue;   // read by nobody
+    if (s->ops[i].op == EXEC_OP_COPY && s->copies[s->ops[i].at].to_va >= VA + SCRATCH * MEM_PAGE) {
+      const ExecCopy *c = &s->copies[s->ops[i].at];
+      if (V.check_reads && c->to_va == VA + (SCRATCH + 2) * MEM_PAGE) {
+        V.reads++;
+        for (uint64_t a = c->from_va; a < c->from_va + c->bytes; a += 4) {
+          uint32_t *truth, *g = word(a, &truth);
+          if (g && *g != *truth) { V.stale_reads++; break; }
+        }
+      }
+      continue;
+    }
     const uint32_t v = V.last + 1;
     if (s->ops[i].op == EXEC_OP_LABEL) { const ExecLabel *l = &s->labels[s->ops[i].at]; V.last = v; store(l->va, l->bytes, v); }
     if (s->ops[i].op != EXEC_OP_COPY) continue;
@@ -206,7 +224,11 @@ typedef struct {
   Mask edits[QUEUES];        // pages whose edit is queued there and may not have run
   Mask raw_held, export_held; // parts written by address, or exported, by work that is held
   uint32_t slot[SLOTS], spare[PAGES], nspare, gone[PAGES], ngone;   // pages as the game has asked for them
-  void (*between)(void *w); Mask between_not;
+  void (*between)(void); Mask between_not;
+  _Atomic int between_done;
+  int release_fill, check_mapping;
+  uint32_t raw_jobs, raw_parts;
+  uint64_t left_out;
   void (*synced)(void);   // between a run's sync and its exports
   Kept *kept;
   pthread_mutex_t commit_mu; Commit *commits;
@@ -225,6 +247,13 @@ static uint32_t w_premap(void *ctx, uint64_t va, const uint32_t *pages, uint32_t
 }
 static uint32_t w_mapped(void *ctx, uint64_t va, const uint32_t *pages, uint32_t n, GpuConvertJob *jobs, uint32_t max) {   // on_mem_mapped
   World *w = ctx;
+  if (w->check_mapping) {
+    ExecEditRange *v;
+    CHECK(execPendingEdits(w->h.exec, 1, &v) == 1 && v[0].lo == VA + 2 * MEM_PAGE && v[0].hi == VA + 3 * MEM_PAGE,
+          "the middle page must stay pending until the surface has seen the edit");
+    free(v);
+    w->check_mapping = 0;
+  }
   uint32_t mine = 0;
   if (w->g && (mine = xnTmGameMapped(w->g, va, pages, n, jobs, max)) > max) return mine;
   const uint32_t nj = texMapped(w->h.tex, va, pages, n, jobs + mine, max - mine);
@@ -374,30 +403,47 @@ static void undefined_now(const Surf *s) {
   }
   pthread_mutex_unlock(&V.mu);
 }
-static void raw_reads(Blob *b, uint32_t q, const uint32_t *bw, uint32_t nbw) {   // execute: the export in front of a list that reads memory
-  GpuConvertJob jobs[256]; uint32_t n = 0;
+typedef struct {
+  const uint32_t *bw;
+  uint32_t nbw, n;
+  GpuConvertJob jobs[256];
+  Commit *c;
+} RawRead;
+static void raw_piece(void *ctx, uint64_t va, uint64_t bytes) {
+  RawRead *r = ctx;
+  r->n += texExportGpuRawRange(W->h.tex, va, bytes, r->jobs + r->n, 256 - r->n);
+  CHECK(r->n <= 256, "jobs");
+  for (uint32_t k = 0; k < r->nbw; k++) {
+    const uint32_t from = r->n, got = texJobsRange(W->h.tex, W->s[r->bw[k]].id, va, va + bytes, 1, r->jobs + from, 256 - from);
+    CHECK(got <= 256 - from, "jobs");
+    for (uint32_t m = 0; m < got; m++) {
+      const GpuConvertJob j = r->jobs[from + m];
+      int dup = 0;
+      for (uint32_t p = 0; p < r->n && !dup; p++) dup = gfx_raw_job_same(&r->jobs[p], &j);
+      if (!dup) r->jobs[r->n++] = j;
+    }
+  }
+  Commit *c = r->c;
+  c->n += texSnapshotGpuRawRange(W->h.tex, va, bytes, c->items + c->n, 64 - c->n);
+  CHECK(c->n <= 64, "parts");
+}
+static void raw_reads(Blob *b, uint32_t q, const uint32_t *bw, uint32_t nbw) {
   Commit *c = calloc(1, sizeof *c);
   CHECK(c, "memory");
+  RawRead r = {.bw = bw, .nbw = nbw, .c = c};
+  ExecEditRange *edits = NULL;
+  const uint32_t n = planted == IGNORE_EDITS ? 0 : execPendingEdits(W->h.exec, q, &edits);
   for (uint32_t i = 0; i < b->s.ncopies; i++) {
     const ExecCopy *e = &b->copy[i];
-    if (!e->from_va) continue;
-    n += texExportGpuRawRange(W->h.tex, e->from_va, e->bytes, jobs + n, 256 - n);
-    for (uint32_t k = 0; k < nbw; k++) {
-      const uint32_t from = n, got = texJobsRange(W->h.tex, W->s[bw[k]].id, e->from_va, e->from_va + e->bytes, 1, jobs + n, 256 - n);
-      for (uint32_t m = 0; m < got; m++) {
-        const GpuConvertJob j = jobs[from + m];
-        int dup = 0;
-        for (uint32_t p = 0; p < n && !dup; p++) dup = jobs[p].texture == j.texture && jobs[p].va == j.va && jobs[p].bytes == j.bytes;
-        if (!dup) jobs[n++] = j;
-      }
-    }
-    if (c->n < 64) c->n += texSnapshotGpuRawRange(W->h.tex, e->from_va, e->bytes, c->items + c->n, 64 - c->n);
-    CHECK(n < 256 && c->n <= 64, "room");
+    W->left_out += gfx_raw_unedited(edits, n, e->from_va, e->bytes, raw_piece, &r);
   }
-  if (!n) { free(c); return; }
+  free(edits);
+  W->raw_jobs = r.n;
+  W->raw_parts = c->n;
+  if (!r.n) { free(c); return; }
   atomic_fetch_add(&rows[ROW_RAW_EXPORT], 1);
   if (!c->n) { free(c); c = NULL; }
-  execConvertAsyncOnQueue(W->h.exec, q, jobs, n, c ? w_commit_on_submit : NULL, c);
+  execConvertAsyncOnQueue(W->h.exec, q, r.jobs, r.n, c ? w_commit_on_submit : NULL, c);
 }
 static void raw_report(Blob *l, uint32_t nops, uint64_t at, int held) {
   for (uint32_t k = 0; k < nops; k++) {
@@ -439,6 +485,25 @@ static void raw_uploads(uint32_t q, Blob *const *b, uint32_t j, uint32_t end, co
   }
   if (nup) { atomic_fetch_add(&rows[ROW_RAW_UP], 1); execConvertAsyncOnQueue(W->h.exec, q, up, nup, NULL, NULL); }
 }
+static void *between_thread(void *ctx) {
+  World *w = ctx;
+  w->between();
+  atomic_store(&w->between_done, 1);
+  return NULL;
+}
+static void between(pthread_t *thread) {
+  XnTmGameStats st;
+  xnTmGameStatsGet(W->g, &st);
+  const uint64_t waits = st.sync_waits;
+  atomic_store(&W->between_done, 0);
+  CHECK(!pthread_create(thread, NULL, between_thread, W), "pthread_create");
+  // Give the sync the whole gap. It either reaches the mutex or finishes (the planted fault).
+  while (!atomic_load(&W->between_done)) {
+    xnTmGameStatsGet(W->g, &st);
+    if (st.sync_waits != waits) break;
+    usleep(20);
+  }
+}
 static void run_lists(uint32_t q, Blob **b, uint32_t n) {   // execute()
   const XnTmOps *o = g_xn_tm_ops;
   XnTmGame *g = W->g;
@@ -466,6 +531,7 @@ static void run_lists(uint32_t q, Blob **b, uint32_t n) {   // execute()
     sync_tex(&W->h);
     if (W->synced) W->synced();
     if (g) { for (uint32_t j = i; j < end; j++) o->hold(g, b[j]->into, b[j]->ninto); o->sync(g); }
+    if (W->release_fill) { W->release_fill = 0; execGate(e, 0); settle(); }
     uint32_t bw[8], nbw = 0;
     XnCohWrote dr[3 * SURFS]; uint32_t ndr = 0;
     for (uint32_t j = i; j < end; j++) for (uint32_t k = 0; k < b[j]->nwritten; k++) { CHECK(ndr < 3 * SURFS, "room"); dr[ndr++] = (XnCohWrote){.tex = W->s[b[j]->written[k]].id}; }
@@ -492,10 +558,14 @@ static void run_lists(uint32_t q, Blob **b, uint32_t n) {   // execute()
         to = raw_next(l, dr, ndr, from, to);
         ExecStream *s = keep(sizeof *s);
         *s = l->s; s->ops += from; s->nops = to - from;
+        if (g && l->ninto && planted != NO_COPY_LOCK) o->copied_begin(g);
         CHECK(execSubmit(e, q, s), "execSubmit");
         if (g && l->ninto) {
-          if (W->between) W->between(W);
+          pthread_t thread;
+          if (W->between) between(&thread);
+          if (planted == NO_COPY_LOCK) o->copied_begin(g);   // leave the gap open, still pair the unlock
           o->copied_into(g, q, l->into, l->ninto, &l->s, from, to);
+          if (W->between) CHECK(!pthread_join(thread, NULL), "pthread_join");
           for (uint32_t k = from; k < to; k++) if (l->op[k].op == EXEC_OP_COPY) for (uint32_t t = 0; t < NTM; t++) if (l->copy[l->op[k].at].to_texture == W->tm[t].tex) { atomic_fetch_add(&rows[ROW_COPIED], 1); break; }
         }
         raw_uploads(q, b, j, end, dr, ndr, from, to);
@@ -558,27 +628,25 @@ static Cmd some_copy(void) {
   else c.x = rnd(256), c.y = rnd(256), c.w = 1 + rnd(256 - c.x < 40 ? 256 - c.x : 40), c.h = 1 + rnd(256 - c.y < 40 ? 256 - c.y : 40);
   return c;
 }
-static void between_sync(void *x) {
-  (void)x;
+static void store_now(uint32_t c) {
+  Mem *m = &W->h.mem;
+  const uint64_t va = VA + c * CELL;
+  const uint32_t pg = memGpuPageAt(m, va), part = va >> 14 & 3;
+  if (pg >= PAGES) return;
+  CHECK(mock_mem_fault(m, pg, part, MEM_W, va, CELL, 0) >= 1, "touch");
+  if (atomic_load(&armed[pg]) >> part & 1) atomic_fetch_and(&armed[pg], ~(xnTmTouch(xnTmGameOwner(W->g), pg, part) | 1u << part));
+  pthread_mutex_lock(&V.mu); store(va, CELL, ++V.last); pthread_mutex_unlock(&V.mu);
+  SAY("  between: the CPU stores to cell %u", c);
+}
+static void between_sync(void) {
   atomic_fetch_add(&rows[ROW_BETWEEN], 1);
-  if (allow & SPLIT_WRITE_BACK) {   // the CPU stores to other bytes of a part; the game may, nothing of the list touches them
-    const uint32_t c = rnd(CELLS);
-    if (legal(CPU, BIT(c), 0) && !(BIT(c) & W->between_not) && may_wait(BIT(c)) && may_store(BIT(c))) {
-      Mem *m = &W->h.mem;
-      const uint64_t va = VA + c * CELL;
-      const uint32_t pg = memGpuPageAt(m, va), part = va >> 14 & 3;
-      if (pg < PAGES) {
-        CHECK(mock_mem_fault(m, pg, part, MEM_W, va, CELL, 0) >= 1, "touch");
-        if (atomic_load(&armed[pg]) >> part & 1) atomic_fetch_and(&armed[pg], ~(xnTmTouch(xnTmGameOwner(W->g), pg, part) | 1u << part));
-        pthread_mutex_lock(&V.mu); store(va, CELL, ++V.last); pthread_mutex_unlock(&V.mu);
-        SAY("  between: the CPU stores to cell %u", c);
-      }
-    }
-  }
+  // The CPU may store to other bytes of the part that the list does not touch. Not to a surface's memory: a run's draws and writes
+  // by address are told to the coherence code only when all its lists are queued, and a store before that ends or takes home the wrong claim.
+  const uint32_t c = rnd(CELLS);
+  if (legal(CPU, BIT(c), 0) && !(BIT(c) & W->between_not) && may_wait(BIT(c)) && may_store(BIT(c)) &&
+      (allow & STORE_IN_GAP || (!(BIT(c) & surfaces()) && !texSurfaceNewer(W->h.tex, (VA + c * CELL) & ~0x3fffull, PART)))) store_now(c);   // a removed surface can have a claim too
   if (rnd(2)) xnTmGameEarly(W->g); else { uint64_t lo = 0, hi = 0; xnTmGameFence(W->g, 0, &lo, &hi); }
 }
-static void *between_thread(void *x) { between_sync(x); return NULL; }
-static void between(void *x) { pthread_t t; CHECK(!pthread_create(&t, NULL, between_thread, x), "pthread_create"); pthread_join(t, NULL); }
 
 static void cpu(uint32_t cell, uint32_t n, int write, uint32_t cut) {
   Mem *m = &W->h.mem;
@@ -598,16 +666,20 @@ static void cpu(uint32_t cell, uint32_t n, int write, uint32_t cut) {
     pthread_mutex_lock(&V.mu); store(va, to - va, ++V.last); pthread_mutex_unlock(&V.mu);
   }
 }
-static void edit(uint32_t q, uint32_t s, uint32_t n, int unmap) {
+static void map_slots(uint32_t q, uint32_t s, uint32_t n) {
   struct { ExecStream s; ExecOp op; ExecMap m; uint32_t pages[4]; } *e = keep(sizeof *e);
-  for (uint32_t i = 0; i < n; i++) {
-    if (W->slot[s + i] < PAGES) W->gone[W->ngone++] = W->slot[s + i];
-    W->slot[s + i] = e->pages[i] = unmap ? MEM_NONE : W->spare[--W->nspare];
-  }
+  memcpy(e->pages, W->slot + s, n * sizeof *e->pages);
   e->op = (ExecOp){EXEC_OP_MAP, 0};
   e->m = (ExecMap){VA + s * MEM_PAGE, 0, n};
   e->s = (ExecStream){.version = EXEC_VERSION, .ops = &e->op, .nops = 1, .maps = &e->m, .nmaps = 1, .page_list = e->pages, .npage_list = n};
   CHECK(execSubmit(W->h.exec, q, &e->s), "execSubmit");
+}
+static void edit(uint32_t q, uint32_t s, uint32_t n, int unmap) {
+  for (uint32_t i = 0; i < n; i++) {
+    if (W->slot[s + i] < PAGES) W->gone[W->ngone++] = W->slot[s + i];
+    W->slot[s + i] = unmap ? MEM_NONE : W->spare[--W->nspare];
+  }
+  map_slots(q, s, n);
 }
 static void hold(uint32_t q) { execWait(W->h.exec, q, W->f[q], ++W->val[q]); W->held |= 1u << q; W->root |= 1u << q; }
 static void let_all_go(void) {
@@ -615,6 +687,19 @@ static void let_all_go(void) {
   W->held = W->root = 0;
 }
 static Mask unmapped(void) { Mask m = 0; for (uint32_t s = 0; s < SLOTS; s++) if (W->slot[s] >= PAGES) m |= cells(s * 16, 16); return m; }
+
+// --shrink: the same choices again with some of them left out. A point is a step (0), a command of its lists (1 + list * 8 + n), what follows
+// the lists (62), or the look behind the step (63). Each has the random number it had in the whole order, whatever is missing before it.
+enum { POINTS = 64 * 64 };
+static struct { int on; uint64_t seed[POINTS]; uint8_t seen[POINTS], out[POINTS]; } Sh;
+static int left_out(uint32_t k) {
+  if (!Sh.on) return 0;
+  const uint32_t i = step_no * 64 + k;
+  CHECK(i < POINTS, "too many steps");
+  if (Sh.on == 1) { Sh.seed[i] = W->seed; Sh.seen[i] = 1; }
+  else if (Sh.seen[i]) W->seed = Sh.seed[i];
+  return Sh.out[i];
+}
 
 static int lists_step(void) {
   const uint32_t q = rnd(QUEUES), nl = 1 + rnd(3);
@@ -628,6 +713,7 @@ static int lists_step(void) {
   for (uint32_t i = 0; i < nl; i++) {
     act[i] = SURFS;
     for (uint32_t k = 0, nk = 1 + rnd(4); k < nk; k++) {
+      const int out = left_out(1 + i * 8 + k);
       const uint32_t what = rnd(10);
       Cmd c;
       if (what < 4 && W->g) c = some_copy();
@@ -640,6 +726,7 @@ static int lists_step(void) {
         if (!whole) c.y = rnd(SROWS), c.h = 1 + rnd(SROWS - c.y);
         if (!legal(q, W->s[s].m, 0) || W->s[s].m & none) continue;   // a draw may read all of it
       } else c = some_range(what == 6 ? K_RAW : what == 7 ? K_FILL : what == 8 ? K_LABEL : K_READ);
+      if (out) continue;
       const Mask cw = cmd_writes(&c), cr = cmd_reads(&c);
       if (!legal(q, cw, cr) || (cw | cr) & none) continue;
       if (c.kind != K_READ && !may_store(cw)) continue;
@@ -678,10 +765,11 @@ static int lists_step(void) {
     n++;
   }
   if (!n) return 0;
+  const int alone = left_out(62);
   W->between_not = w | r;
   W->ghost &= ~wait;
   for (uint32_t i = 0; i < nl; i++) if (l[i].n && act[i] < SURFS) W->ghost &= ~W->s[act[i]].m;
-  W->between = W->g && !rnd(3) ? between : NULL;
+  W->between = W->g && !rnd(3) && !alone ? between_sync : NULL;
   for (uint32_t s = 0; s < SURFS; s++) W->s[s].full_next = dirty[s];
   run_lists(q, b, n);
   W->between = NULL;
@@ -737,7 +825,7 @@ static void step(void) {
     atomic_fetch_add(&rows[ROW_HOME], 1);
     const Mask ghost = W->ghost;
     int home = 1;
-    if (rnd(2)) o->home(W->g, W->tm[t].id, UINT32_MAX);
+    if (rnd(2)) o->home(W->g, W->tm[t].id, 1);   // its only level, as a view names it: HOME_ASYNC is for views
     else {   // CopyDescriptors brings nothing home when nothing else of the texture is out of date (home_with_cpu)
       home = 0;
       const uint32_t d[8] = {XN_DESC_IMAGE_W0, 0, 0, 0, 7 + t, 1, ~(7 + t), 0};
@@ -778,6 +866,7 @@ static void begin(uint64_t seed, int with_new) {
   pthread_mutex_init(&h->dev.mu, NULL); pthread_cond_init(&h->dev.cv, NULL); pthread_mutex_init(&W->commit_mu, NULL);
   h->dev.mem = V.mem = &h->mem;
   V.last = V.ntex = V.older = V.lost = 0; V.what[0] = 0;
+  V.watch_page = V.wrong_export = V.check_reads = V.reads = V.stale_reads = 0;
   memset(V.truth, 0, sizeof V.truth); memset(V.over, 0, sizeof V.over); V.suspects = 0; memset(armed, 0, sizeof armed);
   W->seed = seed * 0x9e3779b97f4a7c15ull | 1;
   for (int i = 0; i < 4; i++) (void)rnd(2);
@@ -811,16 +900,23 @@ static void begin(uint64_t seed, int with_new) {
     }
   }
 }
+static uint64_t view_queued, view_joined, view_compared, view_differing;
 static int finish(void) {
   let_all_go(); settle();
   look(0);
   for (uint32_t p = 0; p < CELLS; p += 4) cpu(p, 4, 0, 0);
   settle(); look(1);
-  const int bad = V.older || V.lost || atomic_load(&W->h.dev.faults);
+  const int bad = V.older || V.lost || V.wrong_export || atomic_load(&W->h.dev.faults);
+  if (V.wrong_export && !V.what[0]) snprintf(V.what, sizeof V.what, "an export of the old surface landed on page %u", V.watch_page);
   if (bad && !V.what[0]) snprintf(V.what, sizeof V.what, "executor faults");
   for (uint32_t t = 0; W->g && t < NTM; t++) g_xn_tm_ops->give(W->g, W->tm[t].id);
   for (uint32_t k = 0; k < SURFS; k++) if (W->s[k].on) texRemove(W->h.tex, W->s[k].id, 0);
   execDrain(W->h.exec);
+  if (W->g) {
+    XnTmGameStats st;
+    xnTmGameStatsGet(W->g, &st);
+    view_queued += st.home_queued; view_joined += st.home_joined; view_compared += st.compared; view_differing += st.differing;
+  }
   xnTmGameDestroy(W->g);
   execDestroy(W->h.exec);
   texDestroy(W->h.tex);
@@ -833,15 +929,43 @@ static int finish(void) {
 }
 static int random_order(uint64_t seed, uint32_t steps) {
   begin(seed, 1);
+  g_xn_home_async = getenv("TM_WRITES_MODE") ? (uint32_t)atoi(getenv("TM_WRITES_MODE")) : seed % 3;   // the old way, queued, queued and compared
   add_surface(0, 1); add_surface(1, 3);
   for (step_no = 0; step_no < steps && !V.older && !V.lost; step_no++) {
-    step();
-    if (rnd(3)) { settle(); look(0); }
+    if (!left_out(0)) step();
+    if (!left_out(63) && rnd(3)) { settle(); look(0); }
   }
   const uint32_t at = step_no;
-  if (!finish()) return 0;
+  const int wrong = finish();
+  g_xn_home_async = 0;
+  if (!wrong) return 0;
   printf("FAIL seed %llu, step %u: %s\n", (unsigned long long)seed, at, V.what);
   return 1;
+}
+
+static int shrink(uint64_t seed, uint32_t steps) {
+  const int say = verbose;
+  verbose = 0;
+  fflush(stdout);
+  const int keep_out = dup(1), nul = open("/dev/null", O_WRONLY);
+  dup2(nul, 1);
+  Sh.on = 1;
+  int bad = random_order(seed, steps);
+  Sh.on = 2;
+  if (bad) for (int again = 1; again;) {
+    again = 0;
+    for (uint32_t i = POINTS; i-- > 0;) {
+      if (!Sh.seen[i] || Sh.out[i] || (i % 64 && Sh.out[i / 64 * 64] && i % 64 != 63)) continue;
+      Sh.out[i] = 1;
+      if (random_order(seed, steps) && random_order(seed, steps)) again = 1; else Sh.out[i] = 0;
+    }
+  }
+  fflush(stdout);
+  dup2(keep_out, 1); close(keep_out); close(nul);
+  verbose = 1;
+  if (bad) bad = random_order(seed, steps); else printf("seed %llu does not fail\n", (unsigned long long)seed);
+  verbose = say;
+  return bad;
 }
 
 // fixed orders
@@ -943,18 +1067,143 @@ static void copy_behind_edit(void) {
   while (tm_at[y * 256 + x] != 17 * 1024) if (++x == 256) x = 0, y++;
   drawn(); cpu(16, 4, 0, 0); hold(0); edit(0, 1, 1, 0); one_list(0, (Cmd[]){{.kind = K_COPY, .x = x, .y = y, .w = 32, .h = 32}}, 1); settle(); let_all_go(); settle(); add_surface(1, 0);
 }
-// Between the copy and its write-back the CPU stores to other bytes of the part, and another thread converts the part from memory.
-static void split_now(void *x) { (void)x; const uint32_t c = 1; Mem *m = &W->h.mem;
+// Between the copy and its write-back another thread stores to other bytes of the part and asks for a conversion.
+static void split_store(void) {
+  const uint32_t c = 1; Mem *m = &W->h.mem;
   if (atomic_load(&armed[0]) & 1) atomic_fetch_and(&armed[0], ~(xnTmTouch(xnTmGameOwner(W->g), 0, 0) | 1u));
   CHECK(mock_mem_fault(m, 0, 0, MEM_W, VA + c * CELL, CELL, 0) >= 1, "touch");
   pthread_mutex_lock(&V.mu); store(VA + c * CELL, CELL, ++V.last); pthread_mutex_unlock(&V.mu);
-  uint64_t lo = 0, hi = 0; xnTmGameFence(W->g, 0, &lo, &hi); }
-static void copy_split(void) {
+}
+static void fence_sync(void) {
+  uint64_t lo = 0, hi = 0;
+  xnTmGameFence(W->g, 0, &lo, &hi);
+}
+static void split_now(void) { split_store(); fence_sync(); }
+static void split_early(void) { split_store(); xnTmGameEarly(W->g); }
+static void split_one(void) {
+  const uint32_t d[8] = {XN_DESC_IMAGE_W0, 0, 0, 0, 7, 1, ~7u, 0};
+  split_store();
+  g_xn_tm_ops->row(W->g, 7, 1, W->tm[0].id);
+  (void)g_xn_tm_ops->name(W->g, d, 1);
+  g_xn_tm_ops->sync_words(W->g, d, 1);
+}
+static void split_with(void (*sync)(void)) {
   uint32_t x = 0, y = 0;
   while (tm_at[y * 256 + x]) if (++x == 256) x = 0, y++;
-  settle(); W->between = split_now;
+  settle(); W->between = sync;
   one_list(0, (Cmd[]){{.kind = K_COPY, .x = x, .y = y, .w = 32, .h = 32}}, 1);
   W->between = NULL;
+  XnTmGameStats st;
+  xnTmGameStatsGet(W->g, &st);
+  CHECK(st.copy_waits == 1, "the sync did not wait for the write-back");
+}
+// The surface's pixels in one row, or bytes written by address, are newer than what it knows when the CPU stores beside them.
+static uint32_t gap_cell;
+static void gap_now(void) { store_now(gap_cell); fence_sync(); }
+static void gap_with(Cmd c, uint32_t cell, uint32_t into) {
+  uint32_t a = 0;
+  while (tm_at[a] != (into ? 48 * 1024 : 0)) a++;   // texture 1 behind the surface's end: texture 0 would bring the surface home first
+  drawn(); settle();
+  const Cmd copy = {.kind = K_COPY, .at = into, .x = a % 256, .y = a / 256, .w = 1, .h = 1};
+  gap_cell = cell; W->between = gap_now;
+  one_list(0, (Cmd[]){c, copy}, 2);
+  W->between = NULL;
+}
+static void gap_beside_draw(void) { gap_with((Cmd){.kind = K_DRAW, .w = 1024, .y = 38, .h = 1}, 62, 0); }
+static void gap_beside_raw(void) { gap_with((Cmd)RAW(22), 21, 1); }
+static void copy_split(void) { split_with(split_now); }
+static void copy_split_one(void) { split_with(split_one); }
+static void copy_split_early(void) { split_with(split_early); }
+// Seed 102797. The fence has been signaled but the fill has not run when the submit sync looks.
+// Let it run before the copies so the second sync reports it again and converts the last part.
+static void copy_after_fill(void) {
+  hold(2);
+  one_list(2, (Cmd[]){RAW(63)}, 1);
+  execGate(W->h.exec, 1);
+  let_all_go();
+  W->release_fill = 1;
+  W->between = fence_sync;
+  uint32_t a = 0, b = 0;
+  while (tm_at[a] != 60 * 1024) a++;
+  while (tm_at[b] != 61 * 1024) b++;
+  one_list(2, (Cmd[]){{.kind = K_COPY, .x = a % 256, .y = a / 256, .w = 1, .h = 1},
+                      {.kind = K_COPY, .x = b % 256, .y = b / 256, .w = 1, .h = 1}}, 2);
+  W->between = NULL;
+  XnTmGameStats st;
+  xnTmGameStatsGet(W->g, &st);
+  CHECK(st.held_writes == 1 && st.reported_again == 1, "the held fill was not reported again");
+  if (!planted) CHECK(st.sync_waits == 1 && st.copy_waits == 1 && st.copy_hits == 1, "the sync missed the copied texture");
+}
+// Seed 103681. The old pixels must reach physical pages 2 and 3 before the edit.
+static void read_after_edit_on(uint32_t q) {
+  drawn();
+  const uint32_t before = atomic_load(&rows[ROW_PREMAP]);
+  CHECK(claimed(VA + 3 * MEM_PAGE, PART), "no claim on the page to replace");
+  hold(1);
+  edit(1, 2, 2, 0);
+  if (q != 1) {
+    execSignal(W->h.exec, 1, W->x[1], 1);
+    execWait(W->h.exec, q, W->x[1], 1);
+  }
+  pthread_mutex_lock(&V.mu);
+  V.watch_page = W->slot[3];
+  V.check_reads = 1;
+  pthread_mutex_unlock(&V.mu);
+  one_list(q, (Cmd[]){READ(48)}, 1);
+  let_all_go();
+  settle();
+  CHECK(atomic_load(&rows[ROW_PREMAP]) > before, "no export before the edit");
+  for (uint32_t p = 2; p <= 3; p++)
+    CHECK(!memcmp(W->h.mem.page_data[p], V.truth[p], MEM_PAGE), "premap missed old page %u", p);
+  if (!planted) {
+    CHECK(W->left_out == 1 && !W->raw_jobs && !W->raw_parts, "the export or snapshot kept an edited page");
+    CHECK(V.reads == 1 && !V.stale_reads, "the read missed the replacement bytes");
+  }
+  ExecEditRange *edits;
+  CHECK(!execPendingEdits(W->h.exec, 1, &edits), "a finished edit is still pending");
+}
+static void read_after_edit(void) { read_after_edit_on(1); }
+static void read_after_fence(void) { read_after_edit_on(2); }
+static void read_before_edit(void) {
+  V.check_reads = 1;
+  drawn();
+  hold(1);
+  one_list(1, (Cmd[]){READ(48)}, 1);
+  edit(1, 2, 2, 0);
+  CHECK(!W->left_out && W->raw_jobs && W->raw_parts, "the earlier read lost its export");
+  let_all_go();
+  settle();
+  CHECK(V.reads == 1 && !V.stale_reads, "the earlier read missed the surface bytes");
+}
+static void read_across_edit(void) {
+  V.check_reads = 1;
+  drawn();
+  hold(1);
+  W->check_mapping = 1;
+  W->gone[W->ngone++] = W->slot[2];
+  W->slot[2] = W->spare[--W->nspare];
+  map_slots(1, 1, 3);   // replace only the middle page
+  one_list(1, (Cmd[]){{.kind = K_READ, .va = VA + 2 * MEM_PAGE - CELL, .bytes = MEM_PAGE + 2 * CELL}}, 1);
+  CHECK(W->left_out == 1 && W->raw_jobs >= 2 && W->raw_parts == 2, "the two ends need exports and snapshots");
+  let_all_go();
+  settle();
+  CHECK(!W->check_mapping && V.reads == 1 && !V.stale_reads, "the read missed bytes on one side of the edit");
+}
+static void edit_fence_limits(void) {
+  Exec *e = W->h.exec;
+  ExecEditRange *v;
+  hold(1);
+  edit(1, 2, 1, 0);
+  execSignal(e, 1, W->x[1], 1);
+  edit(1, 3, 1, 0);
+  CHECK(!execPendingEdits(e, 2, &v), "an unordered queue lost its export");
+  execWait(e, 2, W->x[1], 1);
+  execSignal(e, 2, W->x[2], 1);
+  execWait(e, 0, W->x[2], 1);
+  CHECK(execPendingEdits(e, 0, &v) == 1 && v[0].lo == VA + 2 * MEM_PAGE && v[0].hi == VA + 3 * MEM_PAGE,
+        "only the edit before the signal should pass through the two waits");
+  free(v);
+  let_all_go();
 }
 static const struct { const char *name; void (*run)(void); uint32_t fault; int today; } cases[] = {
   {"raw_then_cpu", raw_then_cpu, 0, 1}, {"raw_then_raw_read", raw_then_raw_read, 0, 1}, {"raw_then_edit", raw_then_edit, 0, 1},
@@ -965,7 +1214,12 @@ static const struct { const char *name; void (*run)(void); uint32_t fault; int t
   {"raw_held_then_view", raw_held_then_view, 0, 1}, {"copy_held_then_view", copy_held_then_view, 0, 0}, {"raw_and_draw", raw_and_draw, 0, 1}, {"stale_draw_raw", stale_draw_raw, STALE_DRAW, 1},
   {"removed_then_raw", removed_then_raw, 0, 1}, {"removed_then_edit", removed_then_edit, REMOVED_THEN_EDIT, 1},
   {"draw_behind_edit", draw_behind_edit, WRITE_BEHIND_EDIT, 1}, {"raw_behind_edit", raw_behind_edit, 0, 1}, {"copy_behind_edit", copy_behind_edit, 0, 0}, {"alias_then_view", alias_then_view, 0, 1}, {"alias_then_cpu", alias_then_cpu, 0, 1},
-  {"copy_split", copy_split, SPLIT_WRITE_BACK, 0},
+  {"copy_split", copy_split, 0, 0}, {"copy_after_fill", copy_after_fill, 0, 0},
+  {"gap_beside_draw", gap_beside_draw, STORE_IN_GAP, 0}, {"gap_beside_raw", gap_beside_raw, STORE_IN_GAP, 0},
+  {"copy_split_one", copy_split_one, 0, 0}, {"copy_split_early", copy_split_early, 0, 0},
+  {"read_after_edit", read_after_edit, 0, 1}, {"read_after_fence", read_after_fence, 0, 1},
+  {"read_before_edit", read_before_edit, 0, 1}, {"read_across_edit", read_across_edit, 0, 1},
+  {"edit_fence_limits", edit_fence_limits, 0, 1},
 };
 static int halfway_loads;
 void xn_tm_halfway(void) { if (halfway_loads) xnTmGameLoaded(W->g, VA, PART); }
@@ -1002,8 +1256,22 @@ static int loaded_kinds(void) {
   printf("%s loaded_kinds\n", bad ? "FAIL  " : "right ");
   return bad;
 }
-static const Named faults[] = {{"held_export", HELD_EXPORT}, {"held_draw", HELD_DRAW}, {"split_write_back", SPLIT_WRITE_BACK}, {"stale_draw", STALE_DRAW}, {"removed_then_edit", REMOVED_THEN_EDIT}, {"write_behind_edit", WRITE_BEHIND_EDIT}};
+static const Named faults[] = {{"held_export", HELD_EXPORT}, {"held_draw", HELD_DRAW}, {"store_in_gap", STORE_IN_GAP}, {"stale_draw", STALE_DRAW}, {"removed_then_edit", REMOVED_THEN_EDIT}, {"write_behind_edit", WRITE_BEHIND_EDIT}};
 static int fixed(uint32_t i, int with_new) { if (verbose) printf("%s, %s\n", cases[i].name, with_new ? "new system" : "today's"); begin(1, with_new); cases[i].run(); settle(); return finish(); }
+static int planted_faults(void) {
+  int bad = 0;
+  for (int fault = NO_COPY_LOCK; fault <= IGNORE_EDITS; fault++) {
+    planted = fault;
+    begin(1, 1);
+    if (fault == NO_COPY_LOCK) copy_after_fill(); else read_after_edit();
+    const int failed = finish();
+    const int caught = failed && (fault == NO_COPY_LOCK ? V.lost : V.wrong_export);
+    printf("%s planted %s: %s\n", caught ? "caught" : "FAIL  ", fault == NO_COPY_LOCK ? "missing copy lock" : "ignored edit", V.what);
+    bad += !caught;
+  }
+  planted = NO_FAULT;
+  return bad;
+}
 
 static void on_alarm(int s) { (void)s; static const char m[] = "FAIL test_tm_writes: stuck, ended by its own watchdog\n"; (void)!write(1, m, sizeof m - 1); _exit(3); }
 static void at_place(void *ctx, uint32_t x, uint32_t y, uint64_t at) { tm_at[y * 256 + x] = (uint32_t)((((const GpuConvertJob *)ctx)->va - VA + at) / 4); }
@@ -1027,6 +1295,8 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < sizeof cases / sizeof *cases; i++) if (!strcmp(argv[2], cases[i].name)) { const int bad = fixed(i, !getenv("TM_WRITES_OLD")); printf("%s: %s\n", argv[2], bad ? V.what : "no fault"); return bad; }
     return 2;
   }
+  if (argc == 3 && !strcmp(argv[1], "--shrink")) return shrink(strtoull(argv[2], NULL, 0), 40);
+  if (argc == 2 && !strcmp(argv[1], "--planted")) return planted_faults() != 0;
   uint64_t first = 1, n = 400; uint32_t steps = 40; int bad = 0;
   if (argc > 2 && !strcmp(argv[1], "--open")) {
     for (uint32_t i = 0; i < sizeof faults / sizeof *faults; i++) if (!strcmp(argv[2], faults[i].name) || !strcmp(argv[2], "all")) allow |= faults[i].v;
@@ -1038,13 +1308,17 @@ int main(int argc, char **argv) {
   for (uint64_t s = first; s < first + n; s++) if (random_order(s, steps)) { bad++; if (allow) return 1; if (bad == 10) break; }
   printf("test_tm_writes: %llu random orders of %u steps, %d failed; reached:", (unsigned long long)n, steps, bad);
   for (uint32_t i = 0; i < ROWS_N; i++) printf("%s %s %u", i ? "," : "", row_name[i], atomic_load(&rows[i]));
-  printf("\n");
+  printf("\nexports queued for views %llu, joined %llu, parts compared with the old way %llu, differing %llu\n", (unsigned long long)view_queued, (unsigned long long)view_joined,
+         (unsigned long long)view_compared, (unsigned long long)view_differing);
+  if (view_differing) { printf("FAIL: a queued export left other bytes than the old way\n"); bad++; }
+  if (n > 2 && !getenv("TM_WRITES_MODE") && (!view_queued || !view_compared)) { printf("FAIL: no view has queued its export\n"); bad++; }
   if (allow) return 0;
   if (n > 1) for (uint32_t i = 0; i < ROWS_N; i++) if (!atomic_load(&rows[i])) { printf("FAIL: never reached: %s\n", row_name[i]); bad++; }
   if (argc > 1) return bad != 0;
   // The open faults, each in the smallest order that shows it. When one is mended, its case fails here: then take it off the list, so
   // that the random orders run into it from there on.
   bad += loaded_kinds();
+  bad += planted_faults();
   uint32_t mended = 0, right = 0;
   for (uint32_t i = 0; i < sizeof cases / sizeof *cases; i++) {
     const int now = fixed(i, 1);

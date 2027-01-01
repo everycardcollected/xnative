@@ -49,7 +49,7 @@ def main():
     build = lambda: subprocess.run(["make", "-C", str(tree), "-j4", "build/test_tm_writes"], capture_output=True, text=True)
     def run():
         r = subprocess.run([str(tree / "build/test_tm_writes")] + (["1", str(seeds)] if seeds != 400 else []), capture_output=True, text=True)
-        return r.returncode, [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL") and not l.startswith("FAIL seed 184,")]   # split_write_back is an open race: seed 184 meets it now and then
+        return r.returncode, [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL")]
     b = build()
     if b.returncode: print("the copy does not build\n" + b.stderr[-2000:]); return 1
     code, fails = run()

@@ -2504,7 +2504,10 @@ static void test_F(Env *e) {
   memFree(e->mem, f.phys, F_TEX * 2);
 }
 
-static void no_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) { (void)g; (void)q; (void)ids; (void)n; (void)s; (void)from; (void)to; }
+static void no_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) {
+  (void)to;
+  g_real_ops->copied_into(g, q, ids, n, s, from, from);
+}
 static int test_main(int argc, char **argv) {
   @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);   // an abort must not lose the last lines

@@ -62,6 +62,12 @@ uint32_t texExportGpuRawRange(Tex *t, uint64_t va, uint64_t n, GpuConvertJob *ou
   return k;
 }
 int texSurfaceNewer(Tex *t, uint64_t va, uint64_t n) { (void)t; return newer(va, n, 0) != 0; }
+uint32_t texHomeView(Tex *t, uint64_t va, uint64_t n, void *ctx, TexHomeQueue q, TexHomeNote note, TexHomeVisit v, TexHomeCheck *c) {
+  (void)t; (void)va; (void)n; (void)ctx; (void)q; (void)note; (void)v; (void)c; return TEX_HOME_OTHER;
+}
+void execConvertHome(Exec *e, const ExecConvert *j, uint32_t n, ExecConvertCommitFn fn, void *ctx) {
+  (void)e; (void)j; (void)n; fn(ctx, 0);
+}
 // The way home: a read-only texture is added and removed again. Adding it waits for the surfaces below and takes their claim.
 TexErr texAdd(Tex *t, const TexDesc *d, uint64_t va, uint32_t h, uint32_t st, int writable, TexId *out) {
   (void)t;
@@ -309,7 +315,7 @@ static void run(const ExecStream *s) {
   o->hold(g, &tex_id, 1); o->sync(g);
   for (uint32_t from = 0, to; from < s->nops; from = to) {
     to = o->copied_next(g, &tex_id, 1, s, from, s->nops);
-    say('S'); o->copied_into(g, 0, &tex_id, 1, s, from, to);
+    o->copied_begin(g); say('S'); o->copied_into(g, 0, &tex_id, 1, s, from, to);
   }
   o->copied(g, 0, &tex_id, 1, s, arrivals);
   o->let_go(g, &tex_id, 1);

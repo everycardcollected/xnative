@@ -1132,10 +1132,16 @@ static void rt_tick_input(XnRuntime *rt, uint64_t fno) {
 static void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rt_log(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
+  flockfile(stderr);   // one line stays one line; and the time below is the write's own, not the wait for another thread's
+  const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   fprintf(stderr, "[xnative] ");
   vfprintf(stderr, fmt, ap);
   fputc('\n', stderr);
   fflush(stderr);
+  // The log lies on a drive. A drive that stops answering stops every thread that logs, and the game with them: say so, or it looks like a hang of the game.
+  const uint64_t ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+  if (__builtin_expect(ns > 1000000000ull, 0)) { fprintf(stderr, "[LOG_BLOCKED] a write to the log took %.1f s\n", (double)ns / 1e9); fflush(stderr); }
+  funlockfile(stderr);
   va_end(ap);
 }
 
@@ -3035,6 +3041,10 @@ static void rt_texmem_report(XnRuntime *rt) {
   xnTmGameStatsGet(rt->tm, &g);
   const ExecCounts ec = rt->exec ? execCount(rt->exec) : (ExecCounts){0};
 #define U(x) (unsigned long long)(x)
+  rt_log("[TM_ORDER] exit sync_waits=%llu copy_waits=%llu same_texture=%llu raw_pages_left_out=%llu"
+         " | lock: copies=%llu held %.3f ms max %.3f, copies waited %llu times %.3f ms max %.3f, syncs waited %.3f ms max %.3f",
+         U(g.sync_waits), U(g.copy_waits), U(g.copy_hits), U(gfxRawEditedPages()), U(g.pairs), g.pair_ns / 1e6, g.pair_max / 1e6,
+         U(g.begin_waits), g.begin_wait_ns / 1e6, g.begin_wait_max / 1e6, g.sync_wait_ns / 1e6, g.sync_wait_max / 1e6);
   rt_log("[TEXMEM] exit: records=%llu holding=%llu releases=%llu trimmed=%llu bad_use=%llu late=%llu behind=%llu scans=%llu crowd=%llu guest_live=%llu guest_dead=%llu live_bytes=%llu dead_bytes=%llu forgotten=%llu before_unmap=%llu left_out=%llu half=%llu half_bytes=%llu left_out_parts: named=%llu wrong=%llu made_since=%llu without_page=%llu owed=%llu"
          " left_shows: small=%llu/%llu/%llu/%llu by_level=%llu/%llu/%llu/%llu unnamed=%llu left_row: small=%llu/%llu frames=%llu/%llu by_level=%llu/%llu frames=%llu/%llu max=%llu same=%llu open=%llu",
          U(s.records), U(s.holding), U(s.releases), U(s.trimmed), U(s.bad_use), U(s.late), U(s.behind), U(s.scans), U(s.crowd), U(s.live_bytes), U(s.dead_bytes), U(g.real_live), U(g.real_dead), U(s.forgotten),

@@ -1,7 +1,7 @@
 # How the launcher starts the game from a plain checkout: used when there is no play.txt here. The format stands in src/app/xn_version_file.h.
 # Made by tools/play/default_play.py from the settings of the version named below. Do not edit: write a play.txt of your own.
 format = 1
-version = version-84
+version = version-85
 commit = none
 cache = caches/play
 flag = --no-auto-precompile

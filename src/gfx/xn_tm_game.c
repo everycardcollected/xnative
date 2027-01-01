@@ -34,6 +34,7 @@ typedef struct TmRec {
   struct TmRec *next;       // in by_handle, then in dead
   XnTmTex *layout;
   uint64_t va, bytes, stamp;
+  uint64_t copied_at;   // last write-back that included this texture, under copy_mu
   uint32_t id, handle, stencil, refs;
   _Atomic uint64_t last_conv;   // the queue position after the last conversion queued for it
   _Atomic uint8_t filled;       // a conversion was queued since its storage was given back
@@ -48,7 +49,7 @@ typedef struct { uint64_t va, bytes, at; } HeldWrite;
 typedef struct { GpuConvertJob *v; uint32_t n, cap; } Jobs;
 typedef struct Homing { uint64_t lo, hi; struct Homing *next; } Homing;   // guest bytes on their way home
 enum { U_SUBMIT, U_ONE, U_EARLY, U_OWNED, U_MAPPED };
-typedef struct { int kind; uint64_t lo, hi; } User;
+typedef struct { int kind; uint64_t lo, hi, first_copy; int copy_hit; } User;
 
 struct XnTmGame {
   uint32_t nleft, left_tex[256];           // lines of left_out; the executor's thread only
@@ -56,6 +57,10 @@ struct XnTmGame {
   XnTmOps ops;
   Mem *mem; Tex *tex; Exec *exec; XnTm *tm;
   pthread_mutex_t mu;                      // references, by_handle, dead. Never held over xnTmSync* or xnTmSettle.
+  pthread_rwlock_t copy_mu;                // syncs share it from plan through enqueue, a submit has it alone through write-back
+  _Atomic uint64_t sync_waits, copy_waits, copy_hits;
+  _Atomic uint64_t sync_wait_ns, sync_wait_max, begin_waits, begin_wait_ns, begin_wait_max, pairs, pair_ns, pair_max;
+  uint64_t pair_from;                      // ns, when the copies took copy_mu
   _Atomic uint32_t readers;                // threads in op_sync_words, which reads records by id without a reference: bury frees none meanwhile
   TmRec *by_handle[HASH], *dead;
   uint64_t buried;                         // ns, when op_take last looked at `dead`; under mu
@@ -64,11 +69,12 @@ struct XnTmGame {
   uint32_t nrows;
   int levels;                              // [TM_LEVELS] counts (xn_tm.h)
   _Atomic uint64_t *raw;                   // a bit per physical page the GPU has written by address
-  struct { _Atomic uint64_t va, bytes; } *surf;   // by TexId of the old engine
+  struct { _Atomic uint64_t va, bytes, frame; } *surf;   // by TexId of the old engine
   _Atomic uint32_t surf_top;               // behind the highest one
   _Atomic uint8_t *loaded;                 // by physical page. Bit 0..3: DirectStorage has filled that 16 KiB part since the GPU last wrote there; LOADED_SURF: a surface was there, never trusted again
   _Atomic uint8_t *drawn;                  // by physical page, a bit per 16 KiB part: a surface may have it newer than guest memory
   pthread_mutex_t home_mu; pthread_cond_t home_cv; Homing *homing;
+  _Atomic uint64_t view_home[TEX_HOME_REASONS], compared, differing, skipped;
   pthread_mutex_t held_mu;
   HeldWrite *held; uint32_t nheld, cap_held;
   _Atomic uint32_t nheld_now;
@@ -186,7 +192,7 @@ static void not_loaded(XnTmGame *g, uint64_t va, uint64_t bytes, int surface) {
     else atomic_fetch_and(&g->loaded[pg], (uint8_t)~bit);
   }
 }
-static void range_jobs(XnTmGame *g, const XnTmRange *r, Jobs *out) {
+static void range_jobs(XnTmGame *g, const XnTmRange *r, Jobs *out, User *u) {
   const TmRec *rec = rec_get(g, r->id);
   if (!rec) { fprintf(stderr, "[RED] texmem: a conversion of texture %u, which has no record\n", r->id); return; }
   for (;;) {
@@ -199,6 +205,7 @@ static void range_jobs(XnTmGame *g, const XnTmRange *r, Jobs *out) {
         j.param[5] |= EXEC_CONV_P5_LEAVE;
         out->v[at++] = j;
       }
+      if (u && u->first_copy && at > out->n && rec->copied_at >= u->first_copy) u->copy_hit = 1;
       out->n = at;
       if (left_out) ADD(by_level_left, left_out);
       return;
@@ -301,7 +308,7 @@ static void h_convert(void *ctx, const XnTmRange *r, uint32_t n, uint32_t why, v
   if (__builtin_expect(g_xn_levels_check, 0)) for (uint32_t i = 0; i < n; i++) no_page(g, &r[i]);
   if (why == XN_TM_MAPPED) {   // handed to the executor by xnTmGameMapped, right behind the edit
     const uint32_t from = g->mapped.n;
-    for (uint32_t i = 0; i < n; i++) range_jobs(g, &r[i], &g->mapped);
+    for (uint32_t i = 0; i < n; i++) range_jobs(g, &r[i], &g->mapped, NULL);
     for (uint32_t i = from; i < g->mapped.n; i++) ADD(job_bytes, g->mapped.v[i].bytes);
     execConvertExpect(g->mapped.v + from, g->mapped.n - from);
     ADD(jobs, g->mapped.n - from);
@@ -318,7 +325,7 @@ static void h_convert(void *ctx, const XnTmRange *r, uint32_t n, uint32_t why, v
   for (int raw = 0; raw < 2; raw++) {
     j->n = 0;
     for (uint32_t i = 0; i < n; i++)
-      if (is_raw[i] == raw) range_jobs(g, &r[i], j);
+      if (is_raw[i] == raw) range_jobs(g, &r[i], j, u);
     if (j->n) send(g, j, u, raw);
 #ifdef XN_TM_HALFWAY
     if (!raw) XN_TM_HALFWAY();   // test_tm_writes.c: another thread loads right here
@@ -401,7 +408,8 @@ static int write_queued(XnTmGame *g, uint64_t part, uint64_t *passed) {
 // [va, va + bytes) as a read-only texture of the old engine, for a moment: adding one is how the old path brings bytes home
 // (tex_store.c, current). It waits for the surfaces that have them newer, writes them back, CPU writes that wait there included, and
 // takes the claim from those surfaces, so nothing writes their bytes a second time. 0 = refused.
-static int visit(XnTmGame *g, uint64_t va, uint64_t bytes) {
+static int visit(void *ctx, uint64_t va, uint64_t bytes) {
+  XnTmGame *g = ctx;
   enum { TEXEL = 16, ROWS = 16384 };   // a linear texture of 16 byte texels; its rows are 16 KiB, or 256 bytes for the rest
   for (uint64_t n; bytes; va += n, bytes -= n) {
     const uint64_t row = bytes >= 16384 ? 16384 : 256, rows = bytes / row < ROWS ? bytes / row : ROWS;
@@ -435,7 +443,19 @@ static void take_claim(XnTmGame *g, uint64_t va, uint64_t bytes) {
     if (texExportGpuRawRange(g->tex, at, n, NULL, 0) && ADD(claims_kept, 1) < 8) fprintf(stderr, "[RED] texmem: a surface keeps its claim on %llx+%llx\n", (unsigned long long)at, (unsigned long long)n);
   }
 }
-// The bytes of texture `id` come home from the surfaces that have them newer, and the caller waits for it. The old path does this
+static void queue_home(void *ctx, const GpuConvertJob *jobs, uint32_t n, ExecConvertCommitFn ended, void *arg) {
+  XnTmGame *g = ctx;
+  execConvertHome(g->exec, jobs, n, ended, arg);
+}
+static void note_home(void *ctx, uint64_t va, uint64_t bytes, int failed) {
+  XnTmGame *g = ctx;
+  if (failed) {
+    if (!texSurfaceNewer(g->tex, va, bytes)) return;
+    note_drawn(g, va, bytes);
+  }
+  xnTmWroteSpan(g->tm, va, bytes, failed ? XN_TM_W_SURFACE : XN_TM_W_CPU, 0);
+}
+// The bytes of texture `id` come home from the surfaces that have them newer. The old path does this
 // (texRevive, texAddOrJoin) when a texture is made, when a view of it is made, and before a command that uses it without a view; so
 // it is called there. The caller holds neither gfxLock nor g->mu.
 //
@@ -447,6 +467,7 @@ static void take_claim(XnTmGame *g, uint64_t va, uint64_t bytes) {
 // memory of their own: they lie at the end of the layout, and there another resource may live, often a surface that is drawn in every
 // frame. No view shows those levels, so nobody can miss their bytes; the surface keeps them, and its bits, for the first view that does.
 uint32_t g_xn_home_levels = 1;      // XNATIVE_HOME_LEVELS=0 or HOME_LEVELS 0 in a control script: bring home all levels
+uint32_t g_xn_home_async;
 static int levels_on(void) { return __atomic_load_n(&g_xn_home_levels, __ATOMIC_RELAXED) != 0; }
 typedef struct { const XnTmMip *v; uint32_t n; } Mips;
 static Mips mips_of(const TmRec *r) {   // the calling thread's, until its next call
@@ -460,6 +481,7 @@ static int shows(const Mips *m, uint32_t mips, uint64_t lo, uint64_t hi) {   // 
   for (uint32_t i = 0; i < m->n; i++) if (mips >> (m->v[i].mip & 31) & 1 && m->v[i].at < hi && lo < m->v[i].at + m->v[i].bytes) return 1;
   return 0;
 }
+static const char for_view[] = "a view";
 static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
   static _Thread_local uint8_t *had; static _Thread_local uint32_t cap;   // per part: it was drawn, and its bit is ours to put back
   const TmRec *r = rec_get(g, id);   // the caller's resource keeps it
@@ -497,6 +519,8 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
   g_xn_home_wait = (XnHomeWait){.on = 1};
   if (hi) {   // known to the others before the first bit goes
     t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    // Only views start an export. A descriptor or command using those levels may find it on the queue already.
+    const uint32_t mode = mips != UINT32_MAX ? __atomic_load_n(&g_xn_home_async, __ATOMIC_RELAXED) : 0;
     pthread_mutex_lock(&g->home_mu);
     me.next = g->homing; g->homing = &me;
     pthread_mutex_unlock(&g->home_mu);
@@ -518,14 +542,28 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
       while (k < n && had[k]) k++;
       const uint64_t from = first + i * 0x4000ull, to = first + k * 0x4000ull, a = from < lo ? lo : from, b = to > hi ? hi : to;
       for (uint64_t p = from; p < to; p += 0x4000) if (write_queued(g, p, &passed)) ADD(behind_write, 1);
-      const int ok = visit(g, a, b - a);
+      int queued = 0;
+      if (mode) {
+        TexHomeCheck check = {0};
+        const uint32_t why = texHomeView(g->tex, a, b - a, g, who == for_view ? queue_home : NULL, note_home,
+                                         mode == 2 && who == for_view ? visit : NULL, &check);
+        queued = why == TEX_HOME_OK || why == TEX_HOME_JOINED || why == TEX_HOME_CHECKED;
+        if (who == for_view) ADD(view_home[why], 1);
+        static _Atomic uint32_t told;   // each of these was a wait
+        if (who == for_view && atomic_load_explicit(&told, memory_order_relaxed) < 128 && atomic_fetch_add(&told, 1) < 128)
+          fprintf(stderr, "[HOME_ASYNC] f3d=%llu %llx+%llx %s (way %u, %.2f ms)\n", (unsigned long long)xnProf3dFrame(), (unsigned long long)a, (unsigned long long)(b - a),
+                  ((const char *const[]){"queued", "waits: busy", "waits: shared", "waits: merge", "waits: mapping", "waits: other", "joined", "compared"})[why], mode,
+                  (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
+        if (mode == 2) { ADD(compared, check.compared); ADD(differing, check.differing); ADD(skipped, check.skipped); }
+      }
+      const int ok = queued || visit(g, a, b - a);
       if (!ok && ADD(home_refused, 1) < 8) fprintf(stderr, "[TEXMEM] a surface's bytes at %llx+%llx could not be brought back\n", (unsigned long long)a, (unsigned long long)(b - a));
       if (!ok) take_claim(g, a, b - a);
       // Still newer in a surface: drawn since, or the visitor was taken for the surface itself. Either way it is asked for again.
       const int again = ok && texSurfaceNewer(g->tex, a, b - a);
       if (again) note_drawn(g, a, b - a);
-      if (ok) ADD(homed, k - i);
-      xnTmWroteSpan(g->tm, a, b - a, XN_TM_W_CPU, 0);   // the bytes are there now, or lost: converted again, and nobody's claim
+      if (ok && !queued) ADD(homed, k - i);
+      if (!queued) xnTmWroteSpan(g->tm, a, b - a, XN_TM_W_CPU, 0);
     }
   }
   pthread_mutex_lock(&g->home_mu);
@@ -551,15 +589,17 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
   if (!t0) return 0;
   const uint64_t ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
   ADD(home_ns, ns);
-  if (ns >= 5000000 && ADD(long_waits, 1) < 16) {
+  if (ns >= 5000000 && ADD(long_waits, 1) < 64) {
     const XnHomeWait *w = &g_xn_home_wait;
     char name[64] = "";
     pthread_getname_np(pthread_self(), name, sizeof name);
-    fprintf(stderr, "[TEXMEM] a wait of %.1f ms at f3d=%llu, thread %s, for %s: texture %llx+%llx, surface %ux%u dxgi=%u (%s, %llx+%llx, gen=%llu epoch=%llu poison=%d), %u conversions; "
+    const uint64_t frame = w->surface && w->surface < SURFACES && atomic_load(&g->surf[w->surface].va) == w->va ? atomic_load(&g->surf[w->surface].frame) : 0;
+    fprintf(stderr, "[TEXMEM] a wait of %.1f ms at f3d=%llu, thread %s, for %s: texture %llx+%llx %ux%u dxgi=%u levels=%u view_mips=0x%x, surface %ux%u dxgi=%u (%s, %llx+%llx, hit=%llx..%llx last_f3d=%llu gen=%llu epoch=%llu poison=%d), %u conversions; "
             "%.1f ms until the executor took them, %.1f ms until ticket %llu ended (%llu had ended before), %.1f ms for another user of the pages, "
             "%.1f ms for a thread bringing the same bytes\n", ns / 1e6, (unsigned long long)xnProf3dFrame(), name[0] ? name : "?", who,
-            (unsigned long long)va, (unsigned long long)r->bytes, w->width, w->height, w->format,
+            (unsigned long long)va, (unsigned long long)r->bytes, r->as.width, r->as.height, xnTmTexFormat(r->layout), r->as.levels, mips, w->width, w->height, w->format,
             w->removed ? "given up" : "still there", (unsigned long long)w->va, (unsigned long long)w->bytes,
+            (unsigned long long)(w->last ? w->first : lo), (unsigned long long)(w->last ? w->last - 1 : hi ? hi - 1 : 0), (unsigned long long)frame,
             (unsigned long long)w->gen, (unsigned long long)w->epoch, w->poison, w->jobs, w->take_ns / 1e6, w->end_ns / 1e6,
             (unsigned long long)w->ticket, (unsigned long long)w->ended, w->turn_ns / 1e6, other_ns / 1e6);
   }
@@ -567,7 +607,10 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
   while (ns > top && !atomic_compare_exchange_weak_explicit(&g->home_max_ns, &top, ns, memory_order_relaxed, memory_order_relaxed)) {}
   return ns;
 }
-static void op_home(XnTmGame *g, uint32_t id, uint32_t mips) { home(g, id, mips, mips == XN_TM_COPY_OVER ? "a copy over a surface" : "a view"); }
+static void op_home(XnTmGame *g, uint32_t id, uint32_t mips) {
+  if (mips == XN_TM_COPY_OVER) home(g, id, mips, "a copy over a surface");
+  else home(g, id, mips, for_view);
+}
 static void op_barrier(XnTmGame *g, uint32_t id) {
   const uint64_t ns = home(g, id, UINT32_MAX, "an aliasing barrier");
   if (!ns) return;
@@ -839,15 +882,44 @@ static int op_name(XnTmGame *g, const uint32_t *w, uint32_t n) {
   }
   return stale;
 }
+static void report_held(XnTmGame *g);
+static void note_ns(_Atomic uint64_t *sum, _Atomic uint64_t *max, uint64_t ns) {
+  atomic_fetch_add_explicit(sum, ns, memory_order_relaxed);
+  uint64_t m = atomic_load_explicit(max, memory_order_relaxed);
+  while (ns > m && !atomic_compare_exchange_weak_explicit(max, &m, ns, memory_order_relaxed, memory_order_relaxed)) {}
+}
+// execute holds submit_mu then queue_mu, and gfxLock only for the copy side. Nobody takes those locks or
+// g->mu inside copy_mu. The core drops turn and state before send takes the executor lock. put_ex only links
+// work, even when the executor has filled its flight slots. home and waits for publication stay outside.
+static void sync_textures(XnTmGame *g, User *u, uint32_t id) {
+  const uint64_t before = atomic_load_explicit(&g->writebacks, memory_order_relaxed);
+  if (pthread_rwlock_tryrdlock(&g->copy_mu)) {
+    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    ADD(sync_waits, 1);
+    pthread_rwlock_rdlock(&g->copy_mu);
+    note_ns(&g->sync_wait_ns, &g->sync_wait_max, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+    // Count only copies with a write-back made while we waited, even across several pieces.
+    if (atomic_load_explicit(&g->writebacks, memory_order_relaxed) != before) {
+      ADD(copy_waits, 1);
+      u->first_copy = before + 1;
+    }
+  }
+  if (u->kind == U_ONE) xnTmSyncOne(g->tm, id, u);
+  else {
+    if (u->kind != U_EARLY) report_held(g);
+    xnTmSync(g->tm, u->kind == U_EARLY ? XN_TM_EARLY : XN_TM_SUBMIT, UINT64_MAX, u);
+  }
+  if (u->copy_hit) ADD(copy_hits, 1);
+  pthread_rwlock_unlock(&g->copy_mu);
+}
 static void op_sync_words(XnTmGame *g, const uint32_t *w, uint32_t n) {
-  User u = {.kind = U_ONE};
   uint32_t last = 0;
   atomic_fetch_add_explicit(&g->readers, 1, memory_order_seq_cst);   // gfxLock is given up and nothing here holds a reference: the game may release the texture now
   for (uint32_t i = 0; i < n; i++, w += 8) {
     const uint32_t id = word_id(g, w);
     if (!id || id == last) continue;
     if (home_with_cpu(g, id)) home(g, id, word_mips(w[3]), "a descriptor");
-    xnTmSyncOne(g->tm, last = id, &u);
+    sync_textures(g, &(User){.kind = U_ONE}, last = id);
   }
   atomic_fetch_sub_explicit(&g->readers, 1, memory_order_release);
 }
@@ -1095,7 +1167,21 @@ int xnTmGameScans(XnTmGame *g, XnTmFreeStats *out) {
 void xnTmGameQuit(XnTmGame *g) {
   if (!g) return;
   pthread_mutex_lock(&g->free_mu);
-  if (g->free && !g->quitting) { g->quitting = 1; xnTmFreeReport(g->free, "stop"); xnTmFreeQuit(g->free); }
+  if (!g->quitting) {
+    g->quitting = 1;
+    if (g->free) { xnTmFreeReport(g->free, "stop"); xnTmFreeQuit(g->free); }
+    const uint32_t mode = __atomic_load_n(&g_xn_home_async, __ATOMIC_RELAXED);
+    uint64_t n[TEX_HOME_REASONS], total = 0;
+    for (int i = 0; i < TEX_HOME_REASONS; i++) total += n[i] = atomic_load(&g->view_home[i]);
+    if (mode || total)
+      fprintf(stderr, "[HOME_ASYNC] queued %llu ranges without waiting, joined %llu, checked %llu, kept the old way for busy %llu shared %llu merge %llu mapping %llu other %llu\n",
+              (unsigned long long)n[TEX_HOME_OK], (unsigned long long)n[TEX_HOME_JOINED], (unsigned long long)n[TEX_HOME_CHECKED],
+              (unsigned long long)n[TEX_HOME_BUSY], (unsigned long long)n[TEX_HOME_SHARED], (unsigned long long)n[TEX_HOME_MERGE],
+              (unsigned long long)n[TEX_HOME_MAP], (unsigned long long)n[TEX_HOME_OTHER]);
+    if (mode == 2 || atomic_load(&g->compared) || atomic_load(&g->skipped))
+      fprintf(stderr, "[HOME_ASYNC] compared %llu parts, differing %llu, skipped %llu\n",
+              (unsigned long long)atomic_load(&g->compared), (unsigned long long)atomic_load(&g->differing), (unsigned long long)atomic_load(&g->skipped));
+  }
   pthread_mutex_unlock(&g->free_mu);
 }
 void xnTmGameStop(XnTmGame *g) {
@@ -1140,9 +1226,7 @@ static void report_held(XnTmGame *g) {
 }
 static void op_sync(XnTmGame *g) {
   const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  User u = {.kind = U_SUBMIT};
-  report_held(g);
-  xnTmSync(g->tm, XN_TM_SUBMIT, UINT64_MAX, &u);
+  sync_textures(g, &(User){.kind = U_SUBMIT}, 0);
   const uint64_t ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
   ADD(sync_ns, ns);
   if (ns > 10000) xnProfAddTexConv(ns);   // as texSync does
@@ -1223,11 +1307,11 @@ static void copied_span(XnTmGame *g, uint32_t q, uint64_t va, uint64_t bytes, ui
   texRawWrote(g->tex, &(TexRawWrite){.va = va, .bytes = bytes, .at = at, .loose = 1}, q < EXEC_MAPS_QUEUE && execQueueWaits(g->exec, q));
 }
 // Whose copy `c` writes, among the textures `ids`. *at: where the last one was found; the ids are in the order of the copies.
-static const TmRec *copied_one(XnTmGame *g, const uint32_t *ids, uint32_t n, uint32_t *at, const ExecCopy *c) {
+static TmRec *copied_one(XnTmGame *g, const uint32_t *ids, uint32_t n, uint32_t *at, const ExecCopy *c) {
   if (c->kind == EXEC_COPY_MEMORY || c->kind == EXEC_COPY_FILL || c->kind == EXEC_COPY_FROM_TEXTURE) return NULL;
   for (uint32_t i = 0; i < n; i++) {
     const uint32_t k = (*at + i) % n;
-    const TmRec *r = rec_get(g, ids[k]);   // the caller's command list keeps the resource, and with it a reference
+    TmRec *r = rec_get(g, ids[k]);   // the caller's command list keeps the resource, and with it a reference
     if (r && r->handle == c->to_texture) { *at = k; return r; }
   }
   return NULL;
@@ -1256,6 +1340,13 @@ static void copied_up(XnTmGame *g, uint32_t q, uint64_t va, uint64_t bytes, uint
     t_up.v = grow(t_up.v, &t_up.cap, t_up.n + got, sizeof *t_up.v);
   }
 }
+static void op_copied_begin(XnTmGame *g) {
+  const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  const int busy = pthread_rwlock_trywrlock(&g->copy_mu);
+  if (busy) pthread_rwlock_wrlock(&g->copy_mu);
+  g->pair_from = busy ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : t0;
+  if (busy) { ADD(begin_waits, 1); note_ns(&g->begin_wait_ns, &g->begin_wait_max, g->pair_from - t0); }
+}
 static void op_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) {
   // Only the bytes that were copied: other bytes of the texture can have a newer writer (the CPU, DirectStorage) by the time
   // the GPU comes to this.
@@ -1265,26 +1356,31 @@ static void op_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_
   for (uint32_t i = from; i < to; i++) {
     if (s->ops[i].op != EXEC_OP_COPY) continue;
     const ExecCopy *c = &s->copies[s->ops[i].at];
-    const TmRec *r = copied_one(g, ids, n, &last, c);
+    TmRec *r = copied_one(g, ids, n, &last, c);
     if (!r) continue;
     const XnTmBox b = copied_box(c, r->handle);
     for (;;) {
       uint32_t add;
       const uint32_t need = xnTmTexBoxJobs(r->layout, r->va, r->handle, &b, t_jobs.v ? t_jobs.v + k : NULL, t_jobs.cap - k, &add);
       if (need > t_jobs.cap - k) { t_jobs.v = grow(t_jobs.v, &t_jobs.cap, k + need, sizeof *t_jobs.v); continue; }
+      if (add) r->copied_at = atomic_load_explicit(&g->writebacks, memory_order_relaxed) + 1;
       k += add;
       break;
     }
     copied_rows(g, q, r, c, how, copied_up);
     ADD(copied, 1);
   }
-  if (!k) return;
-  execConvertAsyncOnQueue(g->exec, q, t_jobs.v, k, NULL, NULL);
-  if (t_up.n) { execConvertAsyncOnQueue(g->exec, q, t_up.v, t_up.n, NULL, NULL); ADD(copied_up, t_up.n); }
-  ADD(writebacks, 1);
+  if (k) {
+    execConvertAsyncOnQueue(g->exec, q, t_jobs.v, k, NULL, NULL);
+    if (t_up.n) { execConvertAsyncOnQueue(g->exec, q, t_up.v, t_up.n, NULL, NULL); ADD(copied_up, t_up.n); }
+    ADD(writebacks, 1);
+  }
+  ADD(pairs, 1);
+  note_ns(&g->pair_ns, &g->pair_max, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g->pair_from);
+  pthread_rwlock_unlock(&g->copy_mu);
 }
-// The same copies reported as writes, `at`: the queue position behind the list. Only once all write-backs are queued: a sync of another
-// thread in between converts the bytes of before, and this report makes that conversion old.
+// Report all copies once, after the last write-back. A sync between pieces has seen only the earlier
+// pieces, so it must hear about the rest before the next use.
 static void op_copied(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint64_t at) {
   uint32_t last = 0;
   for (uint32_t i = 0; i < s->nops; i++) {
@@ -1333,6 +1429,7 @@ static uint32_t op_copied_next(XnTmGame *g, const uint32_t *ids, uint32_t n, con
 static void op_surface(XnTmGame *g, TexId id, uint64_t va, uint64_t bytes) {
   if (id >= SURFACES) { fprintf(stderr, "[RED] texmem: surface id %u\n", id); return; }
   atomic_store_explicit(&g->surf[id].bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g->surf[id].frame, 0, memory_order_relaxed);
   uint32_t top = atomic_load_explicit(&g->surf_top, memory_order_relaxed);
   while (id >= top && !atomic_compare_exchange_weak_explicit(&g->surf_top, &top, id + 1, memory_order_release, memory_order_relaxed)) {}
   atomic_store_explicit(&g->surf[id].va, va, memory_order_release);
@@ -1362,6 +1459,7 @@ static void op_surface_wrote(XnTmGame *g, uint32_t q, TexId id, uint64_t at) {
   const uint64_t va = atomic_load_explicit(&g->surf[id].va, memory_order_acquire), when = at ? at : execArrivalEpoch(g->exec);
   if (q == XN_TM_Q_ENDED && va && bytes) { count_late(g, va, bytes, when); if (g->levels) after_home(g, va, bytes, 1); }
   if (va && bytes) {
+    atomic_store_explicit(&g->surf[id].frame, xnProf3dFrame(), memory_order_relaxed);
     note_drawn(g, va, bytes);   // the old engine has marked it already
     // Does it say so? Never a yes in a run means that `home` leaves out bytes it should bring.
     static _Atomic uint32_t nth;
@@ -1384,7 +1482,9 @@ static int op_over(XnTmGame *g, TexId id, uint32_t tm) {
   return va && va < r->va + r->bytes && r->va < va + bytes;
 }
 
-// page edits
+// Page edits never take copy_mu. Their conversions run inside the edit, at its place in queue order.
+// copied_next cuts before a following edit and submit_mu keeps a separate edit out of the pair.
+// A fence ordering an edit on another queue also falls outside the pair.
 void xnTmGameEditQueued(XnTmGame *g, uint64_t va, const uint32_t *pages, uint32_t n) { xnTmEditQueued(g->tm, va, pages, n); }
 uint32_t xnTmGameMapped(XnTmGame *g, uint64_t va, const uint32_t *pages, uint32_t n, GpuConvertJob *jobs, uint32_t max) {
   if (!g->mapped_on) {
@@ -1414,13 +1514,11 @@ void xnTmGameMappedRun(XnTmGame *g, const XnTmEdit *e, uint32_t n) {
 
 // DirectStorage
 void xnTmGameEarly(XnTmGame *g) {
-  User u = {.kind = U_EARLY};
-  xnTmSync(g->tm, XN_TM_EARLY, UINT64_MAX, &u);
+  sync_textures(g, &(User){.kind = U_EARLY}, 0);
 }
 void xnTmGameFence(XnTmGame *g, int owned, uint64_t *lo, uint64_t *hi) {
   User u = {.kind = owned ? U_OWNED : U_SUBMIT};
-  report_held(g);
-  xnTmSync(g->tm, XN_TM_SUBMIT, UINT64_MAX, &u);
+  sync_textures(g, &u, 0);
   if (u.lo) { if (!*lo) *lo = u.lo; *hi = u.hi; }
 }
 
@@ -1445,6 +1543,11 @@ uint8_t xnTmGameFormat(void *ctx, uint32_t handle) {
 
 void xnTmGameStatsGet(XnTmGame *g, XnTmGameStats *s) {
 #define GET(x) s->x = atomic_load_explicit(&g->x, memory_order_relaxed)
+  GET(compared); GET(differing); GET(skipped);
+  GET(sync_waits); GET(copy_waits); GET(copy_hits);
+  GET(sync_wait_ns); GET(sync_wait_max); GET(begin_waits); GET(begin_wait_ns); GET(begin_wait_max); GET(pairs); GET(pair_ns); GET(pair_max);
+  s->home_queued = atomic_load(&g->view_home[TEX_HOME_OK]);
+  s->home_joined = atomic_load(&g->view_home[TEX_HOME_JOINED]);
   GET(taken); GET(late_no_news); GET(late_claims); GET(shared); GET(refused); GET(jobs); GET(job_bytes); GET(early); GET(conservative); GET(exports); GET(homes); GET(homed); GET(home_refused); GET(home_unseen); GET(home_spared); GET(home_made); s->home_long = atomic_load_explicit(&g->long_waits, memory_order_relaxed); GET(claims_kept); GET(home_skipped); GET(behind_write); GET(skipped_behind_write); GET(newer_asked); GET(newer_yes); GET(same_surface); GET(barrier_waits); GET(barrier_ns); GET(barrier_max_ns); GET(home_ns); GET(home_max_ns); GET(copied); GET(writebacks); GET(splits); GET(copied_up);
   GET(held_writes); GET(late); GET(late_maybe); GET(reported_again); GET(given_back); GET(kept); GET(freed_bytes); GET(real_live); GET(real_dead); GET(by_level_count); GET(by_level_bytes); GET(real_f3d); GET(tiny_count); GET(tiny_bytes); GET(ended); GET(waiting); GET(ended_use); GET(sync_ns); GET(sync_max_ns);
   GET(by_level_left); GET(left_unnamed); GET(no_page); GET(no_page_parts);
@@ -1508,6 +1611,7 @@ XnTmGame *xnTmGameCreate(Mem *mem, Tex *tex, Exec *exec, uint32_t view_rows) {
   pthread_mutex_init(&g->free_mu, NULL);
   const XnTmHost h = {g, h_page_at, h_protect, h_export, h_convert, h_release, h_drop};
   if (!g->rows || !g->raw || !g->surf || !g->raw_at || !g->loaded || !g->drawn || !(g->tm = xnTmCreate(&h))) { free(g->drawn); free(g->rows); free(g->raw); free(g->surf); free(g->raw_at); free(g->loaded); free(g); return NULL; }
+  pthread_rwlock_init(&g->copy_mu, NULL);
   const char *gate = getenv("XNATIVE_MEMGATE");
   if (gate && gate[0] >= '1' && gate[0] <= '3') { g->levels = 1; xnTmLevelsOn(g->tm); }
   execSetLeftOut(exec, left_out, g);
@@ -1518,10 +1622,13 @@ XnTmGame *xnTmGameCreate(Mem *mem, Tex *tex, Exec *exec, uint32_t view_rows) {
     g_exec_convert_note = late_convert;
   }
   const char *every = getenv("XNATIVE_TM_COUNT_EVERY");
+  const char *async_home = getenv("XNATIVE_HOME_ASYNC");
+  if (async_home && *async_home >= '0' && *async_home <= '2' && !async_home[1])
+    __atomic_store_n(&g_xn_home_async, (uint32_t)(*async_home - '0'), __ATOMIC_RELAXED);
   if (every && every[0] >= '0' && every[0] <= '9') { g_xn_tm_count_every = (uint32_t)strtoul(every, NULL, 10); fprintf(stderr, "[SWITCHES] TM_COUNT_EVERY %u\n", g_xn_tm_count_every); }
   xnTmGuardOn(mem, g->tm);
   texSetOutside(tex, covers, g->tm);
-  g->ops = (XnTmOps){g, op_take, op_give, op_row, op_name, op_sync_words, op_device, op_hold, op_let_go, op_sync, op_wrote, op_copied_next, op_copied_into, op_copied, op_surface, op_surface_wrote, op_home, op_over, op_made, op_barrier, op_no_news};
+  g->ops = (XnTmOps){g, op_take, op_give, op_row, op_name, op_sync_words, op_device, op_hold, op_let_go, op_sync, op_wrote, op_copied_next, op_copied_begin, op_copied_into, op_copied, op_surface, op_surface_wrote, op_home, op_over, op_made, op_barrier, op_no_news};
   g_xn_tm_ops = &g->ops;
   return g;
 }
@@ -1534,6 +1641,7 @@ void xnTmGameDestroy(XnTmGame *g) {
   xnTmGuardOff(g->mem);
   if (g->stores) { g_exec_store_note = NULL; g_exec_convert_note = NULL; g_late = NULL; xnTmLateDestroy(g->stores); }
   xnTmDestroy(g->tm);
+  pthread_rwlock_destroy(&g->copy_mu);
   for (TmRec *d = g->dead, *next; d; d = next) {   // bury emptied its slot and had to leave it
     next = d->next;
     if (atomic_load(rec_at(g, d->id, 0)) != d) { xnTmTexFree(d->layout); free(d); }

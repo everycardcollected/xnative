@@ -369,8 +369,8 @@ enum {
 uint32_t execHandles(void);
 ExecQueueType execQueueType(Exec *e, uint32_t queue);
 // Shut (shut != 0) or open (shut == 0) the regular-item admission gate.
-// While shut, only synchronous ahead items (execMapSync, execConvertSync, execReadTexture*) bypass
-// the gate; execGate(e, 1) promotes already-queued ahead items to the head prefix of their queues
+// While shut, only work a caller or a page fault can be waiting for bypasses the gate.
+// Closing the gate moves these items to the front of their queues
 // (preserving relative order among ahead items). Those promoted ahead items keep their head-prefix
 // position if the gate reopens before exec's thread drains them.
 void execGate(Exec *e, int shut);
@@ -568,6 +568,8 @@ void execPromoteDsEarlyHw2(Exec *e, int mark_vis);
 void execNoteDsEarlyExplicitPromote(Exec *e);
 // A raw GPU write needs a full upload even if CPU uploads can take a shortcut.
 void execConvertMaintUploadGpuEnded(Exec *e, const ExecConvert *jobs, uint32_t n);
+// Like a synchronous export, but tell the owner when the ticket ends. Zero means it failed or was cancelled.
+void execConvertHome(Exec *e, const ExecConvert *jobs, uint32_t n, ExecConvertCommitFn ended, void *ctx);
 // Priority signalless RO revive upload on MAINT (16): runs ahead of older queued non-map title
 // SUBMITs (and non-conflicting MAINT items) so lazy SRV materialization + upload + patchViewRows
 // execute atomically in one GPU ticket before queued draws can sample an all-zero or dummy texture.

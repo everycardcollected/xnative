@@ -9,7 +9,8 @@
 //            other_batch another thread has a batch open, and closes it only after the wait
 //   cut list              the wait between two pieces of one list, and what the second one reads; see there
 //   test_tm_home          every place must come back under every condition
-//   test_tm_home --neg    linked with an exec that does not wake for a caller inside an open batch: every place must hang inside a batch
+//   test_tm_home --neg    an early conversion, an overwritten store and an early unmap must each change the bytes
+//   test_tm_home_neg --neg    also removes the executor's wake inside an open batch
 // It ends by itself: a wait that is not back after LIMIT_MS is reported and the program exits 1.
 #define main map_busy_main
 #include "test_map_busy_deadlock.c"
@@ -37,7 +38,7 @@ void xnTmGuardProtect(Mem *m, const XnTmArm *a, uint32_t n) { (void)m; (void)a; 
 void xnTmGuardOn(Mem *m, XnTm *t) { (void)m; (void)t; }
 void xnTmGuardOff(Mem *m) { (void)m; }
 ExecHandle execTexture(Exec *e, const ExecTextureDesc *d) {
-  const ExecObject o = {.kind = EXEC_TEXTURE, .format = d->format, .type = d->type, .width = d->width, .height = d->height, .depth = 1, .levels = d->levels, .slices = 1, .samples = 1, .usage = 7};
+  const ExecObject o = {.kind = EXEC_TEXTURE, .format = d->format, .type = d->type, .width = d->width, .height = d->height, .depth = 1, .levels = d->levels, .slices = 1, .samples = 1, .usage = d->usage};
   const ExecHandle h = execAdd(e, &o);
   if (h) execObject(h)->self_handle = h;
   return h;
@@ -114,7 +115,7 @@ static void *waiter(void *x) {
   switch (w->place) {
   case P_MADE: make(w->g, &w->id, &w->tex); break;
   case P_COMMAND: o->hold(w->g, &w->id, 1); break;
-  case P_VIEW: o->home(w->g, w->id, UINT32_MAX); break;
+  case P_VIEW: o->home(w->g, w->id, 0xffffu); break;
   default: {
     const uint32_t d[8] = {XN_DESC_IMAGE_W0, 0, 0, 0, 7, 1, ~7u, 0};
     o->row(w->g, 7, 1, w->id);
@@ -256,6 +257,7 @@ static void *cutter(void *x) {   // the calls of execute(), in its order
   o->surface_wrote(w->g, EXEC_MAINT_QUEUE, w->s, at);
   if (!w->no_home) { how_home = w->how; o->home(w->g, w->id, UINT32_MAX); how_home = 0; o->sync(w->g); }
   CHECK(o->copied_next(w->g, &w->id, 1, second, 0, 2) == 2, "cut although only a read elsewhere follows");
+  o->copied_begin(w->g);
   CHECK(execSubmit(e, 0, second) != 0, "execSubmit");
   o->copied_into(w->g, 0, &w->id, 1, whole, 1, 3);
   o->copied(w->g, 0, &w->id, 1, whole, execArrivalEpoch(e));
@@ -522,6 +524,216 @@ static int late_report(int after, int later, int blind) {
   free(h);
   return bad;
 }
+// Delay the device's writes, including the ticket end. The three faults let another user go first.
+enum { V_BOOST, V_SUBMIT, V_READ, V_WRITE, V_REDRAW, V_UNMAP, V_FAIL, V_CANCEL, V_CHECK, V_COPY, V_BARRIER, V_DIFFER };
+static const char *const view_name[] = {"boost", "submit", "read", "write", "redraw", "unmap", "failure", "cancel", "compare", "copy over", "barrier", "one bad byte"};
+static struct {
+  _Atomic int stopped, go, gone, started, done;
+  _Atomic uint64_t ticket;
+  int which, neg, delay;
+  uint32_t n, handle, exported;
+  ExecConvert pending[64];
+  uint8_t read[16384];
+} device;
+static void pause_list(Mem *m, const ExecStream *s, uint32_t from, uint32_t to) {
+  device.stopped = 1;
+  while (!device.go) sleep_ms(1);
+  saw_ops(m, s, from, to);
+}
+static void view_jobs(Mem *m, const ExecConvert *j, uint32_t n) {
+  for (uint32_t i = 0; i < n; i++) {
+    if (j[i].to_title) device.exported += j[i].bytes;
+    if (device.delay && j[i].to_title) {
+      CHECK(device.n < 64, "too many exports");
+      device.pending[device.n++] = j[i];
+    } else {
+      saw_jobs(m, j + i, 1);
+      if (device.which == V_DIFFER && j[i].to_title && j[i].va == VA && device.exported <= 3 * MEM_PAGE)
+        m->page_data[0][7] ^= 1;
+    }
+  }
+}
+static int view_ticket(MockDev *d, uint64_t ticket) {
+  if (device.n && !device.ticket) {
+    device.ticket = ticket;
+    if (!device.neg && device.which != V_CANCEL) return 1;
+    // The device declined the submission, or said it was done before it wrote the bytes.
+    execTicketEnded(d->e, ticket, 0, NULL, 0, 0);
+    return device.which != V_CANCEL;
+  }
+  execTicketEnded(d->e, ticket, 0, NULL, 0, 0);
+  return 1;
+}
+static void finish_view(Harness *h) {
+  for (uint32_t i = 0; i < device.n; i++) {
+    const ExecConvert *j = device.pending + i;
+    for (uint64_t lo = j->va, end = lo + j->bytes, hi; lo < end; lo = hi) {
+      const uint32_t pg = memGpuPageAt(&h->mem, lo);
+      hi = (lo / MEM_PAGE + 1) * MEM_PAGE;
+      if (hi > end) hi = end;
+      if (pg != MEM_NONE) memcpy(h->mem.page_data[pg] + lo % MEM_PAGE, bytes_of(j->texture) + (lo - VA), hi - lo);
+    }
+  }
+  if (!device.neg) execTicketEnded(h->exec, device.ticket, 0, NULL, 0, 0);
+}
+static void surface_gone(void *ctx, uint32_t handle, uint32_t stencil, uint64_t after) {
+  (void)ctx; (void)stencil; (void)after;
+  if (handle == device.handle) device.gone = 1;
+}
+static void *cpu_access(void *ctx) {
+  Harness *h = ctx;
+  device.started = 1;
+  const int write = device.which == V_WRITE;
+  CHECK(mock_mem_fault(&h->mem, 0, 0, write ? MEM_W : MEM_R, VA, sizeof device.read, 0), "CPU access");
+  if (write) memset(h->mem.page_data[0], COPIED, sizeof device.read);
+  else memcpy(device.read, h->mem.page_data[0], sizeof device.read);
+  device.done = 1;
+  return NULL;
+}
+static int async_view(int which, int neg) {
+  alarm(8);
+  Harness *h = calloc(1, sizeof *h);
+  CHECK(h, "memory");
+  harness_init(h, 1);
+  scene(h);
+  memset(&device, 0, sizeof device);
+  device.which = which; device.neg = neg;
+  XnTmGame *g = xnTmGameCreate(&h->mem, h->tex, h->exec, 64);
+  CHECK(g, "no owner");
+  const XnTmOps *o = g_xn_tm_ops;
+  uint32_t id, tex, stex; TexId s;
+  make(g, &id, &tex);
+  surface(h, &stex, &s);
+  o->surface(g, s, VA, 3 * MEM_PAGE);
+  sync_tex(h);
+  const uint64_t first = draw(h, g, s, stex, DRAWN, 1);
+  uint8_t *want = malloc(SPAN);
+  CHECK(want, "memory");
+  for (uint32_t k = 0; k < 3 * MEM_PAGE; k++) bytes_of(stex)[k] = want[k] = (uint8_t)(k * 17 + k / 997);
+  memset(want + 3 * MEM_PAGE, BEFORE, MEM_PAGE);
+  device.handle = stex;
+  texSetGone(h->tex, surface_gone, NULL);
+  texSetRun(h->tex, run_and_count, h);
+  back_jobs = 0;
+  const int check = which == V_CHECK || which == V_DIFFER;
+  const int fallback = which == V_COPY || which == V_BARRIER;
+  g_xn_home_async = check ? 2 : 1;
+  const int upload = which == V_BOOST || which == V_SUBMIT;
+  const int batch = !neg && (which == V_READ || which == V_WRITE);
+  device.delay = neg || (!upload && !check && !fallback);
+  m_saw_jobs = view_jobs;
+  m_take_ticket = view_ticket;
+  if (upload) {
+    // Keep both items in the queue until the boost has had a chance to move the reader.
+    m_saw_ops = pause_list;
+    a_list(h->exec, 1);
+    while (!device.stopped) sleep_ms(1);
+  }
+  if (batch) { sleep_ms(ASLEEP_MS); execBatchBegin(h->exec); a_list(h->exec, 0); }
+  if (which == V_BARRIER) o->barrier(g, id);
+  else o->home(g, id, which == V_COPY ? XN_TM_COPY_OVER : 1);
+  if (upload) {
+    o->home(g, id, 1);
+    if (which == V_BOOST) {
+      const uint32_t words[8] = {XN_DESC_IMAGE_W0, 0, 0, 0, 7, 1, ~7u, 0};
+      o->row(g, 7, 1, id);
+      (void)o->name(g, words, 1);
+      o->sync_words(g, words, 1);
+      CHECK(execBoostMaintUploadForTex(h->exec, tex), "no upload to boost");
+    } else {
+      o->hold(g, &id, 1);
+      o->sync(g);
+    }
+    CHECK(execSubmit(h->exec, 0, drawing(stex, tex, 2, 3)), "read the converted texture");
+    if (which == V_SUBMIT) o->let_go(g, &id, 1);
+    device.go = 1;
+    execDrain(h->exec);
+    CHECK(device.exported == 3 * MEM_PAGE, "the two views did not share the export");
+    if (neg) finish_view(h);
+    ended_report(h, g, s, first, 0);
+    CHECK(!texSurfaceNewer(h->tex, VA, MEM_PAGE), "a late report reclaimed the bytes");
+  } else if (!check && !fallback) {
+    while (!device.ticket) sleep_ms(1);
+    CHECK(device.n, "no export");
+    if (neg) execDrain(h->exec);
+    if (which == V_READ || which == V_WRITE) {
+      pthread_t th;
+      CHECK(!pthread_create(&th, NULL, cpu_access, h), "CPU thread");
+      while (!device.started) sleep_ms(1);
+      if (neg) { while (!device.done) sleep_ms(1); }
+      else { sleep_ms(10); CHECK(!device.done, "CPU overtook pending export"); }
+      finish_view(h);
+      pthread_join(th, NULL);
+      if (batch) execBatchEnd(h->exec);
+      if (which == V_WRITE) memset(want, COPIED, sizeof device.read);
+      else CHECK(!memcmp(want, device.read, sizeof device.read), "CPU read old bytes");
+    } else if (which == V_UNMAP) {
+      fill(h, 9, 1, COPIED);
+      texRemove(h->tex, s, 0); s = 0;
+      texRetire(h->tex, VA, 3 * MEM_PAGE);
+      const ExecMap map = {.va = VA, .pages = 1};
+      CHECK(execMapAsync(h->exec, &map, 1, NULL, 1, NULL, NULL), "unmap");
+      if (!neg) {
+        while (!h->hook_map_acquire_busy && !h->hook_mapped_entered) sleep_ms(1);
+        CHECK(!device.gone && !h->hook_mapped_entered, "release or unmap overtook export");
+        finish_view(h);
+      }
+      execDrain(h->exec);
+      CHECK(device.gone && memGpuPageAt(&h->mem, VA) == MEM_NONE, "surface or page still held");
+      const uint32_t pg = 9;
+      CHECK(execMapSync(h->exec, &map, 1, &pg, 1), "reuse");
+      if (neg) finish_view(h);
+    } else if (which == V_REDRAW) {
+      m_saw_ops = pause_list;
+      fill(h, DRAWN_AT, 3, COPIED);
+      CHECK(execSubmit(h->exec, 0, drawing(stex, 0, 0, 1)), "draw again");
+      texGpuWroteArea(h->tex, s, NULL, 1, execArrivalEpoch(h->exec));
+      o->surface_wrote(g, EXEC_MAINT_QUEUE, s, 0);
+      finish_view(h);
+      device.go = 1;
+      execDrain(h->exec);
+      CHECK(texSurfaceNewer(h->tex, VA, MEM_PAGE), "redraw lost");
+      CHECK(!memcmp(want, h->mem.page_data, SPAN), "the first export changed");
+      memset(want, COPIED, 3 * MEM_PAGE);
+      device.delay = 0;
+      o->home(g, id, 1);
+    } else {
+      if (which == V_FAIL) execTicketEnded(h->exec, device.ticket, EXEC_TICKET_END_RECOVERED, NULL, 0, 0);
+      execDrain(h->exec);
+      CHECK(texSurfaceNewer(h->tex, VA, MEM_PAGE) && h->mem.page_data[0][0] == BEFORE, "failed export counted");
+      device.delay = 0;
+      o->home(g, id, 1);
+    }
+  }
+  execDrain(h->exec);
+  CHECK((back_jobs != 0) == (check || fallback), "wrong number of synchronous exports");
+  XnTmGameStats st;
+  xnTmGameStatsGet(g, &st);
+  if (check) CHECK(st.compared == 12 && !st.skipped && st.differing == (which == V_DIFFER), "visitor comparison");
+  if (fallback) CHECK(!st.home_queued && st.homed == 12, "missing wait");
+  if (upload) CHECK(st.home_queued == 1 && st.home_joined == 1, "missing second view");
+  const int guest_wrong = memcmp(want, h->mem.page_data, SPAN) != 0;
+  int wrong = guest_wrong;
+  if (upload) {
+    CHECK(!guest_wrong, "the export missed guest bytes");
+    wrong = memcmp(want, bytes_of(tex), SPAN) != 0 || memcmp(want, h->mem.page_data[READ_AT], SPAN) != 0;
+  }
+  if (which == V_UNMAP) {
+    if (neg) wrong = 0;   // The fault must damage the new page.
+    for (uint32_t i = 0; i < MEM_PAGE; i++) wrong |= h->mem.page_data[9][i] != COPIED;
+  }
+  printf("%s view %s%s\n", wrong != neg ? "FAIL" : neg ? "caught" : "ok", view_name[which], neg ? " overtook the export" : "");
+  m_saw_jobs = NULL; m_saw_ops = NULL; m_take_ticket = NULL;
+  g_xn_home_async = 0;
+  o->give(g, id);
+  if (s) texRemove(h->tex, s, 0);
+  execDrain(h->exec);
+  xnTmGameDestroy(g);
+  harness_destroy(h);
+  free(want); free(h);
+  alarm(120);
+  return wrong != neg;
+}
 static void on_alarm(int s) {   // it stood still: say so and end; nobody has to stop it from outside
   (void)s;
   static const char m[] = "FAIL test_tm_home: stuck, ended by its own watchdog\n";
@@ -532,12 +744,17 @@ static void on_alarm(int s) {   // it stood still: say so and end; nobody has to
 #define TM_HOME_MAIN main
 #endif
 int TM_HOME_MAIN(int argc, char **argv) {
+  unsetenv("XNATIVE_HOME_ASYNC");
   g_xn_home_levels = 0;   // on by default; these cases describe the way without it
   signal(SIGALRM, on_alarm);
   alarm(120);
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (argc > 1 && !strcmp(argv[1], "--neg")) {
-    int missed = 0;
+    int missed = async_view(V_BOOST, 1);
+    missed += async_view(V_WRITE, 1);
+    missed += async_view(V_UNMAP, 1);
+    missed += async_view(V_DIFFER, 0);
+    if (!strstr(argv[0], "_neg")) return missed != 0;   // the remaining cases need the executor with its wake removed
     for (int p = 0; p < P_N; p++) for (int c = W_BATCH; c <= W_OTHER_BATCH; c++) {
       const int hung = one(p, c, 0, 1);
       printf("%s %s while %s: %s\n", hung ? "caught" : "FAIL", place_name[p], while_name[c], hung ? "hangs, as it must" : "came back although exec does not wake for it");
@@ -560,6 +777,7 @@ int TM_HOME_MAIN(int argc, char **argv) {
   int bad = 0;
   xnTmCostOn();
   for (int p = 0; p < P_N; p++) for (int c = 0; c < W_N; c++) bad += one(p, c, 0, 0);
+  for (int i = 0; i < V_DIFFER; i++) bad += async_view(i, 0);
   for (int how = H_REFUSED; how < H_N; how++) for (int c = 0; c < W_N; c++) bad += one(P_COMMAND, c, how, 0) + one(P_VIEW, c, how, 0);
   for (int c = 0; c < C_N; c++) for (int how = 0; how < H_N; how++) bad += cut_list(c, how, 0, 0);
   if (!cut_list(C_IDLE, 0, 1, 0)) { printf("FAIL test_tm_home: the content check does not see that nothing came home\n"); bad++; }

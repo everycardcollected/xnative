@@ -31,7 +31,7 @@ static void t_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, con
 static void t_surface_wrote(XnTmGame *g, uint32_t q, TexId id, uint64_t at) { (void)g; (void)q; (void)id; (void)at; }
 static void t_made(XnTmGame *g, const TexDesc *d, uint64_t va) { (void)g; (void)d; (void)va; }
 static const XnTmOps ops = {.take = t_take, .give = t_give, .row = t_row, .name = t_name, .sync_words = t_words, .device = t_device, .hold = t_ids,
-                            .let_go = t_ids, .sync = t_sync, .wrote = t_wrote, .copied_into = t_into, .surface = t_surface, .surface_wrote = t_surface_wrote, .made = t_made};
+                            .let_go = t_ids, .sync = t_sync, .wrote = t_wrote, .copied_begin = t_sync, .copied_into = t_into, .surface = t_surface, .surface_wrote = t_surface_wrote, .made = t_made};
 
 static void on_fault(void *ctx, const char *name, const char *detail) { (void)ctx; CHECK(0, "gfx fault %s: %s", name, detail); }
 static GfxResource *make(ID3D12Device2 *dev, uint32_t side, uint32_t flags) {

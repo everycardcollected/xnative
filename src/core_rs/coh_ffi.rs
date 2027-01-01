@@ -1227,12 +1227,23 @@ pub extern "C" fn xn_coh_current_begin(
     old_cap: u32,
     out_olds: *mut XnCohOldItemList,
 ) -> i32 {
+    xn_coh_visit_begin(ra, stor_id, undefined, mk_buf, mk_cap, out_mk, old_buf, old_cap, out_olds, ptr::null(), 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xn_coh_visit_begin(
+    ra: *mut XnRa, stor_id: u32, undefined: u8,
+    mk_buf: *mut XnCohMark, mk_cap: u32, out_mk: *mut XnCohMarkList,
+    old_buf: *mut XnCohOldItem, old_cap: u32, out_olds: *mut XnCohOldItemList,
+    check: *const CohRawCommitItem, n: u32,
+) -> i32 {
     if ra.is_null() || out_mk.is_null() || out_olds.is_null() {
         return 0;
     }
     let res = {
         let mut g = unsafe { &*ra }.lock_coh();
-        g.current_begin(StorId(stor_id), undefined != 0)
+        if n != 0 { g.visit_begin(StorId(stor_id), false, unsafe { slice_of(check, n) }) }
+        else { g.current_begin(StorId(stor_id), undefined != 0) }
     };
     match res {
         CurrentBeginResult::WaitTurn => {
@@ -1591,6 +1602,35 @@ pub extern "C" fn xn_coh_raw_upload_page(
     let take = if out_jobs.is_null() { 0 } else { jobs.len().min(max_jobs as usize) };
     for (i, j) in jobs.iter().take(take).enumerate() { unsafe { *out_jobs.add(i) = *j }; }
     jobs.len() as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xn_coh_view_begin(
+    ra: *mut XnRa, va: u64, end: u64, pages: *const u32, n: u32, join_only: u8,
+    out: *mut CohRawCommitItem, count: *mut u32, list: *mut XnCohJobList,
+) -> u32 {
+    let (mut items, mut jobs) = (Vec::new(), Vec::new());
+    let pages = unsafe { slice_of(pages, n) };
+    let why = unsafe { &*ra }.lock_coh().view_begin(va, end, pages, join_only != 0, &mut items, &mut jobs);
+    if why == 0 {
+        // At most one surface per part.
+        unsafe {
+            ptr::copy_nonoverlapping(items.as_ptr(), out, items.len());
+            *count = items.len() as u32;
+            *list = XnCohJobList::of(jobs, ptr::null_mut(), 0);
+        }
+    }
+    why
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xn_coh_view_end(
+    ra: *mut XnRa, items: *const CohRawCommitItem, n: u32, ticket: u64, out: *mut XnCohMarkList,
+) {
+    let mut marks = Vec::new();
+    let items = unsafe { slice_of(items, n) };
+    unsafe { &*ra }.lock_coh().view_end(items, ticket, &mut marks);
+    unsafe { *out = XnCohMarkList::of(marks_to_c(marks), ptr::null_mut(), 0); }
 }
 
 /// Lists the `PartState::Gpu` parts of PrivateTwins on `page` that overlap `[lo_off, hi_off)`, with each storage's

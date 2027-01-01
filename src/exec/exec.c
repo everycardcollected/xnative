@@ -126,6 +126,12 @@ typedef struct Item {
 // One queued upload item that execBoostMaintUploadForTex may move, in the list of one of its textures (ExecObject.up_first .. up_last, oldest first).
 typedef struct { Item *it; uint32_t n, prev, next; } UpNode;
 typedef struct { Item *head, **tail; uint64_t submitted, ticket; uint32_t hw_class; int need_sync_barrier, producer_failed, dep_failed, dep_signaled; HwSync sync; } Queue;  // ticket: the last one this queue's order hangs on
+// The stream owns the page numbers until done. An edit stays here through dequeue and any map_acquire deferral.
+typedef struct {
+  uint64_t arrival, va;
+  uint32_t queue, op, n;
+  const uint32_t *pages;   // NULL once this is a run of known changes
+} PendingEdit;
 typedef struct Due { struct Due *next; uint64_t ticket, value, token, cpu_seq, reset_seq; ExecFence *fence; uint32_t queue, slot; int show, failed; } Due;  // a signal or present behind a ticket
 typedef struct { uint64_t value; uint32_t bytes; } LabelFail;
 typedef struct Label { struct Label *next; uint64_t va, value, ticket; uint32_t bytes, clock; LabelFail *fails; uint32_t nfails, cap_fails; HwSync sync; } Label;
@@ -190,10 +196,14 @@ enum { FENCE_SIGNAL_COALESCE = 0 };
 enum { FENCE_SIGNAL_COALESCE = 1 };
 #endif
 struct Exec {
+  PendingEdit *edits;
+  uint32_t cap_edits;
+  _Atomic uint32_t nedits;   // title queues only. The array itself is under lock.
+  uint64_t map_taken;        // arrival of the stream whose edits the executor is applying, or zero
   void (*left_fn)(void *, const ExecConvert *); void *left_ctx;   // execSetLeftOut
   ExecConfig c; ExecDev dev; Mem *mem; pthread_t thread; pthread_mutex_t lock, submit_gate_mu; pthread_cond_t work, moved;   // work: exec's thread; moved: everyone who waits for progress; submit_gate_mu: leaf below lock
   uint64_t last_bind_arrival, last_bind_ticket;
-  Queue queue[QUEUES + 1]; Item *maint_tail_item; uint64_t arrivals, news, running_arrival, draw_arrival, shader_ticket, non_read_queued, maint_conv_seq, maint_title_put_seq, maint_batch_hi, conv_tag_next, last_revive_barrier_arrival; uint32_t maint_revive_queued, revive_waiters, maint_norm_upload_queued, drain_waiters, map_busy_waits, map_taken; int sleeping, busy, quit, dead, submit_halted, finishing, again, gate, max_barriers, timed_can_opt;
+  Queue queue[QUEUES + 1]; Item *maint_tail_item; uint64_t arrivals, news, running_arrival, draw_arrival, shader_ticket, non_read_queued, maint_conv_seq, maint_title_put_seq, maint_batch_hi, conv_tag_next, last_revive_barrier_arrival; uint32_t maint_revive_queued, revive_waiters, maint_norm_upload_queued, drain_waiters, map_busy_waits; int sleeping, busy, quit, dead, submit_halted, finishing, again, gate, max_barriers, timed_can_opt;
   // maint_conv_unsorted (under e->lock): MAINT's nonzero maint_seq CONVERTs may be out of list order (set by a gated `ahead` CONVERT
   // insert that is not at the tail, or by execGate promoting ahead items over a non-empty rest). While clear they are non-decreasing in
   // list order, so min_maint_conv_seq_locked returns the first one (O(1) amortised); a full scan that observes sorted order clears it.
@@ -206,6 +216,7 @@ struct Exec {
   uint32_t batch_depth, title_queues, n_hw, open_hw; int open_barrier, open_used_map_q, open_pub_global, open_rt, prev_serial_only; HwSync open_wait, hw_committed, pub_sync, rt_sync; uint64_t edit_sync_ticket;
   uint64_t committed, open_ticket, ended, ended_ok, pub_ticket, fail_ticket, retire_hold, due_calls, exit_gate_ticket, exit_vetoed_ticket, exit_skipped; uint8_t state[EXEC_FLIGHT], failed[EXEC_FLIGHT]; char text[1024];
   TicketBatch batch;
+  Item *home[EXEC_FLIGHT];   // One per ticket. A fault can be waiting for its pages even inside an open batch.
   Due *due, **due_tail; XnRetire retire; ExecFence *fences; Label *labels[LABELS];
   Gone *parked, **parked_tail; uint32_t nparked; uint64_t park_ticket;   // reclaims past the fast schedule
   ExecConvVa *conv_vas; uint32_t nconv_vas, cap_conv_vas;
@@ -1802,6 +1813,53 @@ static void dry_woke_locked(Exec *e) {
   }
   if (f) f->union_ns += both;
 }
+static void note_edit_locked(Exec *e, PendingEdit edit) {
+  const uint32_t n = atomic_load_explicit(&e->nedits, memory_order_relaxed);
+  if (n == e->cap_edits) {
+    e->cap_edits = n ? n * 2 : 16;
+    if (!(e->edits = realloc(e->edits, (size_t)e->cap_edits * sizeof *e->edits))) abort();
+  }
+  e->edits[n] = edit;
+  atomic_store_explicit(&e->nedits, n + 1, memory_order_release);
+}
+// Mapping a page to itself keeps the claim and premap does no export. Keep that page in the read.
+static int next_change(Mem *mem, const PendingEdit *p, uint32_t *at, ExecEditRange *range) {
+  uint32_t i = *at;
+  while (i < p->n && p->pages && p->pages[i] == memGpuPageAt(mem, p->va + i * MEM_PAGE)) i++;
+  if (i == p->n) return 0;
+  range->lo = p->va + i * MEM_PAGE;
+  if (!p->pages) i = p->n;
+  else do { i++; } while (i < p->n && p->pages[i] != memGpuPageAt(mem, p->va + i * MEM_PAGE));
+  range->hi = p->va + i * MEM_PAGE;
+  *at = i;
+  return 1;
+}
+// The new page number can become visible before the surface has given up its old claim.
+// From here to the end of this run, use the changes measured against the old page table.
+static void start_edits_locked(Exec *e, uint32_t from, uint32_t to) {
+  const uint32_t n = atomic_load_explicit(&e->nedits, memory_order_relaxed);
+  for (uint32_t k = 0; k < n; k++) {
+    const PendingEdit p = e->edits[k];
+    if (p.arrival != e->map_taken || p.op < from || p.op >= to) continue;
+    uint32_t at = 0;
+    ExecEditRange range;
+    e->edits[k].n = 0;
+    while (next_change(e->mem, &p, &at, &range)) {
+      const PendingEdit run = {p.arrival, range.lo, p.queue, p.op, (uint32_t)((range.hi - range.lo) / MEM_PAGE), NULL};
+      if (!e->edits[k].n) e->edits[k] = run;
+      else note_edit_locked(e, run);
+    }
+  }
+}
+static void drop_edits_locked(Exec *e, uint64_t arrival, uint32_t to) {
+  const uint32_t n = atomic_load_explicit(&e->nedits, memory_order_relaxed);
+  uint32_t keep = 0;
+  for (uint32_t k = 0; k < n; k++) {
+    const PendingEdit *p = &e->edits[k];
+    if (p->arrival != arrival || p->op >= to) e->edits[keep++] = *p;
+  }
+  atomic_store_explicit(&e->nedits, keep, memory_order_release);
+}
 // Is work behind it planned only when exec has done it? A page edit, or a conversion that says so.
 static uint64_t put_ex(Exec *e, uint32_t q, Item *i, uint64_t *out_maint_seq) {
   if (out_maint_seq) *out_maint_seq = 0;
@@ -1852,11 +1910,13 @@ static uint64_t put_ex(Exec *e, uint32_t q, Item *i, uint64_t *out_maint_seq) {
     }
   }
   if (q == MAINT && i->kind == SIGNAL) i->need_maint_seq = e->maint_conv_seq;
-  if (e->c.edit_queued && i->kind == SUBMIT && i->stream->nmaps)
+  if (i->kind == SUBMIT && i->stream->nmaps && (q < MAPS || e->c.edit_queued))
     for (uint32_t k = 0; k < i->stream->nops; k++) {
-      if (i->stream->ops[k].op != EXEC_OP_MAP) continue;
+      if (i->stream->ops[k].op != EXEC_OP_MAP || i->stream->ops[k].at >= i->stream->nmaps || !i->stream->maps) continue;
       const ExecMap *m = &i->stream->maps[i->stream->ops[k].at];
-      e->c.edit_queued(e->c.ctx, m->va, i->stream->page_list + m->first_page, m->pages);
+      if (!m->pages || !i->stream->page_list || (uint64_t)m->first_page + m->pages > i->stream->npage_list) continue;
+      if (q < MAPS) note_edit_locked(e, (PendingEdit){i->arrival, m->va, q, k, m->pages, i->stream->page_list + m->first_page});
+      if (e->c.edit_queued) e->c.edit_queued(e->c.ctx, m->va, i->stream->page_list + m->first_page, m->pages);
     }
   if (i->kind != READ && i->kind != FAIL_PRODUCER && i->kind != RESET_QUEUE) e->non_read_queued++;
   if ((i->kind == SIGNAL || i->kind == WAIT) && i->fence) { i->cpu_seq = i->fence->cpu_seq; i->reset_seq = i->fence->reset_seq; }
@@ -1873,8 +1933,7 @@ static uint64_t put_ex(Exec *e, uint32_t q, Item *i, uint64_t *out_maint_seq) {
           __atomic_load_n(&i->fence->poll_flush, __ATOMIC_ACQUIRE) != 0u)))
       poke(e);
     else if (i->ahead) {
-      // Its caller sleeps until it has run (execConvertSync, execMapSync, execReadTexture), maybe with a lock that the thread
-      // with the open batch needs before it can close it. So the end of the batch must not be what wakes exec.
+      // A caller or a page fault can be waiting with a lock the thread closing the batch needs.
       __atomic_add_fetch(&e->n.batch_wakes, 1u, __ATOMIC_RELAXED);
       if (e->sleeping) __atomic_add_fetch(&e->n.batch_wakes_asleep, 1u, __ATOMIC_RELAXED);
       poke(e);
@@ -2790,6 +2849,15 @@ void execConvertAsync(Exec *e, const ExecConvert *jobs, uint32_t n, ExecConvertC
   Item *i = item(CONVERT); i->jobs = malloc(n * sizeof *jobs); if (!i->jobs) abort();
   memcpy(i->jobs, jobs, n * sizeof *jobs); i->n = n; i->done = NULL; i->conv_scope = CONV_SCOPE_MAINT_FENCE; i->queued_by = __builtin_return_address(0);
   i->on_commit = on_commit; i->on_commit_ctx = ctx;
+  put(e, MAINT, i);
+}
+void execConvertHome(Exec *e, const ExecConvert *jobs, uint32_t n, ExecConvertCommitFn ended, void *ctx) {
+  note_kept_jobs(XN_CONV_OTHER, jobs, n);
+  Item *i = item(CONVERT);
+  if (!(i->jobs = malloc(n * sizeof *jobs))) abort();
+  memcpy(i->jobs, jobs, n * sizeof *jobs);
+  i->n = n; i->conv_scope = CONV_SCOPE_SYNC; i->ahead = 1;
+  i->on_commit = ended; i->on_commit_ctx = ctx; i->queued_by = __builtin_return_address(0);
   put(e, MAINT, i);
 }
 void *execHRing(Exec *e, uint64_t bytes) {
@@ -4062,6 +4130,8 @@ void execFinish(Exec *e) {
       // run goes on; its own waiters and ExecConfig.ended still see a failed ticket.
       const int recovered = failed == EXEC_TICKET_END_RECOVERED;
       if (recovered) failed = EXEC_ENDED_FAILED;
+      Item *home = e->home[t % EXEC_FLIGHT];
+      e->home[t % EXEC_FLIGHT] = NULL;
       pthread_mutex_unlock(&e->lock);
       if (xnrecOn()) { XnrecTicket r = {t, 0u, failed ? XNREC_TC_FAILED : 0u}; xnrecEmit(XNREC_TICKET_END, &r, sizeof r); }
       xnRpEnded(t, failed);  // this ticket's own page sets, at its completion (no-op unless XNATIVE_RAWPAGES)
@@ -4075,6 +4145,10 @@ void execFinish(Exec *e) {
       const int exit_skip = gate_t && (t > gate_t || t == vetoed);
       memGpuEnded(e->mem, t, recovered ? 0 : failed);
       if (!was_dead && e->c.ended) e->c.ended(e->c.ctx, t, exit_skip ? EXEC_ENDED_EXIT_SKIPPED : failed);
+      if (home) {
+        home->on_commit(home->on_commit_ctx, was_dead || failed || exit_skip || home->failed ? 0 : t);
+        free(home);
+      }
       if (!was_dead && failed && !recovered) {
         if (exit_skip) {
           uint64_t n_skip = __atomic_add_fetch(&e->exit_skipped, 1ull, __ATOMIC_RELAXED);
@@ -5645,7 +5719,17 @@ static int map_run(Exec *e, uint32_t q, uint64_t number, const ExecStream *s, ui
       acquired = 1;
     }
   }
+  if (q < MAPS) {
+    pthread_mutex_lock(&e->lock);
+    start_edits_locked(e, from, to);
+    pthread_mutex_unlock(&e->lock);
+  }
   const int ok = map_run_inner(e, q, number, s, from, to, open, out_ticket, staged, join_ok);
+  if (q < MAPS) {
+    pthread_mutex_lock(&e->lock);
+    drop_edits_locked(e, e->map_taken, to);
+    pthread_mutex_unlock(&e->lock);
+  }
   if (acquired && e->c.map_release) e->c.map_release(e->c.ctx, fence_id);
   return ok;
 }
@@ -5935,6 +6019,7 @@ static int consume_dep_failed_for_submit_locked(Exec *e, uint32_t q) {
 }
 static void mark_queue_stream_failed_ex(Exec *e, uint32_t q, ExecStream *s, uint64_t ticket) {
   pthread_mutex_lock(&e->lock);
+  if (q < MAPS && s->nmaps) drop_edits_locked(e, e->map_taken, UINT32_MAX);
   if (q < QUEUES) e->queue[q].producer_failed = 1;
   fail_stream_labels_locked(e, s);
   e->last_stream_failed = 1;
@@ -6063,6 +6148,73 @@ static int held(Exec *e, Item *i) {
   if (i->kind == WAIT_LABEL) return !i->met && !i->failed;
   if (i->kind == PRESENT && e->c.layer) return e->shown_busy == (1u << EXEC_PRESENTS) - 1;
   return 0;
+}
+// A wait can order a read after another queue's edits. Follow only an unmet wait with a known
+// producer. The first signal that can satisfy it is the limit, even if later signals go higher.
+static const Item *wait_signal_locked(Exec *e, Item *w) {
+  if (!w->fence || !held(e, w)) return NULL;
+  const Item *signal = NULL;
+  for (uint32_t q = 0; q <= MAINT; q++) {
+    if (q == w->queue) continue;
+    for (const Item *s = e->queue[q].head; s; s = s->next) {
+      if (s->kind != SIGNAL || s->fence != w->fence || s->value < w->value || s->reset_seq != w->fence->reset_seq) continue;
+      if (signal) return NULL;   // more than one queue could release it
+      signal = s;
+      break;
+    }
+  }
+  return signal;
+}
+static int edit_order(const void *a, const void *b) {
+  const ExecEditRange *x = a, *y = b;
+  return (x->lo > y->lo) - (x->lo < y->lo);
+}
+uint32_t execPendingEdits(Exec *e, uint32_t queue, ExecEditRange **out) {
+  *out = NULL;
+  if (!e || queue >= MAPS || !atomic_load_explicit(&e->nedits, memory_order_acquire)) return 0;
+  pthread_mutex_lock(&e->lock);
+  uint64_t through[QUEUES + 1] = {0};
+  through[queue] = e->arrivals;
+  // A signal may itself follow a wait. Each pass extends a queue prefix or finishes.
+  for (uint32_t todo = 1u << queue; todo;) {
+    const uint32_t q = __builtin_ctz(todo);
+    todo &= todo - 1;
+    for (Item *w = e->queue[q].head; w && w->arrival <= through[q]; w = w->next) {
+      if (w->kind != WAIT) continue;
+      const Item *s = wait_signal_locked(e, w);
+      if (s && through[s->queue] < s->arrival) {
+        through[s->queue] = s->arrival;
+        todo |= 1u << s->queue;
+      }
+    }
+  }
+  ExecEditRange *ranges = NULL;
+  uint32_t n = 0, cap = 0;
+  const uint32_t count = atomic_load_explicit(&e->nedits, memory_order_relaxed);
+  for (uint32_t k = 0; k < count; k++) {
+    const PendingEdit *p = &e->edits[k];
+    if (p->arrival > through[p->queue]) continue;
+    uint32_t at = 0;
+    ExecEditRange range;
+    while (next_change(e->mem, p, &at, &range)) {
+      if (n == cap) {
+        cap = n ? 2 * n : 8;
+        if (!(ranges = realloc(ranges, (size_t)cap * sizeof *ranges))) abort();
+      }
+      ranges[n++] = range;
+    }
+  }
+  pthread_mutex_unlock(&e->lock);
+  *out = ranges;
+  if (n < 2) return n;
+  qsort(ranges, n, sizeof *ranges, edit_order);
+  uint32_t keep = 1;
+  for (uint32_t k = 1; k < n; k++) {
+    ExecEditRange *last = &ranges[keep - 1];
+    if (ranges[k].lo > last->hi) ranges[keep++] = ranges[k];
+    else if (ranges[k].hi > last->hi) last->hi = ranges[k].hi;
+  }
+  return keep;
 }
 // See exec_dev.h. When unsure, not ready: a fence-held item that arrived <= A blocks the epoch (it may yet run and read the VA), as does
 // one being encoded (running_arrival: lowered at dequeue, kept while its batch is open) or one already encoded into the open, uncommitted
@@ -6890,7 +7042,9 @@ static Item *next(Exec *e, int maint_reads) {
   if (__builtin_expect(rl_on(), 0) && (i->kind == WAIT || i->kind == WAIT_LABEL) && i->queue < QUEUES) e->rl_waits[i->queue][e->rl_nwaits[i->queue]++ & 3u] = *i;
   if (__builtin_expect(rl_on(), 0) && i->kind == SUBMIT && i->queue < MAPS && !e->queue[i->queue].hw_class && rl_shadow(i->stream)) e->rl_shadows++;
   if (__builtin_expect(e->rl_item != NULL, 0) && i->kind == CONVERT) RL_INC(e, uploads);
-  if (i->kind == SUBMIT && i->stream->nmaps) e->map_taken = 1;   // in no queue now, and not in the page table yet
+  if (i->kind == SUBMIT && i->stream->nmaps) {
+    e->map_taken = i->arrival;   // in no queue now, and not in the page table yet
+  }
   if (i->queue == MAINT && e->maint_tail_item == i) e->maint_tail_item = NULL;
   if (i->queue == MAINT && i->kind == CONVERT) {
     if (i->revive_prio && e->maint_revive_queued > 0) e->maint_revive_queued--;
@@ -7226,6 +7380,14 @@ static uint64_t flush_batch(Exec *e, TicketBatch *b, uint64_t pending, FlushReas
   for (uint32_t k = 0; k < b->nconvs; k++) {
     Item *ci = b->convs[k].it;
     int conv_failed = (b->convs[k].failed || !submitted) ? 1 : 0;
+    // Even a failed encoding may have written some bytes. Keep the pages until the device is done.
+    if (ci->conv_scope == CONV_SCOPE_SYNC && ci->on_commit) {
+      ci->failed = conv_failed;
+      free(ci->jobs);
+      e->home[t % EXEC_FLIGHT] = ci;
+      b->convs[k].it = NULL;
+      continue;
+    }
     if (ci->on_commit) { ci->on_commit(ci->on_commit_ctx, conv_failed ? 0 : t); ci->on_commit = NULL; }
   }
 
@@ -7238,6 +7400,7 @@ static uint64_t flush_batch(Exec *e, TicketBatch *b, uint64_t pending, FlushReas
 
   for (uint32_t k = 0; k < b->nconvs; k++) {
     Item *ci = b->convs[k].it;
+    if (!ci) continue;
     if (ci->done) {
       pthread_mutex_lock(&e->lock);
       uint64_t wait_t = submitted ? t : 0;
@@ -9526,7 +9689,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
     if (b->nconvs == b->cap_convs) { b->cap_convs = b->cap_convs ? b->cap_convs * 2 : 32; b->convs = realloc(b->convs, b->cap_convs * sizeof *b->convs); if (!b->convs) abort(); }
     b->convs[b->nconvs++] = (BatchConv){i, !jok};
     const int conv_post_cap = b->conv_jobs >= conv_jobs_cap(b, up_item) ? 1 : 0;
-    if (i->done || force_flush || conv_post_cap || !jok || up_grp_fail ||
+    if (i->conv_scope == CONV_SCOPE_SYNC || force_flush || conv_post_cap || !jok || up_grp_fail ||
         up_waiters_flush(e, b, i->revive_prio || up_grp_revive))
       // The item up_group_run handed back is in no queue any more: it stays the running one, or "is anything older left?" is answered too early.
       flush_batch(e, b, up_carry ? up_carry->arrival : up_other ? up_other->arrival : 0, conv_post_cap ? FLUSH_CAPS : ((up_item && conv_hw == 0u && pre2_why == EXEC_UP2_SMALL) ? FLUSH_UP_SYNC : FLUSH_OTHER));
@@ -9936,6 +10099,7 @@ static void *loop(void *ctx) {
       // Cancel any queued items so synchronous stream/convert/read waiters never hang on exec death.
       // Hold e->busy = 1 across cancel callbacks so execDrain()/idle() cannot return before callbacks finish.
       Item *cancel = NULL;
+      atomic_store_explicit(&e->nedits, 0, memory_order_release);
       for (uint32_t q = 0; q <= MAINT; q++) {
         if (e->queue[q].head) {
           Item *h = e->queue[q].head;
@@ -11041,6 +11205,7 @@ void execDestroy(Exec *e) {
   pthread_cond_destroy(&e->work);
   pthread_mutex_destroy(&e->submit_gate_mu);
   pthread_mutex_destroy(&e->lock);
+  free(e->edits);
   for (Due *d; (d = e->due); free(d)) e->due = d->next;
   e->due_tail = &e->due;
   for (ExecFence *f; (f = e->fences); free(f)) {
