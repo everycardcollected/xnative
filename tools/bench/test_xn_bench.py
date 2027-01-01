@@ -67,14 +67,14 @@ P, F, T = "pass times were on", "faults were planted on purpose: 2", "only 12 ti
 for bad, want in (([], False), (["untimed"], True), ([P], True), (["untimed", T, F], True), ([T], False), ([F], False), (["untimed", "GPU faults"], False),
                   ([P, "on battery"], False), ([P, "the CPU was throttled"], False)):
     assert b.asked_for(bad) == want, bad
-# Program, pack and cache: an older program keeps the older pack and the everyday cache, a new one takes the new pack and that pack's cache.
+# Only programs with a loader need a matching pack.
 from types import SimpleNamespace as NS
 with tempfile.TemporaryDirectory(dir=TMP) as t:
     root, was = Path(t).resolve(), b.ROOT; b.ROOT = root
     for p, name in (("r87_7_lanes", "pack.json"), ("r87_7_number", "pack.json"), ("r87_8_number", "pack_number.json")):
         d = root / "data/shader-packs" / p; d.mkdir(parents=True); (d / name).write_text(p)
-    for n, text in (("old", b"x"), ("trial", b"x[RT_PLACES_ON]y"), ("new", b"x[RT_PLACES_ON]y pack_number.json")): (root / n).mkdir(); (root / n / "xnative_run").write_bytes(text)
-    for prog, pack, cache, want in (("old", "", "xnative", ("r87_7_lanes", "xnative")), ("old", "", "mine-fixed", ("r87_7_lanes", "mine-fixed")), ("old", "r87_7_number", "xnative", None), ("old", "r87_8_number", "xnative", None),
+    for n, text in (("old", b"x"), ("trial", b"x[RT_PLACES_ON]y"), ("new", b"x[RT_PLACES_ON]y pack_number.json"), ("own", b"shader_pack=none stages_only=")): (root / n).mkdir(); (root / n / "xnative_run").write_bytes(text)
+    for prog, pack, cache, want in (("own", "", "xnative", ("none", "xnative")), ("old", "", "xnative", ("r87_7_lanes", "xnative")), ("old", "", "mine-fixed", ("r87_7_lanes", "mine-fixed")), ("old", "r87_7_number", "xnative", None), ("old", "r87_8_number", "xnative", None),
                                     ("trial", "r87_7_number", "bundle-fixed", ("r87_7_number", "bundle-fixed")), ("trial", "", "xnative", ("r87_7_lanes", "xnative")), ("trial", "r87_8_number", "xnative", None),
                                     ("new", "", "xnative", ("r87_8_number", "xnative-number")), ("new", "", "xnative-fixed", ("r87_8_number", "xnative-number")), ("new", "", "mine-fixed", ("r87_8_number", "mine-fixed")),
                                     ("new", "r87_7_lanes", "xnative-fixed", ("r87_7_lanes", "xnative-fixed"))):

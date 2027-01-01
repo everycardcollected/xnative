@@ -53,6 +53,7 @@ main{padding-bottom:96px}
 [popover] h4{margin-bottom:10px}
 [popover] .label{margin-top:8px}
 .scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+#use details{margin-top:28px}
 .pane{padding:clamp(14px,2.3vw,32px);background:var(--card);border-radius:18px;min-width:0}
 .art,.shade{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:-1}
 .art{background:linear-gradient(150deg,hsl(var(--hue) 29% 42%),#1d2a39 63%,#141820)}
@@ -334,6 +335,7 @@ a:focus-visible,.scroll:focus-visible{outline-offset:-3px!important}
   <section id="slow"></section>
   <section id="places"></section>
   <section id="smooth"></section>
+  <section id="use"></section>
   <section id="rare"></section>
   <section id="history"></section>
   <section id="steps"></section>
@@ -1022,6 +1024,24 @@ function smooth(){
       ].map(([value,name])=>`<div><strong class="num tint">${value}</strong><small>${name}</small></div>`).join('')}</div>`
     }).join('')
 }
+function machineUse(){
+  const sets=[[onOff?'Frame generation on':'',S],[onOff?'Frame generation off':'Second set',D.off||[]]];
+  const rows=sets.map(([name,group])=>[name,group.map((s,i)=>({u:s.use,i:s.i??i})).filter(x=>x.u&&Number.isFinite(x.u.cores))]).filter(x=>x[1].length);
+  if(!rows.length)return;
+  const body='Counted by macOS once a second while the places were driven, in the same way for every game: the game’s own process and its helpers, such as Wine’s server. Processor: how many cores were busy on average. Memory: what Activity Monitor shows, with the part the GPU uses; the small figure is the highest moment. GPU: share of each second in which it worked for the game. Power: the whole Mac with its screen, from the laptop’s own meter, over the whole drive. Swap: memory the whole Mac had moved to the disk.';
+  const count=Number.parseInt(setting('Machine','CPU cores'),10);
+  const figure=u=>[
+    [n(u.cores),'Processor cores busy'+(count?` · of ${count}`:'')],
+    Number.isFinite(u.memory)&&[n(u.memory)+' GB',`Memory · highest ${n(u.memory_high)} GB`],
+    [n(u.gpu,0)+'%','GPU busy'],
+    Number.isFinite(u.watts)&&[n(u.watts,0)+' W','Power, whole Mac'],
+    Number.isFinite(u.swap)&&[n(u.swap)+' GB','Swap, whole Mac']
+  ].filter(Boolean).map(([value,name])=>`<div><strong class="num tint">${value}</strong><small>${name}</small></div>`).join('');
+  $('#use').innerHTML=heading('Load on the Mac',body+(D.load_note?' '+esc(D.load_note):''))+rows.map(([name,group],k)=>{
+    const block=group.map(({u,i})=>`<div class="figures" style="${side(i)}">${label(i)}${figure(u)}</div>`).join('');
+    return k?fold('load-'+k,name,block):block
+  }).join('')
+}
 function extras(){
   const a=D.extra;
   if(a){
@@ -1198,6 +1218,7 @@ function animate(selector){if(observer)all(selector).forEach(e=>observer.observe
 placeGrid(0);
 slowest();
 smooth();
+machineUse();
 extras();
 details();
 animate('.score,.figures,.moment');

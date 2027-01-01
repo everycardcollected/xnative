@@ -9,10 +9,8 @@
 #include "xn_repo_paths.h"
 #include "xnative_scale.h"
 
-#include "xn_pack_file.h"
 #include "xn_player_file.h"
 #import "xn_slot.h"
-#include <CommonCrypto/CommonDigest.h> // pack.json digest (matches gfxShaderPackFingerprint)
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,20 +36,19 @@ NSString *xlDefaultCacheDir(void) { return xlRepoPath(@"caches/xnative"); }
 
 const XlSetting *xlSettings(unsigned *count) {
   static const XlSetting t[] = {
-    {@"console", XL_KIND_ENUM, @"seriesx", @"seriesx|seriess", @"which console the game thinks it runs on", NO},
-    {@"display_res", XL_KIND_ENUM, @"1080p", @"720p|900p|1080p|1440p|4k", @"output resolution", NO},
-    {@"render_scale", XL_KIND_ENUM, @"balanced", @"native|quality|balanced|performance|economy", @"quality preset (render resolution)", NO},
-    {@"upscaler", XL_KIND_ENUM, @"fsr4", @"fsr4|metalfx|spatial|off", @"upscaler (fsr4 needs seriesx)", NO},
-    {@"frame_gen", XL_KIND_BOOL, @"on", nil, @"frame generation", NO},
-    {@"hdr", XL_KIND_BOOL, @"off", nil, @"HDR picture (needs an HDR screen)", NO},
-    {@"hud", XL_KIND_ENUM, @"compact", @"off|minimal|compact|detailed", @"on-screen counter", NO},
-    {@"audio", XL_KIND_BOOL, @"on", nil, @"sound", NO},
-    {@"kid_mode", XL_KIND_BOOL, @"off", nil, @"Kid Mode", NO},
-    {@"kid_audio", XL_KIND_ENUM, @"bleep", @"bleep|mute|off", @"Kid Mode sound (used when kid_mode is on)", NO},
-    {@"game", XL_KIND_PATH, @"", nil, @"game folder, or its .exe (empty: <repo>/data/game)", NO},
-    {@"save_dir", XL_KIND_PATH, @"", nil, @"save folder copied in at every start (empty: continue)", NO},
-    {@"cache_dir", XL_KIND_PATH, @"", nil, @"shader cache folder (empty: <repo>/caches/xnative)", NO},
-    {@"shader_pack", XL_KIND_PATH, @"", nil, @"shader pack folder, or 'none' (empty: match the cache)", YES},
+    {@"console", XL_KIND_ENUM, @"seriesx", @"seriesx|seriess", @"which console the game thinks it runs on"},
+    {@"display_res", XL_KIND_ENUM, @"1080p", @"720p|900p|1080p|1440p|4k", @"output resolution"},
+    {@"render_scale", XL_KIND_ENUM, @"balanced", @"native|quality|balanced|performance|economy", @"quality preset (render resolution)"},
+    {@"upscaler", XL_KIND_ENUM, @"fsr4", @"fsr4|metalfx|spatial|off", @"upscaler (fsr4 needs seriesx)"},
+    {@"frame_gen", XL_KIND_BOOL, @"on", nil, @"frame generation"},
+    {@"hdr", XL_KIND_BOOL, @"off", nil, @"HDR picture (needs an HDR screen)"},
+    {@"hud", XL_KIND_ENUM, @"compact", @"off|minimal|compact|detailed", @"on-screen counter"},
+    {@"audio", XL_KIND_BOOL, @"on", nil, @"sound"},
+    {@"kid_mode", XL_KIND_BOOL, @"off", nil, @"Kid Mode"},
+    {@"kid_audio", XL_KIND_ENUM, @"bleep", @"bleep|mute|off", @"Kid Mode sound (used when kid_mode is on)"},
+    {@"game", XL_KIND_PATH, @"", nil, @"game folder, or its .exe (empty: <repo>/data/game)"},
+    {@"save_dir", XL_KIND_PATH, @"", nil, @"save folder copied in at every start (empty: continue)"},
+    {@"cache_dir", XL_KIND_PATH, @"", nil, @"shader cache folder (empty: <repo>/caches/xnative)"},
   };
   if (count) *count = (unsigned)(sizeof t / sizeof t[0]);
   return t;
@@ -136,12 +133,12 @@ BOOL xlSetText(NSMutableDictionary *s, NSString *key, NSString *text, NSString *
     s[key] = text;
     return YES;
   }
-  s[key] = ([key isEqualToString:@"shader_pack"] && [text isEqualToString:@"none"]) ? text : xlAbsolute(text);
+  s[key] = xlAbsolute(text);
   return YES;
 }
 
-// Version 1 and 2 had engine switches next to the player settings. They are gone from the file; a value that differed
-// from its old default is reported. The pack stays matched to the cache: a hand-picked folder joins the search list.
+static BOOL xlNamesPack(id value) { return value && ![value isEqual:@""] && ![value isEqual:@"none"]; }
+
 static void xlMigrate(NSMutableDictionary *s, NSMutableArray<NSString *> *notes) {
   id v = s[@"version"];
   int ver = [v isKindOfClass:NSNumber.class] ? [v intValue] : 0;
@@ -152,18 +149,11 @@ static void xlMigrate(NSMutableDictionary *s, NSMutableArray<NSString *> *notes)
     else s[@"game"] = [dir isEqualToString:xlDefaultGameDir()] ? @"" : dir;
   }
   if (ver < 3 && [s[@"cache_dir"] isEqual:xlDefaultCacheDir()]) s[@"cache_dir"] = @"";
-  NSString *pack = s[@"shader_pack"];
-  if ([pack isKindOfClass:NSString.class] && pack.length) {
-    if ([pack isEqualToString:@"none"]) {
-      [notes addObject:@"settings: 'no shader pack' removed; the pack is matched to the shader cache again"];
-    } else {
-      NSArray *old = [s[@"pack_search_dirs"] isKindOfClass:NSArray.class] ? s[@"pack_search_dirs"] : @[];
-      if (![old containsObject:pack]) s[@"pack_search_dirs"] = [@[pack] arrayByAddingObjectsFromArray:old];
-      [notes addObject:[NSString stringWithFormat:@"settings: shader pack %@ is now one of the folders searched for the pack "
-                                                  @"that matches the shader cache", pack]];
-    }
-  }
-  NSDictionary *gone = @{@"exe": s[@"exe"] ?: @"", @"shader_pack": s[@"shader_pack"] ?: @"", @"hw_rt": @"only", @"fg_guard": @"off",
+  if (xlNamesPack(s[@"shader_pack"]))
+    [notes addObject:@"This version has no shader packs. Ignoring shader_pack in settings."];
+  [s removeObjectForKey:@"shader_pack"];
+  [s removeObjectForKey:@"pack_search_dirs"];
+  NSDictionary *gone = @{@"exe": s[@"exe"] ?: @"", @"hw_rt": @"only", @"fg_guard": @"off",
                          @"debug_title": @NO, @"clean_env": @YES, @"extra_env": @{}};
   for (NSString *k in [gone.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
     id val = s[k];
@@ -192,7 +182,7 @@ NSMutableDictionary *xlNormalize(NSDictionary *raw, NSMutableArray<NSString *> *
     s[key] = xlValue(s, key);
   }
   for (NSString *k in [s.allKeys sortedArrayUsingSelector:@selector(compare:)])
-    if (!xlSettingFor(k) && ![@[@"version", @"pack_search_dirs"] containsObject:k])
+    if (!xlSettingFor(k) && ![k isEqual:@"version"])
       [notes addObject:[NSString stringWithFormat:@"settings: unknown key '%@' has no effect", k]];
   s[@"version"] = @(XL_SETTINGS_VERSION);
   return s;
@@ -328,117 +318,29 @@ static BOOL xlNonEmptyFile(NSString *path) {
          [NSFileManager.defaultManager isReadableFileAtPath:path];
 }
 
-// "none" without a pack, the 64-hex SHA-256 of <dir>/pack.json, nil when it is unreadable.
-NSString *xlPackSha(NSString *dir) {
-  if (!dir.length) return @"none";
-  NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@(xnPackFile(dir.fileSystemRepresentation))]];
-  if (!d.length || d.length > (64u << 20)) return nil;
-  uint8_t sha[CC_SHA256_DIGEST_LENGTH];
-  CC_SHA256(d.bytes, (CC_LONG)d.length, sha);
-  NSMutableString *h = [NSMutableString stringWithCapacity:64];
-  for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [h appendFormat:@"%02x", sha[i]];
-  return h;
-}
-
 NSDictionary *xlStamp(NSString *cacheDir) {
   NSData *d = [NSData dataWithContentsOfFile:[cacheDir stringByAppendingPathComponent:@"precompile_stamp.json"]];
   id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
   return [j isKindOfClass:NSDictionary.class] ? j : nil;
 }
 
-// With a shader pack the game runs from <cache>-fixed, or <cache>-number for a pack that goes by object numbers, once that exists (rt_fixed_cache_dir
-// in xnative_run.m), so its stamp counts. packDir nil: the pack is still to be found, the newer cache comes first.
-NSString *xlCacheInUse(NSString *cacheDir, NSString *packDir) {
+NSString *xlCacheInUse(NSString *cacheDir) {
   NSString *on = NSProcessInfo.processInfo.environment[@"XNATIVE_FIXED_SHADERS"], *old = cacheDir.stringByStandardizingPath;
   if ([on isEqualToString:@"0"] || !old.length || [old hasSuffix:@"-fixed"] || [old hasSuffix:@"-number"] || [old hasSuffix:@"-own"]) return cacheDir;
-  for (NSString *end in !packDir.length ? @[@"-own", @"-number", @"-fixed"] : !xnPackByNumber(packDir.fileSystemRepresentation) ? @[@"-fixed"] : @[@"-number", @"-fixed"])
+  for (NSString *end in @[@"-own", @"-number", @"-fixed"])
     if ([NSFileManager.defaultManager fileExistsAtPath:[old stringByAppendingString:end]]) return [old stringByAppendingString:end];
   return cacheDir;
 }
-static NSDictionary *xlPackStamp(NSString *cacheDir, NSString *packDir) { return xlStamp(xlCacheInUse(cacheDir, packDir)); }
-NSString *xlPackList(NSString *packDir) {
-  NSString *f = packDir.length ? [packDir stringByAppendingPathComponent:@(xnPackFile(packDir.fileSystemRepresentation))] : nil;
-  return f && xlNonEmptyFile(f) ? f : nil;
-}
 
-// Search roots for Auto: settings "pack_search_dirs" first, then the repo-local pack folders.
-// Roots that do not exist are simply skipped.
-NSArray<NSString *> *xlPackRoots(NSDictionary *s, NSString *runPath) {
-  NSMutableArray<NSString *> *r = [NSMutableArray array];
-  id extra = s[@"pack_search_dirs"];
-  if ([extra isKindOfClass:NSArray.class])
-    for (id p in extra)
-      if ([p isKindOfClass:NSString.class] && [p length]) [r addObject:[p stringByExpandingTildeInPath]];
-  if (runPath.length) {
-    NSString *repo = runPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
-    [r addObject:[repo stringByAppendingPathComponent:@"data/shader-packs"]];
-    [r addObject:[repo stringByAppendingPathComponent:@"shader-packs"]];
-  } else {
-    [r addObject:xlRepoPath(@"data/shader-packs")];
-  }
-  return r;
-}
-
-// Every directory holding a non-empty pack.json: each root itself, or its immediate subdirectories. Newest first.
-NSArray<NSString *> *xlPackCandidates(NSArray<NSString *> *roots) {
-  NSFileManager *fm = NSFileManager.defaultManager;
-  NSMutableArray<NSString *> *dirs = [NSMutableArray array];
-  NSMutableDictionary<NSString *, NSDate *> *mtime = [NSMutableDictionary dictionary];
-  void (^consider)(NSString *) = ^(NSString *dir) {
-    NSString *pj = [dir stringByAppendingPathComponent:@(xnPackFile(dir.fileSystemRepresentation))];
-    if (mtime[dir] || !xlNonEmptyFile(pj)) return;
-    mtime[dir] = [fm attributesOfItemAtPath:pj error:nil][NSFileModificationDate] ?: NSDate.distantPast;
-    [dirs addObject:dir];
-  };
-  for (NSString *root in roots) {
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) continue;
-    consider(root);
-    for (NSString *name in [fm contentsOfDirectoryAtPath:root error:nil] ?: @[]) {
-      if ([name hasPrefix:@"."]) continue;
-      NSString *sub = [root stringByAppendingPathComponent:name];
-      if ([fm fileExistsAtPath:sub isDirectory:&isDir] && isDir) consider(sub);
-    }
-  }
-  [dirs sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-    NSComparisonResult r = [mtime[b] compare:mtime[a]];
-    return r != NSOrderedSame ? r : [b compare:a];
-  }];
-  return dirs;
-}
-
-XlPack xlResolvePack(NSDictionary *s, NSString *cacheDir, NSArray<NSString *> *roots) {
-  NSString *p = xlString(s, @"shader_pack");
-  if ([p isEqualToString:@"none"]) return (XlPack){nil, XL_PACK_NONE};
-  if (p.length) return (XlPack){p.stringByExpandingTildeInPath, XL_PACK_MANUAL};
-  NSArray<NSString *> *cands = xlPackCandidates(roots);
-  if (!cands.count) return (XlPack){nil, XL_PACK_AUTO_MISSING};
-  id want = xlPackStamp(cacheDir, nil)[@"pack_sha256"];
-  if ([want isKindOfClass:NSString.class] && ![want isEqualToString:@"none"])
-    for (NSString *dir in cands)
-      if ([xlPackSha(dir) isEqualToString:want]) return (XlPack){dir, XL_PACK_AUTO_STAMP};
-  return (XlPack){cands.firstObject, XL_PACK_AUTO_NEWEST};
-}
-
-static NSString *xlPackSourceText(XlPack pk) {
-  switch (pk.source) {
-    case XL_PACK_NONE: return @"none";
-    case XL_PACK_MANUAL: return @"chosen";
-    case XL_PACK_AUTO_STAMP: return @"auto: the pack the shader cache was built for";
-    case XL_PACK_AUTO_NEWEST: return @"auto: newest pack found";
-    default: return @"auto: no pack found";
-  }
-}
-
-// The launcher checks the pack and compiler IDs, and the runtime also checks the stage cache and flags.
-
-XlCacheState xlCacheState(NSString *dir, NSString *packDir) {
+static XlCacheState xlCacheState(NSString *dir, BOOL warn) {
   if (!xlNonEmptyFile([dir stringByAppendingPathComponent:@"worklist_prewarm.xnw"]) &&
       !xlNonEmptyFile([dir stringByAppendingPathComponent:@"worklist.xnw"]))
     return XL_CACHE_NO_WORKLIST;
-  NSDictionary *j = xlPackStamp(dir, packDir);
+  NSDictionary *j = xlStamp(xlCacheInUse(dir));
   if (!j) return XL_CACHE_NO_STAMP;
-  id v = j[@"version"], g = j[@"gpuc_build_id"], m = j[@"msc_build_id"];
+  BOOL named = xlNamesPack(j[@"shader_pack"]) || xlNamesPack(j[@"pack_sha256"]) || xlNamesPack(j[@"pack_dir"]);
+  if (named && warn) fprintf(stderr, "[launch] This version has no shader packs. Ignoring the pack in the cache stamp.\n");
+  id v = j[@"version"], g = j[@"gpuc_build_id"], m = j[@"msc_build_id"], sc = j[@"stock_covered"];
   if (![v isKindOfClass:NSNumber.class] || [v intValue] != 1 || ![g isKindOfClass:NSString.class] ||
       ![m isKindOfClass:NSString.class])
     return XL_CACHE_NO_STAMP;
@@ -449,13 +351,8 @@ XlCacheState xlCacheState(NSString *dir, NSString *packDir) {
   if (xlNonEmptyFile([dir stringByAppendingPathComponent:@"worklist.xnw"]) &&
       ([wb isEqualToString:@"worklist_prewarm.xnw"] || [wb isEqualToString:@"worklist_combined.xnw"]))
     return XL_CACHE_NO_STAMP;
-  id ps = j[@"pack_sha256"], sc = j[@"stock_covered"];
-  NSString *prevPack = [ps isKindOfClass:NSString.class] ? ps : @"none";
-  BOOL stock = [sc isKindOfClass:NSNumber.class] ? [sc boolValue] : [prevPack isEqualToString:@"none"];
-  NSString *cur = xlPackSha(packDir);
-  if (!cur) return XL_CACHE_PACK_STALE;
-  if ([cur isEqualToString:@"none"]) return stock ? XL_CACHE_FRESH : XL_CACHE_PACK_STALE;
-  return [cur isEqualToString:prevPack] ? XL_CACHE_FRESH : XL_CACHE_PACK_STALE;
+  BOOL stock = [sc isKindOfClass:NSNumber.class] ? [sc boolValue] : !named;
+  return stock ? XL_CACHE_FRESH : XL_CACHE_PACK_STALE;
 }
 
 static NSString *xlCacheText(XlCacheState st) {
@@ -463,7 +360,7 @@ static NSString *xlCacheText(XlCacheState st) {
     case XL_CACHE_FRESH: return @"Shader cache up to date";
     case XL_CACHE_STALE: return @"Shader compiler updated \u2014 will precompile before launch";
     case XL_CACHE_NO_STAMP: return @"Shader cache needs precompile \u2014 will run before launch";
-    case XL_CACHE_PACK_STALE: return @"Shader pack changed \u2014 will precompile its shaders before launch";
+    case XL_CACHE_PACK_STALE: return @"Shader cache incomplete \u2014 will precompile before launch";
     default: return @"First run \u2014 shaders will be cached as you play";
   }
 }
@@ -492,7 +389,7 @@ static const XlFlag kFlags[] = {
   {"--frame-gen", 0, XL_FLAG_OWNED, "frame_gen"}, {"--no-frame-gen", 0, XL_FLAG_OWNED, "frame_gen"},
   {"--frame-interp", 0, XL_FLAG_OWNED, "frame_gen"}, {"--no-frame-interp", 0, XL_FLAG_OWNED, "frame_gen"},
   {"--save-dir", 1, XL_FLAG_OWNED, "save_dir"}, {"--cache", 1, XL_FLAG_OWNED, "cache_dir"},
-  {"--shader-pack", 1, XL_FLAG_OWNED, "shader_pack"}, {"--audio", 0, XL_FLAG_OWNED, "audio"},
+  {"--audio", 0, XL_FLAG_OWNED, "audio"},
   {"--no-audio", 0, XL_FLAG_OWNED, "audio"}, {"--hud", 1, XL_FLAG_OWNED, "hud"},
   {"--kid-mode", 0, XL_FLAG_OWNED, "kid_mode"}, {"--kid-audio", 1, XL_FLAG_OWNED, "kid_audio"},
   // Input tape, output files, save drive, run control.
@@ -529,6 +426,7 @@ XlFlagClass xlFlagClass(NSString *flag, int *arity, NSString **owner) {
 }
 
 BOOL xlKnownEnvName(NSString *name) {
+  if ([name isEqual:@"XNATIVE_PACK_LEAVE_OUT"]) return YES;   // Older play scripts still pass this switch.
   for (size_t i = 0; i < sizeof kXnEnvNames / sizeof kXnEnvNames[0]; i++)
     if (!strcmp(kXnEnvNames[i], name.UTF8String)) return YES;
   return NO;
@@ -552,7 +450,7 @@ NSString *xlEnvOwner(NSString *name) {
 // Order matters: --perf-mode / --render-scale resets the whole scale config, so it comes before --display-res; extra
 // flags come late so they win over the production flags; the executable is last.
 static XlLaunch xlBuild(NSDictionary *s, NSString *exe, NSArray<NSString *> *extra, NSDictionary<NSString *, NSString *> *addEnv,
-                        BOOL headless, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited, NSArray<NSString *> *packRoots) {
+                        BOOL headless, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited) {
   NSMutableArray<NSString *> *a = [NSMutableArray arrayWithObject:runPath];
   NSMutableArray<NSString *> *notes = [NSMutableArray array];
   NSString *scale = xlEnum(s, @"render_scale"), *res = xlEnum(s, @"display_res"), *up = xlEffectiveUpscaler(s);
@@ -570,11 +468,6 @@ static XlLaunch xlBuild(NSDictionary *s, NSString *exe, NSArray<NSString *> *ext
   if (save.length) [a addObjectsFromArray:@[@"--save-dir", save.stringByExpandingTildeInPath]];
   NSString *cacheDir = xlCacheDir(s);
   [a addObjectsFromArray:@[@"--cache", cacheDir]];
-  // Hardware ray tracing skips the guest BVH builder. The shaders that read it are replaced by our own text (xn_rt_shaders.h), or by the pack's.
-  XlPack pack = xlResolvePack(s, cacheDir, packRoots);
-  if (pack.path) [a addObjectsFromArray:@[@"--shader-pack", pack.path]];
-  else [notes addObject:pack.source == XL_PACK_NONE ? @"no shader pack: every shader is our own translation"
-                                                    : @"no shader pack was found: every shader is our own translation"];
   [a addObjectsFromArray:@[@"--hw-rt", @"only"]];
   [a addObjectsFromArray:kProdCliFlags()];
   [a addObject:xlBool(s, @"audio") ? @"--audio" : @"--no-audio"];
@@ -597,7 +490,7 @@ static XlLaunch xlBuild(NSDictionary *s, NSString *exe, NSArray<NSString *> *ext
     if ([k hasPrefix:@"XNATIVE_"] && !env[k]) [unset addObject:k];
   if (unset.count)
     [notes addObject:[NSString stringWithFormat:@"ignored from the shell: %@", [unset componentsJoinedByString:@" "]]];
-  return (XlLaunch){a, env, unset, notes, pack};
+  return (XlLaunch){a, env, unset, notes};
 }
 
 // What bench changes against play: this is the complete list (plus headless and its own save drive, see xlPlan).
@@ -606,7 +499,7 @@ static XlLaunch xlBuild(NSDictionary *s, NSString *exe, NSArray<NSString *> *ext
 static NSDictionary *xlBenchValues(void) { return @{@"audio": @NO, @"frame_gen": @NO, @"hdr": @NO}; }
 static NSDictionary<NSString *, NSString *> *xlBenchEnv(void) { return @{@"XNATIVE_STREAM_GOVERNOR": @"0"}; }
 
-XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited, NSArray<NSString *> *packRoots) {
+XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited) {
   XlPlan p = {0};
   NSMutableArray<NSString *> *errors = [NSMutableArray array], *changes = [NSMutableArray array], *requested = [NSMutableArray array];
   NSMutableDictionary *s = xlNormalize(rq.base, nil), *origin = [NSMutableDictionary dictionary];
@@ -630,7 +523,6 @@ XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString
   if (v->path && !v->error) {
     [requested addObject:[NSString stringWithFormat:@"%@: %@", v->version, v->path]];
     s[@"cache_dir"] = v->cache;
-    s[@"shader_pack"] = v->pack ?: @"none";
     origin[@"cache_dir"] = origin[@"shader_pack"] = @"version file";
   }
 
@@ -638,7 +530,11 @@ XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString
   for (NSArray<NSString *> *kv in rq.sets) {
     NSString *err = nil;
     if ([seen containsObject:kv[0]]) [errors addObject:[NSString stringWithFormat:@"--set %@ was given twice", kv[0]]];
-    else if (!xlSetText(s, kv[0], kv[1], &err)) [errors addObject:err];
+    else if ([kv[0] isEqual:@"shader_pack"]) {
+      if (xlNamesPack(kv[1]))
+        [requested addObject:@"This version has no shader packs. Ignoring --set shader_pack."];
+      origin[kv[0]] = @"--set";
+    } else if (!xlSetText(s, kv[0], kv[1], &err)) [errors addObject:err];
     else {
       origin[kv[0]] = @"--set";
       [requested addObject:[NSString stringWithFormat:@"setting: %@=%@", kv[0], xlValueText(s, kv[0])]];
@@ -744,9 +640,7 @@ XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString
   NSString *save = xlString(s, @"save_dir").stringByExpandingTildeInPath;
   if (save.length && (![NSFileManager.defaultManager fileExistsAtPath:save isDirectory:&isDir] || !isDir))
     [errors addObject:[NSString stringWithFormat:@"The save folder was not found: %@", save]];
-  p.launch = xlBuild(s, exe ?: @"", extra, env, headless, runPath, inherited, packRoots);
-  if (p.launch.pack.source == XL_PACK_MANUAL && !xlNonEmptyFile([p.launch.pack.path stringByAppendingPathComponent:@(xnPackFile(p.launch.pack.path.fileSystemRepresentation))]))
-    [errors addObject:[NSString stringWithFormat:@"There is no pack.json in the shader pack folder: %@", p.launch.pack.path]];
+  p.launch = xlBuild(s, exe ?: @"", extra, env, headless, runPath, inherited);
   p.ok = errors.count == 0;
   p.error = [errors componentsJoinedByString:@"\n"];
   p.settings = s;
@@ -857,9 +751,9 @@ void xlPrintPlan(FILE *f, XlPlan p, XlProfile profile, NSString *source) {
     if ([k isEqualToString:@"game"]) v = L.argv.lastObject;
     else if ([k isEqualToString:@"cache_dir"]) v = xlCacheDir(s);
     else if ([k isEqualToString:@"save_dir"] && !v.length) v = @"- (continue the last session)";
-    else if ([k isEqualToString:@"shader_pack"]) v = [NSString stringWithFormat:@"%@ (%@)", L.pack.path ?: @"-", xlPackSourceText(L.pack)];
     fprintf(f, "setting: %s=%s [%s]\n", k.UTF8String, v.UTF8String, [p.origin[k] UTF8String]);
   }
+  fprintf(f, "setting: shader_pack=- (none) [%s]\n", [p.origin[@"shader_pack"] ?: @"default" UTF8String]);
   if (bench) {
     fprintf(f, "bench differs from play only in:\n");
     for (NSString *c in p.profileChanges) fprintf(f, "  %s\n", c.UTF8String);
@@ -868,12 +762,14 @@ void xlPrintPlan(FILE *f, XlPlan p, XlProfile profile, NSString *source) {
   for (NSString *r in p.requested) fprintf(f, "  %s\n", r.UTF8String);
   NSString *res = xlEnum(s, @"display_res"), *scale = xlEnum(s, @"render_scale");
   fprintf(f, "render: %ux%u, %s -> %up\n", xlResWidth(res), xlResHeight(res), scale.UTF8String, xlRenderHeight(res, scale));
-  XlCacheState cs = xlCacheState(xlCacheDir(s), L.pack.path);
   NSUInteger no = [L.argv indexOfObject:@"--no-auto-precompile"];
+  // Let the runtime report an old stamp when it checks the cache before play.
+  BOOL warn = f == stdout || no != NSNotFound || ([L.argv containsObject:@"--headless"] && ![L.argv containsObject:@"--auto-precompile"]);
+  XlCacheState cs = xlCacheState(xlCacheDir(s), warn);
   BOOL needs = cs != XL_CACHE_FRESH && cs != XL_CACHE_NO_WORKLIST;
   fprintf(f, "shader_cache: %s\n", needs && no != NSNotFound ? "NOT up to date, and this run does not precompile: expect shader stalls"
                                                               : xlCacheText(cs).UTF8String);
-  fprintf(f, "cache_in_use: %s\npack_list: %s\n", xlCacheInUse(xlCacheDir(s), L.pack.path).UTF8String, (xlPackList(L.pack.path) ?: @"-").UTF8String);   // build_shaders.py goes by these
+  fprintf(f, "cache_in_use: %s\npack_list: -\n", xlCacheInUse(xlCacheDir(s)).UTF8String);
   NSMutableArray *q = [NSMutableArray array];
   for (NSString *a in L.argv) [q addObject:xlShellQuote(a)];
   fprintf(f, "argv: %s\n", [q componentsJoinedByString:@" "].UTF8String);

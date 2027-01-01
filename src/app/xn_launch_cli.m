@@ -11,7 +11,7 @@ static void usage(FILE *f) {
              "       xnative_launcher --run --play [--settings <file>] [--print]\n\n"
              "Starts the game without the window. The game replaces this process: same PID, exit code and open files.\n"
              "It starts from the built-in defaults; the player's saved settings are used only with --settings.\n\n"
-             "  --version-file  shader cache, pack, flags and variables of a version for playing (runs/play/version-N/play.txt);\n"
+             "  --version-file  shader cache, flags and variables of a version for playing\n"
              "                  its PLAY_ variables are read from the shell, and what this command names itself wins over the file\n"
              "  --play     what the Play button of the window starts: the version file beside this program and the settings\n"
              "  --print    print what would run (stdout) and exit\n"
@@ -20,9 +20,8 @@ static void usage(FILE *f) {
   unsigned n = 0;
   const XlSetting *t = xlSettings(&n);
   for (unsigned i = 0; i < n; i++)
-    fprintf(f, "  %-13s %s; %s%s\n", t[i].key.UTF8String, t[i].meaning.UTF8String,
-            t[i].kind == XL_KIND_PATH ? "a path" : [NSString stringWithFormat:@"%@ [%@]", t[i].allowed ?: @"on|off", t[i].def].UTF8String,
-            t[i].dev ? " (development)" : "");
+    fprintf(f, "  %-13s %s; %s\n", t[i].key.UTF8String, t[i].meaning.UTF8String,
+            t[i].kind == XL_KIND_PATH ? "a path" : [NSString stringWithFormat:@"%@ [%@]", t[i].allowed ?: @"on|off", t[i].def].UTF8String);
 }
 
 static int refuse(NSString *why) {
@@ -90,7 +89,7 @@ int xlRunMain(int argc, char **argv) {
       xlSmallerPicture(mine, file, xlRoot());
       rq = xlPlayRequest(mine, xlReadVersionFile(xlVersionFilePath(), xlRoot(), nil), xlRoot());
     } else if (version) rq.version = xlReadVersionFile(version, xlRoot(), inherited);
-    XlPlan p = xlPlan(rq, runPath, inherited, xlPackRoots(rq.base, runPath));
+    XlPlan p = xlPlan(rq, runPath, inherited);
     for (NSString *n in notes) fprintf(stderr, "[launch] %s\n", n.UTF8String);
     if (!p.ok) return refuse(p.error);
     xlPrintPlan(print ? stdout : stderr, p, rq.profile, file ?: @"built-in defaults");

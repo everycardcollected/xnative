@@ -47,10 +47,8 @@ static inline int xn_access_add(XnAccessRange *t, XnAccessRange *v, uint8_t *n, 
   return over;
 }
 
-static inline int xn_access_global_may_write(int is_global, int abi_may_write,
-                                         int pack_runs, int pack_ro_proven, int split_on) {
+static inline int xn_access_global_may_write(int is_global, int abi_may_write, int split_on) {
   if (!is_global) return 0;
-  if (pack_runs && !pack_ro_proven) return 1;
   return split_on ? abi_may_write : 1;
 }
 static inline int xn_access_keys_hit(const uint64_t *a, uint32_t na, const uint64_t *b, uint32_t nb) {

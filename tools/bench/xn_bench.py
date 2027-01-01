@@ -147,13 +147,17 @@ def wrong_ids(a):
     """Names both shader ids when the program looks for shaders under another id than the cache was filled with (then it would compile
     hundreds of them in the game slot, and the game stops itself). "" when they match or the cache does not say."""
     cache = Path(a.cache)
-    fixed = cache.with_name(cache.name + "-fixed")          # the folder the game really uses (rt_fixed_cache_dir, xnative_run.m)
-    if a.pack and "XNATIVE_FIXED_SHADERS=0" not in a.env and not cache.name.endswith("-fixed") and fixed.exists(): cache = fixed
+    prog = Path(a.bin).with_name("xnative_run").read_bytes()
+    if a.pack and "XNATIVE_FIXED_SHADERS=0" not in a.env:
+        ends = ("-own", "-number", "-fixed") if b"shader_pack=none stages_only=" in prog else ("-fixed",)
+        if not cache.name.endswith(ends):
+            for end in ends:
+                candidate = cache.with_name(cache.name + end)
+                if candidate.exists(): cache = candidate; break
     try: stamp = json.loads((cache / "precompile_stamp.json").read_text())
     except (OSError, ValueError):
         print(f"shader ids not checked: no precompile_stamp.json in {cache}", flush=True); return ""
     want = [stamp.get("gpuc_build_id", ""), stamp.get("msc_build_id", "")]
-    prog = Path(a.bin).with_name("xnative_run").read_bytes()
     if all(w and w.encode() in prog for w in want): return ""
     has = [x.decode() for x in re.findall(rb"(?<![0-9a-f])[0-9a-f]{64}(?=\0)", Path(a.bin).read_bytes())]
     return (f"the program's shader ids are not the cache's\n  program {a.bin}: {' '.join(has) or 'none found'}\n  cache   {cache}: {' '.join(want)}\n"
@@ -161,14 +165,16 @@ def wrong_ids(a):
 
 
 def fit(a):
-    """Pairs program, pack and cache; returns why not, or "". The ray shaders of a pack with pack_number.json look an object up by the number the engine writes into its
-    instance id. A program without RT_PLACES writes something else there: it would draw wrong reflections and shadows (include/xn_pack_file.h). So the
-    pack follows the program, and such a pack has its own copy of the everyday cache."""
-    new = b"pack_number.json" in Path(a.bin).with_name("xnative_run").read_bytes()
+    """Older programs need a pack that reads the same object numbers as the game writes."""
+    prog = Path(a.bin).with_name("xnative_run").read_bytes()
+    if b"shader_pack=none stages_only=" in prog:
+        a.pack = a.pack or "none"
+        return ""
+    new = b"pack_number.json" in prog
     packs = ROOT / "data/shader-packs"
     if not a.pack: a.pack = str(packs / (("r87_9_number" if (packs / "r87_9_number").is_dir() else "r87_8_number") if new else "r87_7_lanes"))   # 9: with the corrected light probe rays
     number = (Path(a.pack) / "pack_number.json").exists()
-    if a.pack != "none" and not new and (number or Path(a.pack).name.endswith("_number")) and b"[RT_PLACES_ON]" not in Path(a.bin).with_name("xnative_run").read_bytes():
+    if a.pack != "none" and not new and (number or Path(a.pack).name.endswith("_number")) and b"[RT_PLACES_ON]" not in prog:
         return f"{a.bin} has no RT_PLACES: with {Path(a.pack).name} its ray shaders would look up the wrong objects. Leave --pack out, or use r87_7_lanes"
     if number and not new: return f"{a.bin} does not know pack_number.json, the list of {Path(a.pack).name}"
     if number and "XNATIVE_FIXED_SHADERS=0" not in a.env and Path(a.cache).resolve() in (ROOT / "caches/xnative-fixed", ROOT / "caches/xnative"): a.cache = str(ROOT / "caches/xnative-number")

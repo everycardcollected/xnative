@@ -1,5 +1,5 @@
 // On the converter route a lane can read an old pixel even after writing that pixel itself.
-// These shaders need a fence before the read, so shader_pack.m rejects copies without it.
+// These shaders need a fence before the read.
 // dxTexFences can track at most 32 images per shader.
 #pragma once
 #include <stdint.h>

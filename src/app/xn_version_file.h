@@ -3,7 +3,6 @@
 // version = version-22                    the folder the file lies in
 // commit = <40 hex digits>                as in the file COMMIT beside it
 // cache = caches/play-24                  project folders only, no "..", must be there
-// pack = data/shader-packs/r87_10_number
 // folder = data/nss                       must be there, or nothing starts; any number of them
 // flag = --no-auto-precompile             any number of them, only those of kXlFileFlags
 // fixed XNATIVE_STAGED_WHOLE = 1          always passed
@@ -21,7 +20,7 @@
 
 typedef struct {
   NSString *error;                          // nil: everything below is there
-  NSString *path, *version, *commit, *cache, *pack;   // cache and pack are full paths
+  NSString *path, *version, *commit, *cache;
   NSArray<NSString *> *flags;
   NSArray<NSArray<NSString *> *> *env;      // {XNATIVE_NAME, value}, in the file's order
   NSArray<NSString *> *changed;             // "XNATIVE_NAME by PLAY_NAME" for each switch this start changes

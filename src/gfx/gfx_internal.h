@@ -714,7 +714,7 @@ void gfxPsoConvOutsideMaxForTest(int max);
 void gfxPsoConvOutsideStatsForTest(uint64_t out[3]);
 uint32_t gfxStageRouteFlags(ShaderStage stage, uint64_t guest_hash);
 uint32_t gfxStageRouteFlagsOpts(ShaderStage stage, uint64_t guest_hash, const ShaderCompileOpts *opt);
-// Shader-pack lookup inputs shared by lazy PSO creation and the worklist precompiler (gfx_pso.c).
+// The runtime and precompiler use the same guest hashes and binding layouts.
 void gfxPsoSetGuestHashes(ExecPipelineDesc *e, const void *const blob[3], const size_t len[3]);
 void gfxPsoSetMscAbis(ExecPipelineDesc *e, int is_compute, const void *const abi[3], const uint32_t abi_bytes[3]);
 void gfxStageCacheKeyHex(char out_hex[65], ShaderStage want, const ShaderCompileOpts *opt,

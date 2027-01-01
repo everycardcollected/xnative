@@ -61,7 +61,6 @@ typedef struct {
 } ExecRtHoldStats;
 extern ExecRtHoldStats g_execRtHold;
 int execRtSceneHold(const ExecRt *rt);
-void execRtPlacesPack(ExecRt *rt, int fits);   // RT_PLACES: 0 when a ray shader of the pack takes an object's place for its number
 int execRtEnabled(const ExecRt *rt);
 // 1 when enabled in --hw-rt only mode (set once by execRtCreate, never changed).
 int execRtOnly(const ExecRt *rt);

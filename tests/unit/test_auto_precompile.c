@@ -163,6 +163,8 @@ int main(void) {
   // The fingerprint covers these: keep the run hermetic.
   unsetenv("XNATIVE_GPUC2"); unsetenv("XNATIVE_MSC_CS"); unsetenv("XNATIVE_MSC_PS");
   unsetenv("XNATIVE_MSC_VS"); unsetenv("XNATIVE_MSC_MESH");
+  setenv("XNATIVE_HEAVY", "1", 1);
+  unsetenv("XNATIVE_MSC_SLOT_FACTS"); unsetenv("XNATIVE_FIXED_SHADERS");
 
   XnPrecompileCheck c;
   char d[512];
@@ -430,11 +432,11 @@ int main(void) {
   // 13. Ex: bad args, pre-set cancel (returns before any device use), empty worklist
   { _Atomic int cancel = 1;
     Rec r = {.monotonic = 1};
-    CHECK(gfxWorklistPrecompileEx(NULL, "x.xnw", d, 1, recCb, &r, &cancel, NULL) == 2 && r.n == 0, "13 NULL device -> 2, no callbacks");
+    CHECK(gfxWorklistPrecompileEx(NULL, "x.xnw", d, 1, recCb, &r, &cancel) == 2 && r.n == 0, "13 NULL device -> 2, no callbacks");
     newDir(d, sizeof d, "cancel");
     writeIn(d, "worklist.xnw", WL, sizeof WL);
     char wl[1024]; snprintf(wl, sizeof wl, "%s/worklist.xnw", d);
-    int rc = gfxWorklistPrecompileEx((void *)1, wl, d, 1, recCb, &r, &cancel, NULL);
+    int rc = gfxWorklistPrecompileEx((void *)1, wl, d, 1, recCb, &r, &cancel);
     CHECK(rc == 130, "13 pre-set cancel -> 130 (got %d)", rc);
     CHECK(r.n == 2 && r.ph[0] == XN_PC_PHASE_READING && r.ph[1] == XN_PC_PHASE_CANCELLED, "13 READING then CANCELLED (n=%d)", r.n);
     char p[1024];
@@ -447,29 +449,16 @@ int main(void) {
     atomic_store(&cancel, 0);
     writeIn(d, "empty.xnw", "", 0);
     snprintf(wl, sizeof wl, "%s/empty.xnw", d);
-    rc = gfxWorklistPrecompileEx((void *)1, wl, d, 1, recCb, &r2, &cancel, NULL);
+    rc = gfxWorklistPrecompileEx((void *)1, wl, d, 1, recCb, &r2, &cancel);
     CHECK(rc == 1 && r2.n == 2 && r2.ph[0] == XN_PC_PHASE_READING && r2.ph[1] == XN_PC_PHASE_FAILED,
           "13 empty worklist -> 1 READING/FAILED (rc=%d n=%d)", rc, r2.n);
     snprintf(p, sizeof p, "%s/precompile_stamp.json", d);
     CHECK(!fileExists(p), "13 failure writes no stamp");
     CHECK(gfxWorklistPrecompile(NULL, wl, d, 1) == 2, "13 legacy wrapper bad args -> 2"); }
 
-  // 14. stamp fields; zero-env pack-less parity: auto_fingerprint is independent of the pack.
-  { char pk[512], pk2[512], fpn[65], fp_ck[65];
-    newDir(pk, sizeof pk, "pack_a");
-    static const char PJ[] = "{\"version\": 1, \"shaders\": [{\"guest_hash\": \"0123\", \"sha256\": \"aa\"}]}\n";
-    writeIn(pk, "pack.json", PJ, sizeof PJ - 1);
-    newDir(pk2, sizeof pk2, "pack_nojson");
-    char ps[65], ps_none[65];
-    CHECK(gfxShaderPackFingerprint(NULL, ps_none) == 1 && !strcmp(ps_none, "none"), "14 NULL pack -> none");
-    CHECK(gfxShaderPackFingerprint("", ps_none) == 1 && !strcmp(ps_none, "none"), "14 empty pack -> none");
-    CHECK(gfxShaderPackFingerprint(pk, ps) == 1 && strlen(ps) == 64 && strspn(ps, "0123456789abcdef") == 64, "14 pack sha hex");
-    { char again[65]; gfxShaderPackFingerprint(pk, again); CHECK(!strcmp(ps, again), "14 pack sha deterministic"); }
-    CHECK(gfxShaderPackFingerprint(pk2, ps_none) == 0 && ps_none[0] == '\0', "14 missing pack.json -> 0, empty");
-
+  { char fpn[65];
     newDir(d, sizeof d, "pack_stamp");
     writeIn(d, "worklist.xnw", WL, sizeof WL);
-    // A stamp without pack fields describes a run without a pack.
     gfxCurrentAutoPrecompileFp(fpn);
     CHECK(gfxPrecompileWriteStamp(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0) == 1, "14a write pack-less stamp");
     char sp14[1024]; snprintf(sp14, sizeof sp14, "%s/precompile_stamp.json", d);
@@ -483,80 +472,26 @@ int main(void) {
       CHECK(gfxPrecompileCheck(d, NULL, &c) == 0, "14a check");
       snprintf(buf, sizeof buf, OLD, c.cur_gpuc_id, c.cur_msc_id, c.cur_stage_ver, c.cur_fp);
       writeFile(sp14, buf, strlen(buf), "wb"); }
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK && strstr(c.reason, "faster shader"), "14a old stamp, no pack -> the faster versions are missing (got %d)", c.need);
-    CHECK(!strcmp(c.prev_pack_sha, "none") && c.prev_stock_covered == 1 && !strcmp(c.cur_pack_sha, "none"), "14a old stamp = none");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK && strstr(c.reason, "faster shader"), "14a old stamp, no pack -> the faster versions are missing (got %d)", c.need);
+    CHECK(!strcmp(c.prev_pack_sha, "none") && c.prev_stock_covered == 1, "14a old stamp = none");
     CHECK(!strcmp(c.cur_fp, fpn), "14a pack-less cur_fp unchanged");
-    // 15. none -> pack: STALE_PACK naming the pack; the pack never enters the fingerprint.
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_PACK, "15 none -> pack: STALE_PACK (got %d)", c.need);
-    CHECK(strstr(c.reason, "shader pack") != NULL, "15 reason mentions shader pack (%s)", c.reason);
-    CHECK(!strcmp(c.cur_pack_sha, ps) && !strcmp(c.shader_pack_dir, pk), "15 cur_pack_sha / dir");
-    gfxCurrentAutoPrecompileFp(fp_ck);
-    CHECK(!strcmp(c.cur_fp, fpn) && !strcmp(fp_ck, fpn), "15 auto_fingerprint independent of the pack");
-    // A pack precompile layered on that stamp: FRESH with the pack, still FRESH without (stock covered).
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk) == 1, "15 write pack stamp");
-    { char *t = readAll(sp14);
-      char want[128]; snprintf(want, sizeof want, "\"pack_sha256\": \"%s\"", ps);
-      CHECK(t && strstr(t, want) && strstr(t, "\"stock_covered\": true") && strstr(t, "\"pack_dir\": \"/"), "15 pack stamp fields");
-      free(t); }
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "15 pack stamp + pack -> FRESH (got %d)", c.need);
-    // 15b. the slot facts are stamped, with a pack or without: a stamp of an older program (none) or of other facts is stale, once.
+    CHECK(gfxPrecompileWriteStamp(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0), "15b stamp with facts");
     { char *t = readAll(sp14); CHECK(t && strstr(t, "\"facts_sha256\": \"") && !strstr(t, "\"facts_sha256\": \"none\""), "15b facts stamped"); free(t); }
     mutateStamp(d, "facts_sha256", "\"none\"");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_PACK && strstr(c.reason, "faster shader"), "15b no facts -> STALE_PACK (got %d, %s)", c.need, c.reason);
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK, "15b no pack, no facts -> STALE_PACK (got %d)", c.need);
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk) == 1, "15b restamp");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "15b restamped -> FRESH (got %d)", c.need);
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK && strstr(c.reason, "faster shader"), "15b no facts -> STALE_PACK (got %d, %s)", c.need, c.reason);
+    CHECK(gfxPrecompileWriteStamp(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0) == 1, "15b restamp");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_FRESH, "15b restamped -> FRESH (got %d)", c.need);
     setenv("XNATIVE_MSC_SLOT_FACTS", "0", 1);
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_PACK, "15b facts off -> STALE_PACK (got %d)", c.need);
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK, "15b facts off -> STALE_PACK (got %d)", c.need);
     unsetenv("XNATIVE_MSC_SLOT_FACTS");
-    // 16. pack-less run on a stock+pack cache -> FRESH.
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_FRESH, "16 stock+pack stamp, no pack -> FRESH (got %d)", c.need);
-    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_FRESH, "16 legacy API == no pack");
-    // 17. pack.json byte change -> STALE_PACK; restamp -> FRESH.
-    { char pj[1024]; snprintf(pj, sizeof pj, "%s/pack.json", pk); writeFile(pj, " ", 1, "ab"); }
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_PACK && strstr(c.reason, "changed"),
-          "17 pack.json edit -> STALE_PACK (got %d, %s)", c.need, c.reason);
-    CHECK(strcmp(c.cur_pack_sha, c.prev_pack_sha) != 0 && !strcmp(c.prev_pack_sha, ps), "17 prev/cur pack sha");
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk) == 1, "17 restamp");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "17 restamped -> FRESH (got %d)", c.need);
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_FRESH, "17 pack->pack keeps stock_covered");
-    // Stock coverage carries over only for the same built-in worklist.
-    { char d17[512]; newDir(d17, sizeof d17, "pack_wl");
-      writeIn(d17, "worklist_prewarm.xnw", WL, 7);
-      char pwp[1024]; snprintf(pwp, sizeof pwp, "%s/worklist_prewarm.xnw", d17);
-      char wlp[1024]; snprintf(wlp, sizeof wlp, "%s/worklist.xnw", d17);
-      char sp17[1024]; snprintf(sp17, sizeof sp17, "%s/precompile_stamp.json", d17);
-      CHECK(gfxPrecompileWriteStamp(d17, pwp, 7, 1, 1, 0, 0) == 1, "17c pack-less prewarm stamp");
-      CHECK(gfxPrecompileWriteStampEx(d17, pwp, 7, 1, 1, 0, 0, pk) == 1, "17c pack prewarm stamp");
-      { char *t = readAll(sp17); CHECK(t && strstr(t, "\"stock_covered\": true"), "17c same worklist inherits stock"); free(t); }
-      writeIn(d17, "worklist.xnw", WL, sizeof WL);
-      CHECK(gfxPrecompileCheckEx(d17, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_WORKLIST, "17c -> STALE_WORKLIST (got %d)", c.need);
-      CHECK(gfxPrecompileWriteStampEx(d17, wlp, sizeof WL, 1, 1, 0, 0, pk) == 1, "17c pack worklist.xnw stamp");
-      { char *t = readAll(sp17); CHECK(t && strstr(t, "\"stock_covered\": false"), "17c other worklist does not inherit stock"); free(t); }
-      CHECK(gfxPrecompileCheckEx(d17, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "17c pack run FRESH (got %d)", c.need);
-      CHECK(gfxPrecompileCheckEx(d17, NULL, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK, "17c pack removed -> STALE_PACK (got %d)", c.need);
-      CHECK(gfxPrecompileWriteStampEx(d17, wlp, sizeof WL, 1, 1, 0, 0, pk) == 1, "17c restamp same list");
-      { char *t = readAll(sp17); CHECK(t && strstr(t, "\"stock_covered\": false"), "17c false stays false"); free(t); } }
-    // 17b. unreadable pack.json: STALE_PACK (never silently FRESH), write refuses, Ex refuses before any device use.
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk2, &c) == 0 && c.need == XN_PC_STALE_PACK && c.cur_pack_sha[0] == '\0' &&
-          strstr(c.reason, "unreadable"), "17b missing pack.json -> STALE_PACK unreadable (got %d)", c.need);
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk2) == 0, "17b write refuses unreadable pack");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "17b stamp untouched by refused write");
-    { char wl[1024]; snprintf(wl, sizeof wl, "%s/worklist.xnw", d);
-      CHECK(gfxWorklistPrecompileEx((void *)1, wl, d, 1, NULL, NULL, NULL, pk2) == 2, "17b Ex unreadable pack -> 2"); }
-    // 17c. a cache only ever precompiled WITH a pack does not cover stock: STALE_PACK for a pack-less run.
-    newDir(d, sizeof d, "pack_only");
-    writeIn(d, "worklist.xnw", WL, sizeof WL);
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk) == 1, "17c write pack-only stamp");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_FRESH, "17c pack-only + pack -> FRESH");
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK && !c.prev_stock_covered &&
-          strstr(c.reason, "shader pack"), "17c pack-only, no pack -> STALE_PACK (got %d)", c.need);
-    // A different compiler identity under the stamp: pack-precompile does not inherit stock coverage.
-    mutateStamp(d, "stock_covered", "true");
-    mutateStamp(d, "auto_fingerprint", "\"4444444444444444444444444444444444444444444444444444444444444444\"");
-    CHECK(gfxPrecompileCheckEx(d, NULL, pk, &c) == 0 && c.need == XN_PC_STALE_COMPILER, "17c compiler change wins");
-    CHECK(gfxPrecompileWriteStampEx(d, "worklist.xnw", sizeof WL, 1, 1, 0, 0, pk) == 1, "17c restamp");
-    CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK, "17c no inherited stock coverage");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_FRESH, "16 facts restored");
+    mutateStamp(d, "pack_sha256", "\"\"");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_FRESH && !strcmp(c.prev_pack_sha, "none"), "empty legacy value");
+    mutateStamp(d, "pack_sha256", "\"old\"");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_FRESH, "older cache includes translated pipelines");
+    mutateStamp(d, "pack_sha256", "\"none\", \"shader_pack\": \"old\"");
+    mutateStamp(d, "stock_covered", "false");
+    CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_STALE_PACK && !c.prev_stock_covered, "older cache lacks translated pipelines");
     // 17d. malformed optional fields fail closed.
     { static const char BADP[] = "{\"version\": 1, \"gpuc_build_id\": \"a\", \"msc_build_id\": \"b\", \"stage_cache_ver\": 6, "
                                  "\"auto_fingerprint\": \"c\", \"pack_sha256\": 5}";
@@ -564,12 +499,12 @@ int main(void) {
                                  "\"auto_fingerprint\": \"c\", \"stock_covered\": 1}";
       snprintf(sp14, sizeof sp14, "%s/precompile_stamp.json", d);
       writeFile(sp14, BADP, sizeof BADP - 1, "wb");
-      CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_NO_STAMP, "17d numeric pack_sha256 -> NO_STAMP");
+      CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_NO_STAMP, "17d numeric pack_sha256 -> NO_STAMP");
       writeFile(sp14, BADS, sizeof BADS - 1, "wb");
-      CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_NO_STAMP, "17d numeric stock_covered -> NO_STAMP"); }
+      CHECK(gfxPrecompileCheck(d, NULL, &c) == 0 && c.need == XN_PC_NO_STAMP, "17d numeric stock_covered -> NO_STAMP"); }
   }
 
-  // 18. the shared shader-pack key helpers (runtime lazy PSO creation + wlWorker) match the oracle on every combination.
+  // The runtime and precompile paths must agree on the keys.
   { int bad = keyChecks();
     CHECK(bad == 0, "18 key helpers: %d mismatches", bad); }
 

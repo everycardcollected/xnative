@@ -103,15 +103,17 @@ enum {
                                            // Turns the choices of SHADER_OPT_RT_BRANCH off: they were never compared in this form
   SHADER_FORM_RCP = 1u << 13,              // converter route: v_rcp_f32 rounded correctly, not Apple's quick 1/x (off by a last place or two): for a program whose yes/no test sits on such a value, x/w at the edge of a
                                            // texel or a fade that must reach exactly 0 (dxil_emit.c)
-  // 14, 15 and 17 are taken by branches that wait
+  // 14, 15 and 17 are taken by branches that wait (compute; the pixel field below counts for itself)
   SHADER_FORM_ROAD = 1u << 18,             // converter route: the menu's row "Smooth road near cars" in the one program it is for (gpuc/v2/road2.c); any other is refused. Not the exact picture
+  SHADER_FORM_HELP = 1u << 19,             // compute on the converter route, two more waves take light samples for the first
 };
 
 // The same field for a mesh program.
 enum { SHADER_MESH_FORM_WIRE = 1u << 0 };   // the overhead wires for the pass after the upscaler (wire2.c, xn_wires_after.inc)
-// The same field for a pixel program, above the bits of its eight colour targets. Asked for by xn_short_pixels.h only.
+// The same field for a pixel program, above the bits of its eight colour targets. HAND is asked for by xn_short_pixels.h only.
 enum {
   SHADER_PIXEL_FORM_HAND = 1u << 16,       // short pixel form: every input that the program interpolates itself is worked out by its own two steps, as in our Metal text (build2.c, b2PairsLate)
+  SHADER_PIXEL_FORM_SHIFT = 1u << 17,      // our Metal text: reads through the shader's own samplers get the picture's level shift (gpuc/compile/shift.h; asked for by gfx_pso.c, shiftForm)
   SHADER_PIXEL_FORMS = 0xffff0000u,
 };
 

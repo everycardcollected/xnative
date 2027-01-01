@@ -164,11 +164,10 @@ static inline uint32_t xnFormCheck(const XnFormRow *r, Mem *mem, const ExecNbDir
   for (uint32_t k = 0; k < n; k++) memcpy(w[who[k]], got[k], 16);
   return xnFormHolds(r, w, tab, at);
 }
-// Which pipeline a dispatch takes. usual: the general one; copy: what the folders of copies give for it (usual itself: nothing); second: the row's second form, NULL while it isn't ready;
-// mode: FORM_FACTS, 0 for a shader without a line; may: the check said yes; pack: `usual` is a shader pack's. A copy goes before the second form: somebody laid it there to try it.
-static inline void *xnFormPick(void *usual, void *copy, void *second, uint32_t mode, int may, int pack) {
+// A requested copy takes priority over a second form when its checks pass.
+static inline void *xnFormPick(void *usual, void *copy, void *second, uint32_t mode, int may) {
   if (mode && !may) return usual;
-  return copy != usual ? copy : mode && second && !pack ? second : usual;
+  return copy != usual ? copy : mode && second ? second : usual;
 }
 static inline void xnFormName(const XnFormFact *f, char out[24]) {
   if (!f->in_table) snprintf(out, 24, "u%u", f->word); else if (f->flags & XN_FF_TABLE) snprintf(out, 24, "t%u", f->word); else snprintf(out, 24, "t%u+%u", f->word, f->off);

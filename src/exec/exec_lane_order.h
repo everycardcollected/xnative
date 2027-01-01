@@ -1,5 +1,5 @@
 // exec_lane_order.h: does this GPU number the threads of a compute group as our shaders take for granted? Threads 0 to 31 of a group are its first SIMD group, in order, 32 to 63 the second, and so on.
-// Metal doesn't promise it. The converter's compute shaders, a shader pack's and the proven forms (XNATIVE_PROVEN, xn_heavy.h) all rest on it. So the GPU is asked once when the game starts (exec_lane_order.inc).
+// The converter and the proven forms rely on this order, so the game checks it once at startup.
 // If it says no: one loud line, and the proven forms stay off. This part decides, without Metal: tests/unit/test_lane_order.m.
 #pragma once
 #include <stdint.h>

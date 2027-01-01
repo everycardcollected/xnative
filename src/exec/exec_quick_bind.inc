@@ -37,7 +37,6 @@ typedef struct {
   uint32_t nacc;
   uint32_t nrow, nuav, nslw;
   uint32_t row[MSC_MEMO_MAX_REFS + DXIL_MAX_RES_HEAP], uav[DXIL_MAX_RES_HEAP], slw[DXIL_MAX_RES_HEAP];
-  int guard, shape;
 } QbWork;
 
 static void qb_print(void) {
@@ -161,7 +160,7 @@ static inline uint32_t qb_view(__unsafe_unretained ExecMetal *d, const uint32_t 
 // The bytes of a bind into rheap, sheap and uw (zeroed, uw may be NULL), without the words that hang on the draw (msc_fill_dyn), and what has to be
 // noted if it is used. Nothing is noted here. 0, or QB_B_*.
 static uint32_t qb_make(__unsafe_unretained ExecMetal *d, const ExecObject *o, const MscBindPlan *p, const DxilAbi *abi, const ExecBindSlot *slots, const ExecBind *b,
-                        const ExecStageData *sb, int stage, const ExecStream *s, uint64_t stage_args, const gpuEnv *ce, __unsafe_unretained XNPackedStage *guard, QbWork *W,
+                        const ExecStageData *sb, int stage, const ExecStream *s, uint64_t stage_args, const gpuEnv *ce, QbWork *W,
                         MscDescEntry *rheap, MscDescEntry *sheap, uint32_t *uw) {
   const uint32_t nslots = W->m.nslots, nres = abi->n_res_heap, nsamp = abi->n_samp_heap;
   if (!s->upload || sb->user_at > s->upload_bytes) return QB_B_USER;
@@ -225,7 +224,7 @@ static uint32_t qb_make(__unsafe_unretained ExecMetal *d, const ExecObject *o, c
   uint32_t modes_[DXIL_MAX_RES_HEAP], sizes_[DXIL_MAX_RES_HEAP];
   uint32_t *const mode = uw ? uw + 256u : modes_, *const size = uw && p->buf_sizes ? uw + 512u : sizes_;
   const int classes = (abi->flags & DXIL_ABI_F_SLOT_CLASSES) != 0u;
-  uint32_t direct = nslots, matched = 0u;   // the heap-direct entries' words follow the slots', in the order of the entries (msc_memo_plan)
+  uint32_t direct = nslots;   // the heap-direct entries' words follow the slots', in the order of the entries (msc_memo_plan)
   W->m.n_vsb = 0u;
   for (uint32_t i = 0; i < nres; i++) {
     const DxilResEntry *re = &abi->res_heap[i];
@@ -291,11 +290,6 @@ static uint32_t qb_make(__unsafe_unretained ExecMetal *d, const ExecObject *o, c
           if (uav || !d->mscTypeView) return QB_B_TYPE;
           const ExecObject *vo = execObject(r->vh);
           if (!vo || !(view = msc_typeview_known(d, c->row, r->vh, vo, ty, id))) return QB_B_TYPE;
-        }
-        if (guard) {
-          const ExecObject *go = execObject(uav ? r->wh : r->vh);
-          if (!go) return QB_B_TYPE;
-          matched += msc_pack_guard_match(d, d->rowPackCache, guard, i, c->row, go, id, uav ? YES : NO);
         }
         if (__builtin_expect(hty != ty, 0) && !(view = qb_row_1d(d, c->row))) return QB_B_1D;
         if (hty != ty) W->m.needs_1d = 1u;
@@ -364,14 +358,6 @@ static uint32_t qb_make(__unsafe_unretained ExecMetal *d, const ExecObject *o, c
     if (!id) return QB_B_SAMPLER;
     sheap[i] = (MscDescEntry){ id, 0ull, 0ull };
   }
-  W->guard = guard != nil;
-  if (guard) {
-    W->shape = matched == guard->textures;
-    for (uint32_t i = 0; i < guard->count; ++i) {
-      const uint32_t bytes = guard->slots[i].bytes;
-      if (bytes && (!rheap[i].gpuVA || rheap[i].metadata != bytes)) W->shape = 0;
-    }
-  }
   if (uw) {
     memcpy(uw, user, (size_t)(nuser > 104u ? 104u : nuser) * 4u);
     if (W->m.use_global) {
@@ -434,8 +420,6 @@ static const char *qb_differs(const QbWork *W, const MscMemoRec *R, const uint8_
       memcpy(mine, part[k].a + i, 8u); memcpy(old, part[k].b + i, 8u);
       if (*mine != *old) { *at = i; return part[k].name; }
     }
-  *mine = (uint64_t)W->shape; *old = f->pack_shape;
-  if ((W->guard != 0) != (f->has_guard != 0u) || (W->guard && (W->shape != 0) != (f->pack_shape != 0u))) return "pack";
   uint32_t nr = 0u, nl = 0u, nu = 0u;
   const uint8_t *p = R->logbuf, *end = p + mscMemoLogLen(&R->log);
   MscMemoOp op;
@@ -462,9 +446,9 @@ static uint32_t qb_scratch(__unsafe_unretained ExecMetal *d, QbWork *W, uint8_t 
   memset(*r, 0, (size_t)rb + sbz + W->m.ubytes);
   return 0u;
 }
-// 1: bound (fb_reason and pack_shape as the old way leaves them), 0: refused by the old way, -1: not a bind for here, nothing was noted.
+// Return 1 for a successful bind, 0 for a refused bind and -1 to try the usual path.
 static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b, const ExecStageData *sb, int stage, const ExecStream *s, const gpuEnv *ce,
-                   uint64_t stage_args, __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, BOOL *pack_shape, XnBdAcc *bdc, uint32_t mode) {
+                   uint64_t stage_args, __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, XnBdAcc *bdc, uint32_t mode) {
   // Whatever wants to see every bind gets the old way.
   if (__builtin_expect(!d->qbRows || !d->viewShadow || !d->rowMeta || d->mscVerbose ||
                        execNbDumpFactsEnabled() || g_execNbPlant != NULL, 0)) return -1;
@@ -477,22 +461,20 @@ static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const 
   const MscBindPlan *p = msc_memo_plan(o, stage, abi, slots, nslots);
   uint32_t why = p ? (uint32_t)p->quick - 1u : QB_S_PLAN;
   if (why) { mscMemoStatAdd(&g_qb.why[why], 1u); return -1; }
-  __unsafe_unretained XNPackedStage *guard = pack_shape ? (__bridge XNPackedStage *)o->pack_stage[0] : nil;
-  if (guard && !guard->count) guard = nil;
   QbWork W;
   qb_shape(&W, o, abi, stage, nslots, ce);
   MscMemoOut *const m = &W.m;
   if (m->use_global && (!d->mscViews || !d->mscSamplers)) return -1;
   if (__builtin_expect(mode != 1u, 0)) {   // made in the scratch, then the old way, which is the one that counts
     uint8_t *r, *sm, *u;
-    if (!(why = qb_scratch(d, &W, &r, &sm, &u))) why = qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, guard, &W, (MscDescEntry *)r, (MscDescEntry *)sm, m->has_ucb ? (uint32_t *)u : NULL);
+    if (!(why = qb_scratch(d, &W, &r, &sm, &u))) why = qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, &W, (MscDescEntry *)r, (MscDescEntry *)sm, m->has_ucb ? (uint32_t *)u : NULL);
     if (why) { mscMemoStatAdd(&g_qb.why[why], 1u); return -1; }
     XnBdAcc mineacc;
     const int bdc_ro = bdc && bdc->buf_r_all;   // set by the caller already
     if (bdc) { xn_bd_acc_copy(&mineacc, bdc); qb_collect(d, o, &W, &mineacc); }
     MscMemoRec *R = d->memoRec;
     memo_rec_reset(R, d);
-    const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, pack_shape, R);
+    const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, R);
     mscMemoStatAdd(&g_qb.made[stage], 1u);
     mscMemoStatAdd(&g_qb.cmp, 1u);
     if (ok && R->log.ovf) return ok;
@@ -502,7 +484,7 @@ static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const 
     uint64_t mine = 0ull, old = 0ull;
     const char *what = "refused";
     for (int turn = 0; turn < 2; turn++) {   // the game may have written between the two: then a second look agrees
-      if (turn && (qb_scratch(d, &W, &r, &sm, &u) || qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, guard, &W, (MscDescEntry *)r, (MscDescEntry *)sm, m->has_ucb ? (uint32_t *)u : NULL))) {
+      if (turn && (qb_scratch(d, &W, &r, &sm, &u) || qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, &W, (MscDescEntry *)r, (MscDescEntry *)sm, m->has_ucb ? (uint32_t *)u : NULL))) {
         if (!ok) { mscMemoStatAdd(&g_qb.moved, 1u); return ok; }
         break;
       }
@@ -553,7 +535,7 @@ static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const 
     memset(up.cpu, 0, m->ubytes);
     uw = (uint32_t *)up.cpu; ug = up.gpu;
   }
-  why = qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, guard, &W, rheap, sheap, uw);
+  why = qb_make(d, o, p, abi, slots, b, sb, stage, s, stage_args, ce, &W, rheap, sheap, uw);
   if (why) { mscMemoStatAdd(&g_qb.why[why], 1u); return -1; }   // the pieces taken are not used
   if (m->use_global) msc_sync_mem_bands(d);   // after the descriptors were read, as the old way
   if (m->has_ucb) rb_slot_lazy(d, o, W.nuav);   // before uw[116] names the ticket's slot
@@ -571,7 +553,6 @@ static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const 
   msc_append_uav_rows(d, W.uav, W.nuav);
   if (stage == 2) d->mscLast1dUavCount = 0u;
   d->mscNeeds1dSync = m->needs_1d;
-  if (guard) *pack_shape = W.shape ? YES : NO;
   [t setAddress:rg atIndex:0];
   [t setAddress:sg atIndex:1];
   [t setAddress:tg atIndex:2];

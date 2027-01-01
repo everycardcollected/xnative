@@ -16,7 +16,7 @@ static int g_pass, g_fail;
   fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, [NSString stringWithFormat:@"%@", msg].UTF8String); } } while (0)
 
 #define CHECKF(cond, ...) CHECK(cond, ([NSString stringWithFormat:__VA_ARGS__]))
-static NSString *g_tmp, *g_packs, *g_game, *g_save;
+static NSString *g_tmp, *g_game, *g_save;
 static NSString *at(NSString *rel) { return [g_tmp stringByAppendingPathComponent:rel]; }
 static void put(NSString *path, NSString *text) {
   [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -24,9 +24,9 @@ static void put(NSString *path, NSString *text) {
 }
 static NSString *readText(NSString *p) { return [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] ?: @""; }
 
-static XlPlan plan(XlProfile prof, NSArray *sets, NSArray *env, NSArray *extra, NSDictionary *inherited, NSArray *roots) {
+static XlPlan plan(XlProfile prof, NSArray *sets, NSArray *env, NSArray *extra, NSDictionary *inherited) {
   XlRequest rq = {.profile = prof, .sets = [@[@[@"game", g_game]] arrayByAddingObjectsFromArray:sets ?: @[]], .env = env, .extra = extra, .strictEnv = YES};
-  return xlPlan(rq, @"/x/build/xnative_run", inherited ?: @{}, roots ?: @[g_packs]);
+  return xlPlan(rq, @"/x/build/xnative_run", inherited ?: @{});
 }
 static BOOL has(XlPlan p, NSString *a) { return [p.launch.argv containsObject:a]; }
 static NSString *after(XlPlan p, NSString *a) {
@@ -36,29 +36,28 @@ static NSString *after(XlPlan p, NSString *a) {
 static BOOL refused(XlPlan p, NSString *part) { return !p.ok && [p.error containsString:part]; }
 
 static void testDefaults(void) {
-  unsigned n = 0, players = 0;
+  unsigned n = 0;
   const XlSetting *t = xlSettings(&n);
   for (unsigned i = 0; i < n; i++) {
-    players += !t[i].dev;
     if (t[i].kind == XL_KIND_ENUM) CHECK([xlAllowed(t[i].key) containsObject:t[i].def], t[i].key);
   }
-  CHECK(players == 13, @"exactly the 13 player settings");
+  CHECK(n == 13, @"exactly the 13 player settings");
   CHECK(xlRenderHeight(@"1080p", @"balanced") == 624, @"render height uses the runtime's rounding");
   CHECK(xlRenderHeight(@"1440p", @"economy") == 624, @"1440p economy draws what 1080p balanced draws");
-  XlPlan p = plan(XL_PROFILE_PLAY, nil, nil, nil, nil, nil);
+  XlPlan p = plan(XL_PROFILE_PLAY, nil, nil, nil, nil);
   NSArray *want = @[@"/x/build/xnative_run", @"--perf-mode", @"balanced", @"--display-res", @"1920x1080", @"--fsr4", @"--frame-gen",
-                    @"--cache", xlDefaultCacheDir(), @"--shader-pack", [g_packs stringByAppendingPathComponent:@"a"], @"--hw-rt", @"only",
+                    @"--cache", xlDefaultCacheDir(), @"--hw-rt", @"only",
                     @"--detach-residency", @"--async-pso", @"--live-pso-budget", @"--audio", @"--hud", @"compact", @"--window",
                     [g_game stringByAppendingPathComponent:@"game_scarlett_master.exe"]];
   CHECK(p.ok && [p.launch.argv isEqual:want], ([NSString stringWithFormat:@"play argv: %@ %@", p.error, p.launch.argv]));
   CHECK([p.launch.env isEqual:@{@"XNATIVE_CONSOLE_MODE": @"seriesx"}], @"play env");
-  XlPlan h = plan(XL_PROFILE_PLAY, @[@[@"hdr", @"on"]], nil, nil, nil, nil), hb = plan(XL_PROFILE_BENCH, @[@[@"hdr", @"on"]], nil, nil, nil, nil);
+  XlPlan h = plan(XL_PROFILE_PLAY, @[@[@"hdr", @"on"]], nil, nil, nil), hb = plan(XL_PROFILE_BENCH, @[@[@"hdr", @"on"]], nil, nil, nil);
   CHECK(([h.launch.env isEqual:@{@"XNATIVE_CONSOLE_MODE": @"seriesx", @"XNATIVE_HDR": @"1"}] && [h.launch.argv isEqual:p.launch.argv]), @"hdr only adds its variable");
   CHECK([hb.launch.env[@"XNATIVE_HDR"] isEqual:@"1"], @"a benchmark can ask for hdr");
 }
 
 static void testBenchDiffersOnlyAsListed(void) {
-  XlPlan a = plan(XL_PROFILE_PLAY, nil, nil, nil, nil, nil), b = plan(XL_PROFILE_BENCH, nil, nil, nil, nil, nil);
+  XlPlan a = plan(XL_PROFILE_PLAY, nil, nil, nil, nil), b = plan(XL_PROFILE_BENCH, nil, nil, nil, nil);
   // Undo the listed differences on the bench command: what is left must be exactly play.
   NSMutableArray *v = [b.launch.argv mutableCopy];
   NSDictionary *swap = @{@"--no-frame-gen": @"--frame-gen", @"--no-audio": @"--audio", @"--headless": @"--window"};
@@ -76,68 +75,72 @@ static void testBenchDiffersOnlyAsListed(void) {
   [e removeObjectForKey:@"XNATIVE_STREAM_GOVERNOR"];
   CHECK([e isEqual:a.launch.env], @"an unlisted environment difference");
   CHECK(b.profileChanges.count == 7 && a.profileChanges.count == 0, b.profileChanges);
-  XlPlan c = plan(XL_PROFILE_BENCH, @[@[@"audio", @"on"]], @[@[@"XNATIVE_STREAM_GOVERNOR", @"1"]], @[@"--window", @"--temp", at(@"t")], nil, nil);
+  XlPlan c = plan(XL_PROFILE_BENCH, @[@[@"audio", @"on"]], @[@[@"XNATIVE_STREAM_GOVERNOR", @"1"]], @[@"--window", @"--temp", at(@"t")], nil);
   CHECK(c.ok && has(c, @"--audio") && has(c, @"--window") && !has(c, @"--headless") &&
         [c.launch.env[@"XNATIVE_STREAM_GOVERNOR"] isEqual:@"1"] && [after(c, @"--temp") isEqual:at(@"t")], @"the command wins over the profile");
 }
 
 static void testRefusals(void) {
   XlProfile B = XL_PROFILE_BENCH;
-  CHECK(refused(plan(B, @[@[@"vsync", @"on"]], nil, nil, nil, nil), @"unknown setting 'vsync'"), @"unknown key");
-  CHECK(refused(plan(B, @[@[@"upscaler", @"dlss"]], nil, nil, nil, nil), @"not valid"), @"bad value");
-  CHECK(refused(plan(B, @[@[@"hud", @"off"], @[@"hud", @"off"]], nil, nil, nil, nil), @"twice"), @"repeated key");
-  CHECK(refused(plan(B, nil, @[@[@"XNATIVE_STREAM_GOVERNER", @"0"]], nil, nil, nil), @"unknown or retired"), @"misspelt variable");
-  CHECK(plan(B, nil, @[@[@"XNATIVE_CONST_READS", @"1"]], nil, nil, nil).ok, @"pixel shader switch");
-  CHECK(refused(plan(B, nil, @[@[@"XNATIVE_FG_EXIT_FIX", @"1"]], nil, nil, nil), @"unknown or retired"), @"retired variable");
+  CHECK(refused(plan(B, @[@[@"vsync", @"on"]], nil, nil, nil), @"unknown setting 'vsync'"), @"unknown key");
+  CHECK(refused(plan(B, @[@[@"upscaler", @"dlss"]], nil, nil, nil), @"not valid"), @"bad value");
+  CHECK(refused(plan(B, @[@[@"hud", @"off"], @[@"hud", @"off"]], nil, nil, nil), @"twice"), @"repeated key");
+  CHECK(refused(plan(B, nil, @[@[@"XNATIVE_STREAM_GOVERNER", @"0"]], nil, nil), @"unknown or retired"), @"misspelt variable");
+  CHECK(plan(B, nil, @[@[@"XNATIVE_CONST_READS", @"1"]], nil, nil).ok, @"pixel shader switch");
+  CHECK(refused(plan(B, nil, @[@[@"XNATIVE_FG_EXIT_FIX", @"1"]], nil, nil), @"unknown or retired"), @"retired variable");
   for (NSString *k in @[@"XNATIVE_CONSOLE_MODE", @"XNATIVE_LIVE_PSO_BUDGET", @"XNATIVE_HW_RT", @"XNATIVE_DISPLAY_RES", @"XNATIVE_ROOT"])
-    CHECK(refused(plan(B, nil, @[@[k, @"0"]], nil, nil, nil), @"would be overridden"), k);
-  CHECK(refused(plan(B, nil, nil, nil, @{@"XNATIVE_STAGED_WHOLE": @"0"}, nil), @"set in the shell"), @"inherited variable");
-  XlPlan r = plan(B, nil, nil, nil, @{@"XNATIVE_ROOT": @"/r"}, nil);
+    CHECK(refused(plan(B, nil, @[@[k, @"0"]], nil, nil), @"would be overridden"), k);
+  CHECK(refused(plan(B, nil, nil, nil, @{@"XNATIVE_STAGED_WHOLE": @"0"}), @"set in the shell"), @"inherited variable");
+  XlPlan r = plan(B, nil, nil, nil, @{@"XNATIVE_ROOT": @"/r"});
   CHECK(r.ok && [r.launch.env[@"XNATIVE_ROOT"] isEqual:@"/r"], @"XNATIVE_ROOT passes, because the launcher follows it too");
-  CHECK(refused(plan(B, nil, nil, @[@"--fps-boost"], nil, nil), @"unknown runtime flag"), @"unknown flag");
-  CHECK(refused(plan(B, nil, nil, @[@"other.exe"], nil, nil), @"unknown runtime flag"), @"a stray word would become the executable");
-  CHECK(refused(plan(B, nil, nil, @[@"--no-audio"], nil, nil), @"--set audio"), @"flag owned by a setting");
-  CHECK(refused(plan(B, nil, nil, @[@"--frames-tsv"], nil, nil), @"needs a value"), @"missing value at the end");
-  CHECK(refused(plan(B, nil, nil, @[@"--frames-tsv", @"--thumbs", @"x"], nil, nil), @"needs a value"), @"missing value before a flag");
-  CHECK(refused(plan(B, @[@[@"save_dir", at(@"nope")]], nil, nil, nil, nil), @"save folder was not found"), @"missing save");
-  CHECK(refused(plan(B, @[@[@"game", at(@"nope")]], nil, nil, nil, nil), @"twice"), @"game twice");
+  CHECK(refused(plan(B, nil, nil, @[@"--fps-boost"], nil), @"unknown runtime flag"), @"unknown flag");
+  CHECK(refused(plan(B, nil, nil, @[@"other.exe"], nil), @"unknown runtime flag"), @"a stray word would become the executable");
+  CHECK(refused(plan(B, nil, nil, @[@"--no-audio"], nil), @"--set audio"), @"flag owned by a setting");
+  CHECK(refused(plan(B, nil, nil, @[@"--frames-tsv"], nil), @"needs a value"), @"missing value at the end");
+  CHECK(refused(plan(B, nil, nil, @[@"--frames-tsv", @"--thumbs", @"x"], nil), @"needs a value"), @"missing value before a flag");
+  CHECK(refused(plan(B, @[@[@"save_dir", at(@"nope")]], nil, nil, nil), @"save folder was not found"), @"missing save");
+  CHECK(refused(plan(B, @[@[@"game", at(@"nope")]], nil, nil, nil), @"twice"), @"game twice");
   char root[4096];
   NSString *drive = [@(getcwd(root, sizeof root)) stringByAppendingPathComponent:@"data/t_drive"];
-  CHECK(refused(plan(B, nil, nil, @[@"--temp", drive], nil, nil), @"player's own save drive"), @"bench on the player's session");
+  CHECK(refused(plan(B, nil, nil, @[@"--temp", drive], nil), @"player's own save drive"), @"bench on the player's session");
   // The plan asks for all of them, and only in bench. None of these folders is made or opened.
   for (NSString *d in @[@"runs/play/t_drive", @"runs/play/slots/slot-4/", @"runs/play/x/../t_drive", @"runs/Play/t_drive_newgame", [@(root) stringByAppendingPathComponent:@"runs/play/t_drive"]])
-    CHECKF(refused(plan(B, nil, nil, @[@"--temp", d], nil, nil), @"player's own save drive"), @"bench on %@", d);
-  CHECK(plan(B, nil, nil, @[@"--temp", @"runs/bench/some-tag/t_drive"], nil, nil).ok && plan(XL_PROFILE_PLAY, nil, nil, @[@"--temp", drive], nil, nil).ok, @"a folder of its own, and play");
+    CHECKF(refused(plan(B, nil, nil, @[@"--temp", d], nil), @"player's own save drive"), @"bench on %@", d);
+  CHECK(plan(B, nil, nil, @[@"--temp", @"runs/bench/some-tag/t_drive"], nil).ok && plan(XL_PROFILE_PLAY, nil, nil, @[@"--temp", drive], nil).ok, @"a folder of its own, and play");
   for (NSNumber *prof in @[@(XL_PROFILE_BENCH), @(XL_PROFILE_PLAY)])
-    CHECK(refused(plan((XlProfile)prof.intValue, nil, nil, @[@"--temp", at(@"t"), @"--temp", at(@"t2")], nil, nil), @"--temp was given twice"), @"two save drives");
+    CHECK(refused(plan((XlProfile)prof.intValue, nil, nil, @[@"--temp", at(@"t"), @"--temp", at(@"t2")], nil), @"--temp was given twice"), @"two save drives");
 }
 
 // xnative_run stops on a retired or unknown name, so none may reach it: --run refuses, the window drops and says so.
 static void testInheritedNames(void) {
   NSDictionary *inh = @{@"PATH": @"/bin", @"XNATIVE_FG_EXIT_FIX": @"1", @"XNATIVE_NOT_A_NAME": @"1", @"XNATIVE_STAGED_WHOLE": @"0"};
   XlRequest rq = {.sets = @[@[@"game", g_game]]};   // as the window: not strict
-  XlPlan p = xlPlan(rq, @"/x/build/xnative_run", inh, @[g_packs]);
+  XlPlan p = xlPlan(rq, @"/x/build/xnative_run", inh);
   NSDictionary *fin = xlFinalEnv(inh, p.launch);
   CHECK(p.ok && [fin isEqual:(@{@"PATH": @"/bin", @"XNATIVE_CONSOLE_MODE": @"seriesx"})], fin);
   NSString *notes = [p.launch.notes componentsJoinedByString:@"\n"];
   for (NSString *k in inh)
     if ([k hasPrefix:@"XNATIVE_"]) {
       CHECK([notes containsString:k], ([k stringByAppendingString:@" was dropped without a word"]));
-      CHECK(refused(plan(XL_PROFILE_BENCH, nil, nil, nil, @{k: @"1"}, nil), k), k);
+      CHECK(refused(plan(XL_PROFILE_BENCH, nil, nil, nil, @{k: @"1"}), k), k);
     }
 }
 
 static void testRayTracingGuard(void) {
-  NSArray *none = @[at(@"no_packs")];
-  XlPlan p = plan(XL_PROFILE_BENCH, nil, nil, nil, nil, none);
-  CHECK(p.ok && [after(p, @"--hw-rt") isEqual:@"only"] && !has(p, @"--shader-pack") && p.launch.notes.count, @"no pack: ray tracing on, with a note");
-  p = plan(XL_PROFILE_PLAY, @[@[@"shader_pack", @"none"]], nil, nil, nil, nil);
-  CHECK(p.ok && [after(p, @"--hw-rt") isEqual:@"only"] && !has(p, @"--shader-pack"), @"pack 'none': ray tracing on");
-  CHECK(plan(XL_PROFILE_BENCH, nil, nil, @[@"--hw-rt", @"off"], nil, none).ok, @"can be turned off for a test");
-  CHECK(refused(plan(XL_PROFILE_BENCH, @[@[@"shader_pack", at(@"nope")]], nil, nil, nil, nil), @"no pack.json"), @"a folder that is no pack");
+  XlPlan p = plan(XL_PROFILE_BENCH, nil, nil, nil, nil);
+  CHECK(p.ok && [after(p, @"--hw-rt") isEqual:@"only"], @"ray tracing on");
+  CHECK(plan(XL_PROFILE_BENCH, nil, nil, @[@"--hw-rt", @"off"], nil).ok, @"can be turned off for a test");
 }
 
 static void testMigration(void) {
+  for (NSString *value in @[@"", @"none", @"missing"]) {
+    NSMutableArray *messages = [NSMutableArray array];
+    NSDictionary *s = xlNormalize(@{@"shader_pack": value}, messages);
+    CHECK(!s[@"shader_pack"] && messages.count == [value isEqual:@"missing"], messages);
+    if (messages.count) CHECK([messages[0] containsString:@"no shader packs"], messages);
+    XlPlan p = plan(XL_PROFILE_PLAY, @[@[@"shader_pack", value]], nil, nil, nil);
+    CHECK(p.ok && [after(p, @"--hw-rt") isEqual:@"only"], p.error);
+  }
   NSString *f = at(@"cfg/settings.json");
   put(f, @"{\"version\":2,\"exe\":\"/g/game_scarlett_master.exe\",\"display_res\":\"720p\",\"hw_rt\":\"off\",\"kid_mode\":true,"
          @"\"extra_env\":{\"XNATIVE_X\":\"1\"},\"later\":7}");
@@ -284,9 +287,9 @@ static void testPlayersFolders(void) {
 
 static NSString *g_root;   // a project folder of its own with a version-99 in it
 static NSString *in(NSString *rel) { return [g_root stringByAppendingPathComponent:rel]; }
-static NSString *const kHead = @"format = 1\nversion = version-99\ncommit = abc123\ncache = caches/play-99\npack = data/shader-packs/r1\n";   // lines 1 to 5
+static NSString *const kHead = @"format = 1\nversion = version-99\ncommit = abc123\ncache = caches/play-99\npack = none\n";   // lines 1 to 5
 static NSString *const kGood =
-  @"# how version 99 is started\n\nformat = 1\nversion = version-99\r\ncommit =\tabc123   # as in COMMIT\ncache = caches/play-99\npack = data/shader-packs/r1\nfolder = data/nss\nfolder = data/anr\n"
+  @"# how version 99 is started\n\nformat = 1\nversion = version-99\r\ncommit =\tabc123   # as in COMMIT\ncache = caches/play-99\npack = none\nfolder = data/nss\nfolder = data/anr\n"
   @"flag = --no-auto-precompile\nflag = --no-pace\nfixed XNATIVE_MATCH_WINMAC = 1\nswitch PLAY_GRID XNATIVE_TILES = 0\nswitch PLAY_LARGE XNATIVE_LARGE_MESH = -\nfixed XNATIVE_STAGED_WHOLE = 0";   // no line end
 static XlVersionFile readText99(NSString *text, NSDictionary *shell) {
   put(in(@"runs/play/version-99/play.txt"), text);
@@ -298,7 +301,6 @@ static void makeRoot(void) {
   for (NSString *d in @[@"src", @"caches/play-99", @"caches/bench-99", @"data/nss", @"data/anr", @"data/saves/save_worst_spin_base", @"runs/play/t_drive", @"runs/play/version-99/build", @"runs/bin"])
     [fm createDirectoryAtPath:in(d) withIntermediateDirectories:YES attributes:nil error:nil];
   put(in(@"Makefile"), @"");
-  put(in(@"data/shader-packs/r1/pack.json"), @"{}");
   put(in(@"data/game/game_scarlett_master.exe"), @"x");
   put(in(@"runs/play/first-play.list"), @"");
   put(in(@"runs/play/version-99/COMMIT"), @"abc123\n");
@@ -314,7 +316,7 @@ static void makeRoot(void) {
 static void testVersionFile(void) {
   XlVersionFile f = readText99(kGood, nil);
   CHECK(!f.error, f.error);
-  CHECK(([f.version isEqual:@"version-99"] && [f.commit isEqual:@"abc123"] && [f.cache isEqual:in(@"caches/play-99")] && [f.pack isEqual:in(@"data/shader-packs/r1")]), @"names and folders");
+  CHECK(([f.version isEqual:@"version-99"] && [f.commit isEqual:@"abc123"] && [f.cache isEqual:in(@"caches/play-99")]), @"names and folders");
   CHECK(([f.flags isEqual:@[@"--no-auto-precompile", @"--no-pace"]] && !f.changed.count), @"flags");
   CHECK(([f.env isEqual:@[@[@"XNATIVE_MATCH_WINMAC", @"1"], @[@"XNATIVE_TILES", @"0"], @[@"XNATIVE_STAGED_WHOLE", @"0"]]]), f.env.description);
   f = readText99(kGood, @{@"PLAY_GRID": @"1", @"PLAY_LARGE": @"2"});
@@ -326,9 +328,9 @@ static void testVersionFile(void) {
   NSArray<NSArray<NSString *> *> *bad = @[
     @[@"", @"'format' is missing"], @[@"version = version-99\n", @"line 1: the first entry must be the format"],
     @[@"format = 2\n", @"line 1: format 2 is newer"], @[@"format = x\n", @"line 1: there is no format x"], @[@"format = 1\n", @"'version' is missing"],
-    @[@"format = 1\nversion = version-99\ncommit = abc123\npack = data/shader-packs/r1\n", @"'cache' is missing"],
-    @[@"format = 1\nversion = version-98\ncommit = abc123\ncache = caches/play-99\npack = data/shader-packs/r1\n", @"line 2: this is version-99, not version-98"],
-    @[@"format = 1\nversion = version-99\ncommit = abc124\ncache = caches/play-99\npack = data/shader-packs/r1\n", @"line 3: the file COMMIT beside it says abc123"],
+    @[@"format = 1\nversion = version-99\ncommit = abc123\npack = none\n", @"'cache' is missing"],
+    @[@"format = 1\nversion = version-98\ncommit = abc123\ncache = caches/play-99\npack = none\n", @"line 2: this is version-99, not version-98"],
+    @[@"format = 1\nversion = version-99\ncommit = abc124\ncache = caches/play-99\npack = none\n", @"line 3: the file COMMIT beside it says abc123"],
     @[with(@"cache = caches/play-99\n"), @"line 6: cache is already set on line 4"], @[with(@"\nformat = 1\n"), @"line 7: format is already set on line 1"],
     @[with(@"folder = data/nss\nfolder = data/nss\n"), @"line 7: folder data/nss is already set on line 6"],
     @[with(@"fixed XNATIVE_TILES = 0\nfixed XNATIVE_TILES = 0\n"), @"line 7: XNATIVE_TILES is already set on line 6"],
@@ -359,23 +361,21 @@ static void testVersionFile(void) {
   // What the command names wins over the file, and is told; the player's cache is never a benchmark's.
   f = readText99(kGood, nil);
   XlRequest rq = {.version = f, .sets = @[@[@"game", g_game]], .env = @[@[@"XNATIVE_TILES", @"2"]], .strictEnv = YES};
-  XlPlan p = xlPlan(rq, @"/x/build/xnative_run", @{}, @[g_packs]);
+  XlPlan p = xlPlan(rq, @"/x/build/xnative_run", @{});
   CHECK((p.ok && [p.launch.env[@"XNATIVE_TILES"] isEqual:@"2"] && [p.requested containsObject:@"in place of the version file's XNATIVE_TILES=0"]), p.requested.description);
-  CHECK(([after(p, @"--cache") isEqual:f.cache] && [after(p, @"--shader-pack") isEqual:f.pack] && has(p, @"--no-pace") && [p.origin[@"cache_dir"] isEqual:@"version file"]), p.launch.argv.description);
+  CHECK(([after(p, @"--cache") isEqual:f.cache] && has(p, @"--no-pace") && [p.origin[@"cache_dir"] isEqual:@"version file"]), p.launch.argv.description);
   rq.profile = XL_PROFILE_BENCH;
-  CHECK(refused(xlPlan(rq, @"/x/build/xnative_run", @{}, @[g_packs]), @"needs a shader cache of its own"), @"a benchmark in the person's cache");
+  CHECK(refused(xlPlan(rq, @"/x/build/xnative_run", @{}), @"needs a shader cache of its own"), @"a benchmark in the person's cache");
   rq.sets = @[@[@"game", g_game], @[@"cache_dir", in(@"caches/bench-99")]];
-  p = xlPlan(rq, @"/x/build/xnative_run", @{}, @[g_packs]);
-  CHECK((p.ok && [after(p, @"--cache") isEqual:in(@"caches/bench-99")] && [after(p, @"--shader-pack") isEqual:f.pack]), p.error);
-  // pack = none: every shader is our own translation, ray tracing stays, and no pack that lies around is taken.
-  f = readText99([kHead stringByReplacingOccurrencesOfString:@"data/shader-packs/r1" withString:@"none"], nil);
-  CHECK(!f.error && !f.pack && [f.cache isEqual:in(@"caches/play-99")], f.error);
-  rq.version = f;
-  p = xlPlan(rq, @"/x/build/xnative_run", @{}, @[g_packs]);
-  CHECK((p.ok && !has(p, @"--shader-pack") && [after(p, @"--hw-rt") isEqual:@"only"] && [p.origin[@"shader_pack"] isEqual:@"version file"]), p.error);
+  p = xlPlan(rq, @"/x/build/xnative_run", @{});
+  CHECK((p.ok && [after(p, @"--cache") isEqual:in(@"caches/bench-99")]), p.error);
+  for (NSString *line in @[@"", @"pack = \n", @"shader_pack = none\n", @"shader_pack = missing\n"]) {
+    f = readText99([kHead stringByReplacingOccurrencesOfString:@"pack = none\n" withString:line], nil);
+    CHECK(!f.error && [f.cache isEqual:in(@"caches/play-99")], f.error);
+  }
   CHECK([readText99([kHead stringByReplacingOccurrencesOfString:@"caches/play-99" withString:@"none"], nil).error containsString:@"line 4"], @"only the pack can be none");
   rq.version = readText99(@"format = 9\n", nil);
-  CHECK(refused(xlPlan(rq, @"/x/build/xnative_run", @{}, @[g_packs]), @"line 1: format 9 is newer"), @"a faulty file stops the plan");
+  CHECK(refused(xlPlan(rq, @"/x/build/xnative_run", @{}), @"line 1: format 9 is newer"), @"a faulty file stops the plan");
 }
 
 // Runs a program in the test's project folder with only the given variables on top of a small environment; `got` is what the stand-in for the game was started with.
@@ -398,7 +398,7 @@ static Ran runThere(NSArray<NSString *> *args, NSDictionary *more) {
   r.out = readText(so); r.err = readText(se); r.got = readText(got);
   return r;
 }
-// The play script (tools/play/play-best.sh) and the Play button start the same game: every argument, every variable, cache, pack and folders. Only this may differ:
+// The play script (tools/play/play-best.sh) and the Play button start the same game: every argument, every variable, cache and folders. Only this may differ:
 static NSArray<NSString *> *scriptOnly(void) {
   return @[
     @"env XNATIVE_STOP_FILE=",          // the script's session can be ended from outside
@@ -655,7 +655,7 @@ static void testPlainCheckout(void) {
   CHECK(none.code == XL_EXIT_REFUSED && [none.err containsString:@"play.txt can't be read"], none.err);
   [fm copyItemAtPath:@XL_DEFAULT_PLAY toPath:file error:nil];
   XlVersionFile f = xlReadVersionFile(file, g_root, nil);
-  CHECKF(!f.error && f.env.count > 20 && [f.cache isEqual:in(@"caches/play")] && !f.pack, @"%@", f.error);
+  CHECKF(!f.error && f.env.count > 20 && [f.cache isEqual:in(@"caches/play")], @"%@", f.error);
   Ran a = runThere(play, nil);
   NSString *got = [a.got description];
   CHECKF(a.code != XL_EXIT_REFUSED && got.length && [got containsString:@"XNATIVE_SKIP_INTRO=0"] && ![got containsString:@"--save-dir"], @"a new game: %d %@ %@", a.code, a.err, got);
@@ -670,21 +670,17 @@ static void testPlainCheckout(void) {
   g_root = was;
 }
 
-// Which folder and which list file: a pack that goes by numbers, one from before, and what is missing.
 static void testCacheInUse(void) {
-  NSString *c = at(@"use/play-1"), *num = at(@"use/num"), *old = at(@"use/old");
-  put([num stringByAppendingPathComponent:@"pack_number.json"], @"{}");
-  put([old stringByAppendingPathComponent:@"pack.json"], @"{}");
-  CHECK([xlPackList(num).lastPathComponent isEqual:@"pack_number.json"] && [xlPackList(old).lastPathComponent isEqual:@"pack.json"] && !xlPackList(at(@"use/none")) && !xlPackList(nil), @"the list file of a pack");
-  CHECKF([xlCacheInUse(c, num) isEqual:c], @"no other folder yet: %@", xlCacheInUse(c, num));
+  NSString *c = at(@"use/play-1");
+  CHECKF([xlCacheInUse(c) isEqual:c], @"no other folder yet: %@", xlCacheInUse(c));
   put([c stringByAppendingString:@"-fixed/x"], @"");
+  CHECK([xlCacheInUse(c) hasSuffix:@"play-1-fixed"], @"fixed cache");
   put([c stringByAppendingString:@"-number/x"], @"");
-  CHECKF([xlCacheInUse(c, num) hasSuffix:@"play-1-number"] && [xlCacheInUse(c, old) hasSuffix:@"play-1-fixed"], @"%@, %@", xlCacheInUse(c, num), xlCacheInUse(c, old));
-  CHECK([xlCacheInUse(c, nil) hasSuffix:@"play-1-number"], @"without a pack: what its own folder will be cloned from");
+  CHECK([xlCacheInUse(c) hasSuffix:@"play-1-number"], @"number comes before fixed");
   put([c stringByAppendingString:@"-own/x"], @"");
-  CHECK([xlCacheInUse(c, nil) hasSuffix:@"play-1-own"] && [xlCacheInUse(c, num) hasSuffix:@"play-1-number"], @"without a pack: its own folder");
+  CHECK([xlCacheInUse(c) hasSuffix:@"play-1-own"], @"own comes first");
   NSString *full = at(@"use/v-full-number");
-  CHECK([xlCacheInUse(full, num) isEqual:full], @"a finished build is used as it is");
+  CHECK([xlCacheInUse(full) isEqual:full], @"a finished build is used as it is");
 }
 int main(void) {
   int rc = 0;
@@ -695,10 +691,8 @@ int main(void) {
       return 2;
     }
     g_tmp = [NSString stringWithFormat:@"%s/build/test_launch.%d", cwd, getpid()];
-    g_packs = at(@"packs");
     g_game = at(@"game");
     g_save = at(@"save");
-    put([g_packs stringByAppendingPathComponent:@"a/pack.json"], @"{}");
     put([g_game stringByAppendingPathComponent:@"game_scarlett_master.exe"], @"x");
     put([g_save stringByAppendingPathComponent:@"saves/s"], @"x");
     NSFileManager *fm = NSFileManager.defaultManager;

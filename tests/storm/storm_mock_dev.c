@@ -191,7 +191,6 @@ void gpuc2VariantProofDigest(const BindPlan *plan, const VariantProof *proof, ui
 void execSetNativeBindHooks(Exec *e, ExecNbFallbackFn fb, ExecNbSpecReqFn spec, void *ud) {}
 void execInstallSpecializedPipe(Exec *e, ExecHandle base, ExecHandle spec, const void *proof) { abort(); }
 void execInstallFallbackPipe(Exec *e, ExecHandle base, ExecHandle fallback) { abort(); }
-unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle base, int is_compute) { return 0u; }
 
 // With "" from shaderToolchainVersion(), scInit() in src/gfx/gfx_pso.c returns at once and neither reads nor writes the stage cache of the
 // repository.
@@ -1272,9 +1271,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) {
   return d->e;
 }
 
-int execHasPackedShader(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }
 void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) { (void)e; (void)lib; (void)bytes; (void)plan; }
-int execPackHasMasked(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }   // no shader pack here
 ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *desc, ExecPipeOutcome *out_outcome, char why[160]) {
   (void)why;
   if (out_outcome) *out_outcome = EXEC_PIPE_OUTCOME_FAIL;

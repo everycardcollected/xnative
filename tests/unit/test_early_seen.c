@@ -208,9 +208,7 @@ int execViewRow(Exec *e, uint32_t row, uint32_t gen, ExecHandle r, ExecHandle w,
   if (w) execMarkRowPublished(e, w);
   return execRowTake(e, row);
 }
-int execHasPackedShader(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }
 void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) { (void)e; (void)lib; (void)bytes; (void)plan; }
-int execPackHasMasked(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }   // no shader pack here
 #include "pso_engine_stubs.h"
 ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *d, ExecPipeOutcome *out, char why[160]) {
   (void)why;
@@ -225,7 +223,6 @@ void execCacheFlush(Exec *e) { (void)e; }
 void execInstallFallbackPipe(Exec *e, ExecHandle a, ExecHandle b) { (void)e; (void)a; (void)b; }
 void execInstallSpecializedPipe(Exec *e, ExecHandle a, ExecHandle b, const void *p) { (void)e; (void)a; (void)b; (void)p; }
 void execSetNativeBindHooks(Exec *e, ExecNbFallbackFn f, ExecNbSpecReqFn s, void *ud) { (void)e; (void)f; (void)s; (void)ud; }
-unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle h, int cs) { (void)e; (void)h; (void)cs; return 0; }
 void execLeftBoundAdd(Exec *e, const ExecConvert *j, uint64_t va, uint64_t n) { (void)e; (void)j; (void)va; (void)n; }
 void execLevelsDue(Exec *e, uint32_t (*fn)(void *, uint32_t), void *ctx) { (void)e; (void)fn; (void)ctx; }
 void execLevelsStats(Exec *e, ExecLevelsStats *out) { (void)e; memset(out, 0, sizeof *out); }

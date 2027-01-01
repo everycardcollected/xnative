@@ -477,7 +477,7 @@ static NSString *xlShort(NSString *path) {   // inside the project folder: witho
 - (XlPlan)plan {
   NSString *run = xlRunPath();
   XlRequest rq = xlPlayRequest(_s, xlReadVersionFile(xlVersionFilePath(), xlRoot(), nil), xlRoot());
-  XlPlan p = xlPlan(rq, run, xlEnviron(), xlPackRoots(_s, run));
+  XlPlan p = xlPlan(rq, run, xlEnviron());
   if (p.ok && access(run.fileSystemRepresentation, X_OK)) { p.ok = NO; p.error = [NSString stringWithFormat:@"The game program is missing: %@", run]; }
   return p;
 }
@@ -520,7 +520,7 @@ static NSString *xlShort(NSString *path) {   // inside the project folder: witho
   _defaults[@"game"].hidden = !xlString(_s, @"game").length;
 
   XlVersionFile v = xlReadVersionFile(xlVersionFilePath(), xlRoot(), nil);
-  const BOOL ready = !v.error && xlShadersReady(xlCacheInUse(v.cache, v.pack));
+  const BOOL ready = !v.error && xlShadersReady(xlCacheInUse(v.cache));
   [self check:0 ok:exe != nil text:exe ? @"Game found" : @"Game not found"];
   [self check:1 ok:!v.error text:v.error ? @"This version cannot be started" : [@"Version " stringByAppendingString:[v.version stringByReplacingOccurrencesOfString:@"version-" withString:@""]]];
   [self check:2 ok:ready text:ready ? @"Shaders ready" : v.error ? @"Shaders not checked" : @"Shaders are built while you play"];

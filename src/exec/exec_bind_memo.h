@@ -1,7 +1,7 @@
 // exec_bind_memo.h: memoization of msc_bind_stage, per stage (pure C; exec thread except where noted). exec_metal.m records a fresh bind,
 // applies hits (pure or patched, with replay of the side effects) and can verify them. Tested by tests/unit/test_bind_memo.c.
 // An entry is valid only within the ticket that stored it (serial tag), and only while every epoch it observed is unchanged: per-row
-// seqlock versions (rowVer, taken before the row was read), sampler / usage / pack-guard / pipeline-drop epochs, the mem window and GPU
+// seqlock versions (rowVer, taken before the row was read), sampler / usage / row / pipeline-drop epochs, the mem window and GPU
 // page-table generations, the global MSC ring lap, and the native-bind dirty tracker (gen, with an exact range recheck when it moved).
 #ifndef XNATIVE_EXEC_BIND_MEMO_H
 #define XNATIVE_EXEC_BIND_MEMO_H
@@ -79,7 +79,7 @@ enum {
   MSC_MEMO_KF_ARGS = 2u,      // stage_args != 0
   MSC_MEMO_KF_CE = 4u,        // ce != NULL
   MSC_MEMO_KF_CE_RES = 8u,    // ce && ce->reserved != 0
-  MSC_MEMO_KF_PACK = 16u,     // pack_shape requested (pack guard evaluated against key.pack)
+  MSC_MEMO_KF_COMPUTE = 16u,  // Dispatch keys have always included this bit.
   MSC_MEMO_KF_CBN = 32u,      // the plan's CB-only words are zeroed in kw (never equal to an un-normalized key)
 };
 
@@ -87,7 +87,7 @@ enum {
 enum {
   MSC_MEMO_EF_RING = 1u,      // bound global-ring slices
   MSC_MEMO_EF_USE = 2u,       // ran an atomic / atom64 usage parity check
-  MSC_MEMO_EF_GUARD = 4u,     // evaluated a pack guard
+  MSC_MEMO_EF_GUARD = 4u,     // The bind depends on the row generation.
   MSC_MEMO_EF_SAMP = 8u,      // read sampler rows
 };
 
@@ -95,7 +95,7 @@ typedef struct {
   const void *o;              // ExecObject* (pool storage; pipeline drops bump pipe_ep)
   const void *abi;            // the stage's DxilAbi*
   const void *slots;          // the stage's ExecBindSlot*
-  const void *pack;           // o->pack_stage[0] when KF_PACK, else NULL
+  const void *reserved;       // Keep this zero word in the key hash.
   uint64_t view_heap, sampler_heap;
   uint32_t key32;
   uint16_t nuser;             // resolver nuser (bounds-checks every slot user_word)
@@ -184,7 +184,6 @@ typedef struct MscBindPlan {
   uint8_t static_byp;                    // MSC_MEMO_BYP_1D: some UAV entry is 1D / 1DArray (never memoized); 0xff: none
   uint8_t buf_sizes;                     // DXIL_ABI_F_BUF_SIZES: uw[512 + res] mirrors each CB entry's bytes
   uint8_t quick;                         // the caller: 1 + why exec_quick_bind.inc leaves this stage to msc_bind_stage (1: it doesn't)
-  uint8_t pack_bytes;                    // the caller: the pack row's resource contract names a buffer size (its verdict may hang on a CB)
   uint16_t nvcb;
   uint32_t cbn_mask;                     // CB-only word indices (bit j: kw j); 0: nothing to normalize
   MscMemoVcb vcb[MSC_MEMO_MAX_VCB];
@@ -313,13 +312,11 @@ static inline void mscMemoPlanKin(MscBindPlan *p, const MscMemoKinUse *u, uint32
 
 // The key's words from the bind's actual root words act[0..k->nkw) (k->flags already set). With normalization (vol on, CB-only words) the
 // CB-only words are zeroed and KF_CBN is set, so every draw of one pipeline + material shares one key. Returns 1 when normalized.
-// vol 1: not for a bind with a BAR_DEFER collector or a pack shape, so for no title dispatch.
-// vol 2: for those too: a hit gives the collector the CBs it re-resolved (MSC_OP_BDC), and the pack's verdict does not depend on a CB
-// unless its contract names a buffer size.
+// Only mode 2 normalizes dispatches and binds with a barrier collector.
 // vol 3: as 1, and an unknown key looks for its kin (mscMemoKinFind).
 static inline int mscMemoKeyWords(MscMemoKey *k, const MscBindPlan *p, const uint32_t *act, int vol) {
   const int cbn = vol && p->cbn_mask &&
-                  (vol == 2 ? !(k->pack && p->pack_bytes) : !(k->flags & (MSC_MEMO_KF_BDC | MSC_MEMO_KF_PACK)));
+                  (vol == 2 || !(k->flags & (MSC_MEMO_KF_BDC | MSC_MEMO_KF_COMPUTE)));
   for (uint32_t j = 0; j < k->nkw; j++) k->kw[j] = (cbn && ((p->cbn_mask >> j) & 1u)) ? 0u : act[j];
   if (cbn) k->flags |= MSC_MEMO_KF_CBN;
   return cbn;
@@ -381,7 +378,7 @@ typedef struct {
   uint32_t ubytes;
   uint32_t nres, nsamp, user_cb_idx, mesh_grid, n_uav, nslots;
   uint16_t vsb[MSC_MEMO_MAX_VSB];
-  uint8_t n_vsb, use_global, has_ucb, has_guard, pack_shape, needs_1d;
+  uint8_t n_vsb, use_global, has_ucb, needs_1d;
   uint8_t mesh_dyn;                         // user CB carries the mesh dispatch + stage args (geometry, mesh, env)
   uint8_t glob_res;                         // global top table carries the env tail (compute, env->reserved)
   MscMemoDyn dyn;
@@ -608,10 +605,10 @@ static inline void mscMemoCensusClassify(const MscMemoTab *t, const MscMemoKey *
   const MscMemoFam *prev = &t->diag->fam[(t->serial - 1u) & 1u][st][fi];
   c->kind = (prev->hs == hs && prev->serial_lo == (uint32_t)(t->serial - 1u)) ? MSC_MEMO_CEN_XTICKET : MSC_MEMO_CEN_COLD;
 }
-// fam_excl: a family miss of a bind excluded from normalization (collector / pack shape) that normalization would have
+// fam_excl: a family miss of a bind excluded from normalization (collector / dispatch) that normalization would have
 // turned into a hit (every differing word is CB-only).
 static inline int mscMemoCensusExcl(const MscMemoCensus *c, const MscMemoKey *k, const MscBindPlan *p) {
-  return c->kind == MSC_MEMO_CEN_FAM && p && p->cbn_mask && (k->flags & (MSC_MEMO_KF_BDC | MSC_MEMO_KF_PACK)) &&
+  return c->kind == MSC_MEMO_CEN_FAM && p && p->cbn_mask && (k->flags & (MSC_MEMO_KF_BDC | MSC_MEMO_KF_COMPUTE)) &&
          (c->diff & ~p->cbn_mask) == 0u;
 }
 

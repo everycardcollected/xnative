@@ -28,14 +28,26 @@ def usage(R, route):
     rows = [json.loads(l) for l in f.read_text().splitlines() if l.startswith("{") and l.endswith("}")]; at = {}
     for r in rows:
         if "label" in r: at.setdefault(r["label"], r["t"])
-    P, all_ = {}, []
+    P, all_, timed = {}, [], []
     for p in route["places"]:
-        a, b = (at.get(p["name"] + x) for x in (".drive", ".drive-end"))
+        a, b = (at.get(p["name"] + x) for x in (".drive", ".drive-end")); timed += [a, b] if a and b else []
         q = [r for r in rows if a and b and "gpu_ms" in r and a + 1 <= r["t"] - r["s"] and r["t"] <= b + .1]; all_ += q
         if q: P[p["name"]] = [st.fmean(r[k].get("game", 0) for r in q) for k in ("gpu_ms", "cores")]
     if not all_: return P, None
     return P, {"others_gpu": st.fmean(r["gpu_ms"].get("others", 0) for r in all_), "desktop_gpu": st.fmean(r["gpu_ms"].get("screen", 0) + r["gpu_ms"].get("others", 0) for r in all_), "others_cores": st.fmean(r["cores"].get("screen", 0) + r["cores"].get("others", 0) for r in all_),
-               "heat": max(r["heat"] for r in all_), "mains": all(r["mains"] for r in all_)}
+               "heat": max(r["heat"] for r in all_), "mains": all(r["mains"] for r in all_), "use": machine_use(all_, [r for r in rows if "gpu_ms" in r and min(timed) <= r["t"] <= max(timed)])}
+
+
+def machine_use(rows, stretch):
+    """What the game and its helpers took from the Mac. rows: inside the places. stretch: from the first place to the end of the last one, for what is counted only now and then. A key is missing where nothing was recorded."""
+    both = lambda r, k: r[k].get("game", 0) + r[k].get("helpers", 0)
+    cores = [both(r, "cores") for r in rows]; mem = [both(r, "mem_gb") for r in rows if "mem_gb" in r]
+    U = {"cores": st.fmean(cores), "cores_high": max(cores), "gpu": st.fmean(r["gpu_ms"].get("game", 0) for r in rows) / 10}
+    if mem: U |= {"memory": st.fmean(mem), "memory_high": max(mem)}
+    if swap := [r["swap_mb"] for r in stretch if "swap_mb" in r]: U["swap"] = max(swap) / 1024
+    E = [r["mac_mw"] for r in stretch if "mac_mw" in r]
+    if E and E[-1][1] - E[0][1] >= 50: U["watts"] = (E[-1][0] - E[0][0]) / (E[-1][1] - E[0][1]) / 1000
+    return U
 
 
 def exported(R, route):
@@ -150,11 +162,16 @@ def side(name, runs, route=None):
     timings = {p["name"]: [r["timings"].get(p["name"], (0, [])) for r in R] for p in route["places"]}
     return {"name": name, "short": short_name(name, det["Build"].get("Version", "")), "details": det, "timings": timings,
             "smooth": smoothness(timings), "archive": any(r["archive"] for r in R),
-            "date": max((i.get("date", "") for i in I), default=""), "spread": {n: spread(w for _, w in v) for n, v in timings.items()}, "flags": flags, "state": S, "bad": [f"Run {k + 1}: {b}" for k, r in enumerate(R) for b in r["bad"]], "typical": mean([r["typical"] for r in R]), "worst": mean([r["worst"] for r in R]),
+            "date": max((i.get("date", "") for i in I), default=""), "spread": {n: spread(w for _, w in v) for n, v in timings.items()}, "flags": flags, "state": S, "use": together_use([s["use"] for s in S]), "bad": [f"Run {k + 1}: {b}" for k, r in enumerate(R) for b in r["bad"]], "typical": mean([r["typical"] for r in R]), "worst": mean([r["worst"] for r in R]),
             "started": [r["info"].get("started") for r in R], "valid": [not r["bad"] for r in R],
             "raw": [{k: r[k] for k in ("info", "usage", "shown", "frames", "bad")} for r in R],
             "places": {p["name"]: mean([r["places"].get(p["name"]) for r in R]) for p in route["places"]},
             "frames": {p["name"]: [r["frames"].get(p["name"], []) if not r["bad"] else [] for r in R] for p in route["places"]}}
+
+
+def together_use(rows):
+    """Mean over the laps; of the highest values the highest."""
+    return {k: (max if k.endswith("_high") or k == "swap" else st.fmean)(r[k] for r in rows) for k in (rows[0] if rows else ()) if all(k in r for r in rows)}
 
 
 def state_of(S, want=None):
@@ -469,7 +486,7 @@ def build(out, games, notes=(), mixed=False, without=(), *, stills=False, steps=
     if cut and any(not p["film"] for p in P): N.append("Not in every film: " + ", ".join(p["title"] for p in P if not p["film"]) + ".")
     D = {"version": G.PLACES["version"], "places": P, "hero": hero, "headline": headline(S), "also": also, "paths": camera_paths(P),
          "sides": [{k: v for k, v in s.items() if k not in ("state", "bad")} for s in S], "unfair": N,
-         "off": second and [{**{k: s[k] for k in ("typical", "worst", "places", "started", "valid")}, "cost": {k: verdict(s[k], o[k]) for k in ("typical", "worst")}} for o, s in zip(S, second)],
+         "off": second and [{**{k: s[k] for k in ("typical", "worst", "places", "started", "valid", "use")}, "cost": {k: verdict(s[k], o[k]) for k in ("typical", "worst")}} for o, s in zip(S, second)],
          "offdiff": second and {k: [None] + [verdict(second[0][k], s[k]) for s in second[1:]] for k in ("typical", "worst")}, "kinds": [s["details"]["What was drawn"].get("Kind of frame generation", "unknown") for s in S],
          "state": generation(S), "off_state": second and generation(second), "made": max(s["date"] for s in S) or "unknown",
          "extra": rare, "history": [r for r in past if r["route"] == G.PLACES["version"]],

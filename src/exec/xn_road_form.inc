@@ -1,5 +1,4 @@
-// xn_road_form.inc: the menu's row "Smooth road near cars" (SMOOTH_ROAD) without a shader pack. Our translator makes the program (road2.c, SHADER_FORM_ROAD) beside the game's own, roadLater in gfx_pso.c.
-// With a pack it is a copy from a folder instead (xn_shader_alt.inc). The form reads the same table of arguments as the general form, so it runs with that one's bindings, never with those of the version with fixed formats.
+// The road shader shares the bindings of the general shader, so it cannot run with fixed formats.
 // Nothing is made before the row is 1; then the first dispatch starts the job on a thread nobody waits for, and the usual program runs until it is done. Included once by exec_metal.m, after xn_shader_alt.inc.
 typedef struct { void (*run)(void *); void *arg; } RoadJob;
 static _Atomic uint64_t g_road_ran, g_road_late;

@@ -32,7 +32,7 @@ python3 tools/gauntlet/gauntlet.py compare before1,before2 after1,after2
 No report and no film is needed for a run. Beside the picture times each run saves, by itself:
 
 - `info.json`: the Mac (model, chip, cores, memory, macOS, display, power mode), the build (version, commit, uncommitted changes, compiler, check sum), what was really drawn (drawn and shown size, upscaler, frame generation, limit), the shaders, the game's version, and every flag, environment variable and menu setting that was in force. They are read from the running program itself. What cannot be read is "unknown". Folders, the user name and serial numbers are left out.
-- `usage.jsonl`: once a second GPU time and processor cores of the game, the desktop and everything else, heat and power.
+- `usage.jsonl`: once a second GPU time and processor cores of the game, its helpers (Wine's server and services, a launcher), the desktop and everything else, memory of game and helpers as Activity Monitor counts it, and heat. Every ten seconds swap, the power source and, on a laptop, the whole Mac's power. It needs no admin rights and takes about 6% of one core.
 
 So a report can be made from it at any later time.
 

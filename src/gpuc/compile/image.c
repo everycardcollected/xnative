@@ -1,5 +1,6 @@
 // Images and samplers.
 #include "gpuc.h"
+#include "shift.h"
 typedef struct { unsigned dim, dmask, a16, d16, rs, ss, v, nsa, vaddr; int id; } M;
 static const char *const DIM[] = {"1d", "2d", "3d", "cube_array", "1d_array", "2d_array"};
 static unsigned reg(const C *c, const M *m, unsigned k) { // the VGPR of address dword k
@@ -229,19 +230,16 @@ static const char *cmpFunc(uint32_t f) {
   static const char *const F[8] = {"never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always"};
   return F[f & 7u];
 }
-static const char *staticSampler(C *c, unsigned ss, int cmp, int id, float *outBias) {
-  if (outBias) *outBias = 0.0f;
+// outBias: what each read through it adds to its level (shift.h); without it a sampler with a bias of its own is refused.
+static const char *staticSampler(C *c, unsigned ss, int cmp, int id, char outBias[GPU_SHIFT_TEXT]) {
+  if (outBias) outBias[0] = 0;
   if (c->pass != PASS_TEXT) return 0;
   for (unsigned k = 0; k < 4; k++) if (ss + k >= R_SCC || !c->sconstOk[ss + k]) return 0;
   uint32_t w[4] = {c->sconst[ss], c->sconst[ss + 1], c->sconst[ss + 2], c->sconst[ss + 3]};
   if (w[3] == 0x53230001u || (w[0] >> 24 == 0x5eu && w[1] == ~w[0] && !w[2])) return 0; // explicit GfxSamplerWords, not raw RDNA2 static sampler
   if (w[0] == 0u && w[1] == 0u && w[2] == 0u && w[3] == 0u) return 0;
-  uint32_t bias_bits = w[2] & 0x3fffu;
-  if (bias_bits) {
-    if (!outBias) return 0;
-    int32_t sb = (int32_t)(bias_bits << 18) >> 18;
-    *outBias = (float)sb / 256.0f;
-  }
+  if (outBias) gpuReadShift(outBias, w, cmp, c->p->stage == GPU_PIXEL && (c->p->forms & SHADER_PIXEL_FORM_SHIFT));
+  else if (w[2] & 0x3fffu) return 0;
   uint32_t aniso = (w[0] >> 9) & 7u, mag = (w[2] >> 20) & 3u, min = (w[2] >> 22) & 3u, mip = (w[2] >> 26) & 3u, border = (w[3] >> 30) & 3u;
   uint32_t max_a = ((min & 2u) || (mag & 2u)) && aniso <= 4u ? (1u << aniso) : 1u;
   const char *bc = border == 2u ? "opaque_white" : border == 1u ? "opaque_black" : "transparent_black";
@@ -292,8 +290,8 @@ static int sampled(C *c, const M *m, const char *n) {
   if (gather && !l && !lz) refuse(c, "gather with derivatives");
   int rowU = 0, samU = 0;
   const char *row = rowOf(c, m->rs, 0, gather ? 1 : 0, &rowU);
-  float sbias = 0.0f;
-  const char *csam = staticSampler(c, m->ss, cmp, m->id, &sbias);
+  char sbias[GPU_SHIFT_TEXT] = "";
+  const char *csam = staticSampler(c, m->ss, cmp, m->id, sbias);
   const char *sam = csam ? "1u" : rowOf(c, m->ss, cmp ? 2 : 1, 0, &samU);
   c->r.reads_views = 1;
   if (!csam) c->r.reads_samplers = 1;
@@ -362,11 +360,12 @@ static int sampled(C *c, const M *m, const char *n) {
     rawW2 = rdN(c, m->ss + 2);
     rawBias = tmp(c, "g_raw_bias(%s)", rawW2);
   }
-  const char *totBias = b ? (sbias != 0.0f ? tmp(c, "((%s) + %.6ff)", bias, sbias) : bias) : (sbias != 0.0f ? tmp(c, "%.6ff", sbias) : 0);
+  const int pixelGrad = implicit && c->p->stage == GPU_PIXEL && (!rowU || (!csam && !samU)) && *G[m->dim];
+  if (csam && (d || pixelGrad) && gpuSampAniso(&c->sconst[m->ss])) gpuReadShift(sbias, &c->sconst[m->ss], cmp, 0);
+  const char *totBias = b ? (sbias[0] ? tmp(c, "((%s) + %s)", bias, sbias) : bias) : (sbias[0] ? tmp(c, "%s", sbias) : 0);
   if (rawBias) totBias = totBias ? tmp(c, "((%s) + %s)", totBias, rawBias) : rawBias;
   // Keep derivatives outside a lane-varying validity guard. Array
   // layer and depth-reference arguments are not texture coordinates.
-  int pixelGrad = implicit && c->p->stage == GPU_PIXEL && (!rowU || (!csam && !samU)) && *G[m->dim];
   if (pixelGrad) {
     const char *ty = m->dim == 2 || m->dim == 3 ? "float3" : "float2";
     const char *uv = m->dim == 3 ? tmp(c, "q%d_.dir", id) :
@@ -384,7 +383,7 @@ static int sampled(C *c, const M *m, const char *n) {
     else dx = dy = "";
     if (m->dim == 0 || m->dim == 4) how = ""; // Metal's 1D images have one level
     else {
-      if (!b && sbias == 0.0f && rawW2) {
+      if (!b && !sbias[0] && rawW2) {
         if (computeQuad) {
           LINE("if (G_UL(%s & 0x3fffu)) { float sc%d_ = exp2(g_raw_bias(%s)); %s *= sc%d_; %s *= sc%d_; }", rawW2, id, rawW2, dx, id, dy, id);
         } else {
@@ -494,14 +493,20 @@ int lowerImage(C *c) {
     if (m.dim != 1 && m.dim != 5) refuse(c, "dimension %u", m.dim);
     const char *tt = m.dim == 5 ? "texture2d_array<float>" : "texture2d<float>";
     int rowU = 0, samU = 0;
-    const char *row = rowOf(c, m.rs, 0, 0, &rowU), *csam = staticSampler(c, m.ss, 0, m.id, NULL), *sam = csam ? "1u" : rowOf(c, m.ss, 1, 0, &samU), *x = co(c, &m, 0, 0, 1), *y = co(c, &m, 0, 1, 1);
+    const int shift = (c->p->forms & SHADER_PIXEL_FORM_SHIFT) != 0;
+    char sbias[GPU_SHIFT_TEXT] = "", top[2 * GPU_SHIFT_TEXT + 96] = "";
+    const char *row = rowOf(c, m.rs, 0, 0, &rowU), *csam = staticSampler(c, m.ss, 0, m.id, shift ? sbias : NULL), *sam = csam ? "1u" : rowOf(c, m.ss, 1, 0, &samU), *x = co(c, &m, 0, 0, 1), *y = co(c, &m, 0, 1, 1);
     c->r.reads_views = 1;
     if (!csam) c->r.reads_samplers = 1;
     const char *rm = rowU ? "READS_U" : "READS";
     const char *S = csam ? csam : tmp(c, "%s(%s)", samU ? "SAMPLER_U" : "SAMPLER", sam);
     const char *cond = csam ? tmp(c, "G_LK(%s)", row) : tmp(c, "G_LK(%s && %s)", row, sam);
-    const char *q0 = (m.dmask & 1u) ? tmp(c, " x%d_.x = t.calculate_clamped_lod(s, p);", m.id) : "";
-    const char *q1 = (m.dmask & 2u) ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p);", m.id) : "";
+    if (sbias[0]) {
+      const char *level = tmp(c, "t.calculate_unclamped_lod(s, p) + %s", sbias);
+      gpuLodShift(top, &c->sconst[m.ss], level, "t");
+    }
+    const char *q0 = (m.dmask & 1u) && sbias[0] ? tmp(c, " x%d_.x = %s;", m.id, top) : (m.dmask & 1u) ? tmp(c, " x%d_.x = t.calculate_clamped_lod(s, p);", m.id) : "";
+    const char *q1 = (m.dmask & 2u) && sbias[0] ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p) + %s;", m.id, sbias) : (m.dmask & 2u) ? tmp(c, " x%d_.y = t.calculate_unclamped_lod(s, p);", m.id) : "";
     emit(c, "float4 x%d_ = 0.0f; if (%s) { %s t = %s(%s, %s); sampler s = %s; float2 p = float2(%s, %s);%s%s }", m.id, cond, tt, rm, tt, row, S, x, y, q0, q1);
     result(c, &m, "float4", 0, row, 0);
     return 1;

@@ -12,7 +12,6 @@
 #include <stdatomic.h>
 #include "../gfx/gfx_read_hold.h"
 #include "cache.h"
-#import "shader_pack.h"
 #include "row_join.h"
 #include "xn_same_staged.h"
 #include "exec_dev.h"
@@ -46,7 +45,6 @@ static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_s
 #include "exec_msc_typeview.h"
 #include "exec_msc_fmtview.h"
 #include "xn_prod_defaults.h"
-#include "exec_pack_pref.h"     // (shader pack vs optional class / native-bind specializations)
 #include "exec_mtl4_recover.h"
 #include "exec_chunk_pool.h"
 #include "exec_prof_detail.h"   // [MSC_PS_MISS]
@@ -342,14 +340,6 @@ typedef struct {
 // RowMeta.retiring. ROW_RELEASED: the release waits for the work queued before it. That work still reads the row, so changes that wait
 // (its levels are filled, its texture is made anew) are made as for any other. ROW_LEAVING: nothing reads it any more; no change goes into a ticket.
 enum { ROW_RELEASED = 1, ROW_LEAVING };
-// Exec-thread-only lock-free pack-guard texture metadata cache, invalidated by atomic rowGuardGen bumps under d->lock.
-enum { kRowPackCacheSize = 256u };
-typedef struct {
-  uint64_t res_id;
-  uint64_t epoch;
-  uint32_t row_key;
-  uint32_t format, width, height, levels;
-} RowPackCacheEnt;
 enum { VIEW_PATCH_UPGRADE = 0u, VIEW_PATCH_DEMAT = 1u, VIEW_PATCH_REMAT = 2u, VIEW_PATCH_STAGE_RESTORE = 3u };
 typedef struct { uint64_t read, write, msc_read, msc_write; uint32_t row, gen, has_write, mode; uint32_t word1, word3, levels, _pad; } ViewRowPatch;
 _Static_assert(sizeof(ViewRowPatch) == 64, "ViewRowPatch layout mismatch");
@@ -491,9 +481,7 @@ _Static_assert(XN_HW0_CONTIG_CAP == EXEC_FLIGHT, "exec_hw_contig.h ring capacity
 
 struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
 @interface ExecMetal : NSObject { @public
-  XNShaderPack *shaderPack;
-  _Atomic uint64_t packKeptOverSpecCs, packKeptOverSpecGfx, packSkippedSpecReq;
-  _Atomic uint64_t packHybridSpecReq;   // optional specs that kept a packed stage and specialised the other
+  _Atomic uint64_t heldSpecCs, heldSpecGfx;
   Exec *e; Mem *mem; ExecConfig c; id<MTLDevice> device; id<MTL4CommandQueue> queue, shows; id<MTLSharedEvent> showEvent; uint64_t showSignaled; ExecHwQueue *hw[EXEC_HW_QUEUES]; uint32_t nHw, curHw; Cache *cache; XnLedger *ledger; dispatch_queue_t ends, finishQ, display; XnMetalLock *lock; pthread_mutex_t pool_lock, scaler_lock;
   id<MTLTexture> fxFinite[8];
   XnFsr4 *fsr4;
@@ -538,7 +526,6 @@ struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
   id<MTLTexture> dummyTex[8][4];
   RowMeta *rowMeta;
   _Atomic uint64_t rowGuardGen;
-  RowPackCacheEnt rowPackCache[kRowPackCacheSize];
   GpuViewRow *viewShadow;
   ExecNbDirtyTracker nbDirty;
   // msc_bind_stage stage memoization. rowVer: per view row seqlock version
@@ -1157,7 +1144,7 @@ __attribute__((weak)) const char xn_slot_facts_beg[] = "";   // gfx_pso.c has th
 static uint64_t g_fixed_second[1024];   // the plans of the second list, in the file's order: rising
 static uint32_t g_fixed_nsecond;
 static void fixedSecondRead(void) {
-  // with XNATIVE_HEAVY=1 the one behind the mark: compute shaders that a pack replaces
+  // With XNATIVE_HEAVY the second list starts after the marker.
   const char *p = xnHeavyOn() ? strstr(xn_slot_facts_beg, "\n# only with XNATIVE_HEAVY=1") : xn_slot_facts_beg;
   p = p ? strstr(p, "\n# second list") : NULL;
   while (p && (p = strchr(p + 1, '\n')) && p[1] == '0' && p[2] == '\t' && g_fixed_nsecond < 1024u) g_fixed_second[g_fixed_nsecond++] = strtoull(p + 3, NULL, 16);
@@ -2064,9 +2051,9 @@ static void pp_add_seg_locked(uint64_t ticket, uint8_t hw, uint32_t seg_idx, con
   s->t1 = se;
   pp_fmt_rt_str(rec, s->rt, sizeof s->rt);
 }
-// key32 (FNV-1a of the translated stage bytes, execPipelineEx) -> guest hash(es) and --shader-pack state
+// The profiler maps translated stage keys to guest hashes.
 // recorded only when XNATIVE_PASS_PROF > 0 (pipeline creation, never per op).
-typedef struct { uint32_t key32; uint8_t kind, pack_on, pack_listed, multi; uint64_t gh[3]; } PpKeyEnt; // kind 0 cs, 1 ms, 2 vs
+typedef struct { uint32_t key32; uint8_t kind, multi; uint64_t gh[3]; } PpKeyEnt; // kind 0 cs, 1 ms, 2 vs
 static pthread_mutex_t g_keymap_lock = PTHREAD_MUTEX_INITIALIZER;
 static PpKeyEnt *g_keymap; static uint32_t g_keymap_cap, g_keymap_n;
 static int g_keymap_on = -1;
@@ -2085,7 +2072,7 @@ static PpKeyEnt *keymap_slot_locked(uint32_t key32) {
     if (!g_keymap[i].key32 || g_keymap[i].key32 == key32) return &g_keymap[i];
   return NULL;
 }
-static void keymap_put(uint32_t key32, uint8_t kind, const uint64_t gh[3], uint8_t on, uint8_t listed) {
+static void keymap_put(uint32_t key32, uint8_t kind, const uint64_t gh[3]) {
   if (!key32) return;
   pthread_mutex_lock(&g_keymap_lock);
   if ((g_keymap_n + 1u) * 2u > g_keymap_cap && g_keymap_cap < (1u << 20)) {
@@ -2100,11 +2087,10 @@ static void keymap_put(uint32_t key32, uint8_t kind, const uint64_t gh[3], uint8
   }
   PpKeyEnt *e = keymap_slot_locked(key32);
   if (e && !e->key32) {
-    *e = (PpKeyEnt){.key32 = key32, .kind = kind, .pack_on = on, .pack_listed = listed, .gh = {gh[0], gh[1], gh[2]}};
+    *e = (PpKeyEnt){.key32 = key32, .kind = kind, .gh = {gh[0], gh[1], gh[2]}};
     g_keymap_n++;
   } else if (e) {
     if (memcmp(e->gh, gh, sizeof e->gh)) e->multi = 1u; // one translation shared by several guest shaders
-    e->pack_on |= on; e->pack_listed |= listed;
   }
   pthread_mutex_unlock(&g_keymap_lock);
 }
@@ -2126,7 +2112,7 @@ static int audit_tex_desc(uint32_t tex, uint32_t *fmt, uint32_t *w, uint32_t *h,
   *fmt = s.format; *w = s.width; *h = s.height; *levels = s.levels; *slices = s.slices;
   return 1;
 }
-// " guest=cs:<16hex> pack=on|listed|off" (+ "+multi"), or "" when key32 is unknown (internal pipelines).
+// Keep the pack field for tools that read older profiles.
 static void keymap_fmt(uint32_t key32, char *out, size_t max) {
   out[0] = 0;
   if (!key32 || !keymap_enabled()) return;
@@ -2136,11 +2122,9 @@ static void keymap_fmt(uint32_t key32, char *out, size_t max) {
   if (p && p->key32 == key32) e = *p;
   pthread_mutex_unlock(&g_keymap_lock);
   if (!e.key32) { snprintf(out, max, " guest=?"); return; }
-  const char *pk = e.pack_on ? "on" : e.pack_listed ? "listed" : "off";
-  if (e.kind == 0) snprintf(out, max, " guest=cs:%016llx pack=%s%s", (unsigned long long)e.gh[2], pk, e.multi ? " multi" : "");
-  else snprintf(out, max, " guest=%s:%016llx+ps:%016llx pack=%s%s%s", e.kind == 1 ? "ms" : "vs", (unsigned long long)e.gh[0],
-                (unsigned long long)e.gh[1], pk, (e.pack_on && e.pack_on != 3u && e.gh[0] && e.gh[1]) ? (e.pack_on & 1u ? "(geom)" : "(ps)") : "",
-                e.multi ? " multi" : "");
+  if (e.kind == 0) snprintf(out, max, " guest=cs:%016llx pack=off%s", (unsigned long long)e.gh[2], e.multi ? " multi" : "");
+  else snprintf(out, max, " guest=%s:%016llx+ps:%016llx pack=off%s", e.kind == 1 ? "ms" : "vs", (unsigned long long)e.gh[0],
+                (unsigned long long)e.gh[1], e.multi ? " multi" : "");
 }
 static int pp_tk_cmp(const void *a, const void *b) {
   double sa = ((const PpTk *)a)->s, sb = ((const PpTk *)b)->s;
@@ -4693,7 +4677,7 @@ static uint32_t g_rt_fix_bit[XN_RT_SHADERS + 1u];   // by ExecObject.rt_shader; 
 static _Atomic uint8_t g_rt_own[XN_RT_SHADERS + 1u];
 static XnRtOwnAsk g_rt_own_ask[XN_RT_SHADERS + 1u];   // exec thread
 static _Atomic uint64_t g_rt_own_runs[XN_RT_SHADERS + 1u];
-uint32_t g_xn_ray_own = 64u;   // 64: the light probe rays (a403e76e) stay ours, the pack's original loses walls; without the bit only with the corrected file (in the pack: xnPackProbeRaysFit, or SHADER_ALT). control scripts: bit i = always the fallback of kXnRtOwn[i], as if its pack version never fitted
+uint32_t g_xn_ray_own = 64u;   // Bit i selects our translation of kXnRtOwn[i].
 static uint32_t g_rt_own_bit[XN_RT_SHADERS + 1u];
 static void rt_fix_bits(void) {
   if (xnHwRtMode() == XN_HW_RT_ONLY)
@@ -4718,10 +4702,10 @@ static __attribute__((noinline, cold)) void size_cut(const char *kind, uint64_t 
   xnAlarmBad(XN_ALARM_LIMIT_CUT, kind, 1, "%llu bytes asked, %llu given", (unsigned long long)asked, (unsigned long long)limit);
 }
 static inline BOOL rt_table_by_switch(uint32_t index) { return rt_fix_off(index); }
-static void rt_shader_note(__unsafe_unretained ExecMetal *d, uint32_t index, BOOL packed, BOOL own, uint64_t table, BOOL ind, const ExecStream *st, const ExecBind *b) {
+static void rt_shader_note(__unsafe_unretained ExecMetal *d, uint32_t index, BOOL own, uint64_t table, BOOL ind, const ExecStream *st, const ExecBind *b) {
   if (index == 0u || index > XN_RT_SHADERS || xnHwRtMode() != XN_HW_RT_ONLY) return;
   const XnRtShader *s = &kXnRtShaders[index - 1u];
-  int metal = own || (packed ? s->pack == XN_RTS_PACK_METAL : g_rt_fix_bit[index] && !rt_fix_off(index));
+  int metal = own || (g_rt_fix_bit[index] && !rt_fix_off(index));
   if (own && atomic_fetch_add_explicit(&g_rt_own_runs[index], 1, memory_order_relaxed) == 0)
     fprintf(stderr, "[RT_SHADER] %016llx %s: the pack version does not fit, our own runs\n", (unsigned long long)s->hash, s->name);
   xnAlarmLooked(XN_ALARM_RAY_BLIND, 1);
@@ -4742,7 +4726,7 @@ static void rt_shader_note(__unsafe_unretained ExecMetal *d, uint32_t index, BOO
   }
   if (atomic_fetch_add_explicit(&g_rt_shader_runs[index - 1u][metal], 1, memory_order_relaxed) == 0 && !metal)
     fprintf(stderr, "[RT_SHADER] %016llx %s runs without the Metal scene (%s): every ray misses\n", (unsigned long long)s->hash, s->name,
-            packed ? "pack version walks the guest structure" : s->pack != XN_RTS_NONE ? "pack version not used" : "no pack version");
+            s->pack != XN_RTS_NONE ? "pack version not used" : "no pack version");
 }
 static void rt_shader_summary(void) {   // at the end of a run
   for (uint32_t i = 0; i < XN_RT_SHADERS; i++) {
@@ -4753,6 +4737,11 @@ static void rt_shader_summary(void) {   // at the end of a run
   }
 }
 #include "xn_shader_alt.inc"
+
+// Check before the first stage lookup. By the time a pipeline arrives its library is fixed.
+enum { CLOUD_SIZE = SHADER_ALT_GROUP | 8u | (4u << 8) | (3u << 16) };
+static _Atomic int g_cloud_split;
+int execCloudSplit(void) { return atomic_load(&g_cloud_split); }
 #include "exec_lane_order.inc"
 #include "xn_road_form.inc"
 #include "exec_form_facts.inc"
@@ -8014,6 +8003,13 @@ static gpuEnv *env(__unsafe_unretained ExecMetal *d, const ExecBind *b, const Ex
   if (gpu_addr) *gpu_addr = p.gpu;
   return v;
 }
+// The same for a pixel program in our Metal text. dispatch: the stipple's mask; what the picture's size adds to the level of reads through the program's own samplers (gpuc/compile/shift.h), never above zero.
+static void pixelEnv(__unsafe_unretained ExecMetal *d, const ExecBind *b, uint32_t op, __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t coverage) {
+  gpuEnv *v = env(d, b, &b->pixel, op, NULL, t, NULL);
+  const float shift = fminf(d->c.scene_lod_bias, 0.0f);
+  v->dispatch[0] = coverage;
+  memcpy(&v->dispatch[1], &shift, 4);
+}
 static uint32_t at(uint32_t n, uint32_t level) { return n >> level ? n >> level : 1; }
 static const ExecTarget *target(const ExecPass *p, int k) { return k < 8 ? &p->color[k] : k == 8 ? &p->depth : &p->stencil; }
 static void canon_tex(ExecHandle h, uint16_t level, uint16_t slice, ExecHandle *base, uint16_t *abs_level, uint16_t *abs_slice) {
@@ -8335,49 +8331,12 @@ static int msc_vertex_params(__unsafe_unretained ExecMetal *d, const ExecDraw *x
 static int msc_bind_stage(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                           const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
-                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape);
-// would base o's packed CS run for this dispatch? Mirrors dispatch()'s final matchesDispatch check with o's own
-// group (MSC: o->msc_abi gx..gz, else o->group). The resource-shape contract is only known after the bind, so it is
-// assumed to hold here (every gold105 CS row has no resource contract); a shape miss then just runs stock o.
-static BOOL pack_cs_would_run(__unsafe_unretained const ExecMetal *d, const ExecObject *o, BOOL ind, MTLSize n, uint64_t clamped_args, BOOL msc) {
-  if (!d->shaderPack || !o->pack_stage[0] || (ind && !clamped_args)) return NO;
-  __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)o->pack_stage[0];
-  if (packed->rtVertices && !d->rt) return NO;
-  MTLSize g = MTLSizeMake(o->group[0], o->group[1], o->group[2]);
-  if (msc && o->msc_abi) {
-    const DxilAbi *a = (const DxilAbi *)o->msc_abi;
-    g = MTLSizeMake(a->gx ? a->gx : 1u, a->gy ? a->gy : 1u, a->gz ? a->gz : 1u);
-  }
-  return [packed matchesDispatch:ind group:g grid:n waveSplit:o->wave_split resourcesMatch:msc ? YES : NO];
-}
-// dispatch()'s final check, after the bind: does the pack version of the pipeline u that was bound run?
-static BOOL pack_cs_fits(__unsafe_unretained const ExecMetal *d, const ExecObject *o, const ExecObject *u, BOOL ind, MTLSize g, MTLSize n, BOOL shape) {
-  if (!d->shaderPack || !u->pack_stage[0]) return NO;
-  __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)u->pack_stage[0];
-  return !(packed->rtVertices && !d->rt) && [packed matchesDispatch:ind group:g grid:n waveSplit:o->wave_split resourcesMatch:shape];
-}
-// one dispatch()'s pack_cs_would_run answers. The grid, the indirect flag, the clamped args and d->shaderPack
-// are fixed for the dispatch and a pipeline's pack stage is set before it is published, so the answer depends only on
-// (pipeline, bind convention): each pair is matched once. Two pipelines (o and the one bound) x two conventions = 4.
-typedef struct { const ExecObject *o[4]; BOOL msc[4], run[4]; uint32_t n; } PackRunMemo;
-static BOOL pack_cs_runs_memo(PackRunMemo *m, __unsafe_unretained const ExecMetal *d, const ExecObject *o, BOOL ind, MTLSize n,
-                              uint64_t clamped_args, BOOL msc) {
-  if (!d->shaderPack || !o->pack_stage[0]) return NO;   // pack_cs_would_run's first test
-  for (uint32_t i = 0u; i < m->n; i++)
-    if (m->o[i] == o && m->msc[i] == msc) return m->run[i];
-  const BOOL run = pack_cs_would_run(d, o, ind, n, clamped_args, msc);
-  if (m->n < 4u) { m->o[m->n] = o; m->msc[m->n] = msc; m->run[m->n++] = run; }
-  return run;
-}
-static void pack_pref_summary(__unsafe_unretained ExecMetal *d) {
-  const uint64_t cs = atomic_load_explicit(&d->packKeptOverSpecCs, memory_order_relaxed);
-  const uint64_t gfx = atomic_load_explicit(&d->packKeptOverSpecGfx, memory_order_relaxed);
-  const uint64_t skip = atomic_load_explicit(&d->packSkippedSpecReq, memory_order_relaxed);
-  const uint64_t hyb = atomic_load_explicit(&d->packHybridSpecReq, memory_order_relaxed);
-  if (cs || gfx || skip || hyb)
-    fprintf(stderr, "[SHADER_PACK] kept_over_spec cs=%llu gfx=%llu skipped_spec_req=%llu hybrid_spec_req=%llu prefer_spec=%d\n",
-            (unsigned long long)cs, (unsigned long long)gfx, (unsigned long long)skip, (unsigned long long)hyb,
-            0);
+                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts);
+static void held_spec_summary(__unsafe_unretained ExecMetal *d) {
+  const uint64_t cs = atomic_load_explicit(&d->heldSpecCs, memory_order_relaxed);
+  const uint64_t gfx = atomic_load_explicit(&d->heldSpecGfx, memory_order_relaxed);
+  if (cs || gfx)
+    fprintf(stderr, "[SHADER_PACK] kept_over_spec cs=%llu gfx=%llu skipped_spec_req=0 hybrid_spec_req=0 prefer_spec=0\n", (unsigned long long)cs, (unsigned long long)gfx);
 }
 static void flush_pending_clears(__unsafe_unretained ExecMetal *d) {
   if (!d->nPendingClears) return;
@@ -9024,14 +8983,8 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
                                 ? atomic_load_explicit(&st->spec_pipe, memory_order_acquire) : 0u;
         const ExecObject *spec = sh_gfx ? execObject(sh_gfx) : NULL;
         if (spec && !spec->object) spec = NULL;
-        // the class spec's specialised stages carry no pack stage (their digests differ), so promoting it
-        // would silently drop o's packed MS/VS/PS. Bind o first; keep the spec only as the class repair for a draw
-        // o itself cannot bind (second pass below). Render pack stages are baked into o->object: no dispatch gate.
         const ExecObject *kept_spec = NULL;
-        if (spec && (__builtin_expect(t_wa == 2u, 0) || !xnFixedShadersOn(o->geom_bind_plan_hash, 1) ||
-                     !xnPackAllowsSpec(d->shaderPack != nil,
-                                       o->pack_stage[0] != NULL, o->pack_stage[1] != NULL,
-                                       spec->pack_stage[0] != NULL, spec->pack_stage[1] != NULL, 1))) {
+        if (spec && (__builtin_expect(t_wa == 2u, 0) || !xnFixedShadersOn(o->geom_bind_plan_hash, 1))) {
           kept_spec = spec;
           spec = NULL;
         }
@@ -9079,11 +9032,11 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
               geom_ok = 0;
             } else {
               if (spec_has_geom) {
-                geom_spec = msc_bind_stage(d, spec, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL, NULL);
+                geom_spec = msc_bind_stage(d, spec, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL);
                 if (geom_spec) { d->classVsHits++; }
                 else { d->classVsMisses++; }
               }
-              geom_ok = geom_spec || msc_bind_stage(d, o, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL, NULL);
+              geom_ok = geom_spec || msc_bind_stage(d, o, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL);
             }
             ok_draw = geom_ok;
           }
@@ -9119,25 +9072,21 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           if (ok_draw && o->msc_abi) {
             ps_tried = 1;
             if (spec_has_ps && (!spec_has_geom || geom_spec)) {
-              ps_spec = msc_bind_stage(d, spec, b, &b->pixel, 1, s, NULL, coverage, ft_msc, &fb_reason, NULL, NULL);
+              ps_spec = msc_bind_stage(d, spec, b, &b->pixel, 1, s, NULL, coverage, ft_msc, &fb_reason, NULL);
               if (ps_spec) { d->classPsHits++; }
               else { d->classPsMisses++; }
             }
             if (spec_has_geom && geom_spec && spec_has_ps && !ps_spec) {
               // PS missed spec; rebind geometry for base PSO o so both stages match o->object.
               geom_spec = 0;
-              geom_ok = msc_bind_stage(d, o, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL, NULL);
+              geom_ok = msc_bind_stage(d, o, b, &b->geometry, 0, s, ge, geom_args, vt_msc, &fb_reason, NULL);
               ok_draw = geom_ok;
             }
             if (ok_draw) {
-              ok_draw = ps_spec || msc_bind_stage(d, o, b, &b->pixel, 1, s, NULL, coverage, ft_msc, &fb_reason, NULL, NULL);
+              ok_draw = ps_spec || msc_bind_stage(d, o, b, &b->pixel, 1, s, NULL, coverage, ft_msc, &fb_reason, NULL);
             }
           }
-          if (ok_draw || !kept_spec ||
-              !xnPackAllowsSpec(d->shaderPack != nil,
-                                o->pack_stage[0] != NULL, o->pack_stage[1] != NULL,
-                                kept_spec->pack_stage[0] != NULL, kept_spec->pack_stage[1] != NULL,
-                                /*mandatory: o cannot bind*/ 0)) break;
+          if (ok_draw || !kept_spec) break;
           // o cannot bind this draw: retry once with the spec as the class repair, exactly as before
           d->mscLast1dUavCount = saved_1d_uav;
           spec = kept_spec;
@@ -9152,7 +9101,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
             xnAuditMscFallback(o->key32, XN_AUDIT_ST_PS, fb_reason);
           }
         }
-        if (kept_spec && kept_spec != class_tried && !too_new && ok_draw) atomic_fetch_add_explicit(&d->packKeptOverSpecGfx, 1u, memory_order_relaxed);
+        if (kept_spec && kept_spec != class_tried && !too_new && ok_draw) atomic_fetch_add_explicit(&d->heldSpecGfx, 1u, memory_order_relaxed);
         if (spec && spec == class_tried && (spec_has_geom || spec_has_ps)) xnClassSaw(&st->class_tries, geom_spec || ps_spec);   // one stage of two is still worth it
         if (!ok_draw) d->mscLast1dUavCount = saved_1d_uav;
         specialized = (spec != NULL) && (!spec_has_geom || geom_spec) && (!spec_has_ps || ps_spec) && (geom_spec || ps_spec);
@@ -9165,7 +9114,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
             else { d->mscVsFallbacks++; xnAuditMscFallback(o->key32, XN_AUDIT_ST_VS, fb_reason); }
           }
         }
-        if (!ok_draw || !o->msc_abi) env(d, b, &b->pixel, i, NULL, ft, NULL)->dispatch[0] = coverage;
+        if (!ok_draw || !o->msc_abi) pixelEnv(d, b, i, ft, coverage);
         BOOL want_geom = ok_draw && o->geom_msc_abi;
         if (!want_geom && ge == &mesh_env) env(d, b, &b->geometry, i, grid, vt, NULL);
         BOOL want_frag = ok_draw && o->msc_abi;
@@ -9212,7 +9161,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           geom_is_msc = NO;
         }
         if (frag_is_msc) { [r setArgumentTable:ft atStages:MTLRenderStageFragment]; frag_is_msc = NO; }
-        env(d, b, &b->pixel, i, NULL, ft, NULL)->dispatch[0] = coverage;
+        pixelEnv(d, b, i, ft, coverage);
         if (__builtin_expect((o->ngeom_bind_slots > 0u && o->geom_bind_slots != NULL) ||
                              (o->npixel_bind_slots > 0u && o->pixel_bind_slots != NULL), 0)) {
           ExecNbPipeState *st = (ExecNbPipeState *)o->nb_state;
@@ -9318,13 +9267,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           if (mark_sl) sl_note_render_touch(d);
         }
       }
-      if (d->shaderPack) {
-        for (unsigned k = 0; k < 2; ++k) {
-          __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)draw_pipe->pack_stage[k];
-          if (packed) atomic_fetch_add_explicit(&packed->uses, 1, memory_order_relaxed);
-          else if ((packed = (__bridge XNPackedStage *)draw_pipe->pack_row[k])) atomic_fetch_add_explicit(&packed->ours, 1, memory_order_relaxed);
-        }
-      }
       // xn_grid_layers.inc: in a pass with layers the draw takes the layered form of the pipeline it draws with (the pipeline itself, its version for one class of bindings, its
       // fallback), where that one has such a form: its triangles then go to the layers of the pass. No changed copy of the match set or of SHADER_ALT is asked for then: a copy is
       // made of the usual vertex library and names no layer (grid-layers-1: every volume program has a copy in the play's match set, and no draw went into a layer).
@@ -9348,10 +9290,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
       if (__builtin_expect(draw_log != NULL, 0)) xnDrawWith(draw_log, run_pipe, (uint8_t)(gridLayersKind(o, draw_pipe) | (run_pipe != draw_pipe->object ? 8u : 0u)));
       static const MTLPrimitiveType types[] = {0, MTLPrimitiveTypePoint, MTLPrimitiveTypeLine, MTLPrimitiveTypeLineStrip, MTLPrimitiveTypeTriangle, MTLPrimitiveTypeTriangleStrip};
       MTLPrimitiveType t = m->topology < 6 ? types[m->topology] : MTLPrimitiveTypeTriangle; MTLSize one = MTLSizeMake(1, 1, 1), g = MTLSizeMake(shape->group[0], shape->group[1], shape->group[2]);
-      if (mesh && d->shaderPack && draw_pipe->pack_stage[0]) {
-        __unsafe_unretained XNPackedStage *mp = (__bridge XNPackedStage *)draw_pipe->pack_stage[0];
-        if (mp->replaceGroup[0]) g = MTLSizeMake(mp->replaceGroup[0], mp->replaceGroup[1], mp->replaceGroup[2]);
-      }
       if (__builtin_expect(alt_whole, 0)) g = MTLSizeMake(alt_lanes, 1, 1);
       const uint32_t *c = x->count; COUNT(draws, 1);
       if (__builtin_expect(o->watched, 0) && (args || (c[0] && (mesh || x->instances)))) xnWatchedDraw(&d->watched[o->watched - 1], xnProf3dFrame(), args != 0, mesh ? 1 : x->instances);
@@ -12771,7 +12709,7 @@ static inline void msc_fill_dyn(const MscMemoOut *m, const MscMemoDyn *dy, uint3
       uw[108] = static_samp_base;
       uw[116] = dy->uw116;
       // The MSC heap replaces buffer 0. Mirror the environment pointers in the zeroed tail of its 64-byte compute
-      // root for native pack kernels: native RT shaders that retain translated material code also need the original
+      // root for native kernels: native RT shaders that retain translated material code also need the original
       // GpuEnv (it shares the ticket's upload lifetime).
       top[0] = up_gpu;
       if (m->glob_res) {
@@ -13896,41 +13834,6 @@ static inline int msc_get_slot_vsharp(const ExecNbCtx *nbc, const ExecBind *b, c
   const ExecBindSlot *bs = &stage_slots[bp_slot];
   return execNbReadGuestDesc(nbc, b, sb, s, bs->user_word, bs->first_byte, out_w, 4u);
 }
-static inline BOOL msc_pack_guard_match(__unsafe_unretained ExecMetal *d, RowPackCacheEnt *cache, XNPackedStage *guard, uint32_t slot, uint32_t row,
-                                        const ExecObject *vo, uint64_t bind_id, BOOL is_uav) {
-  if (slot >= guard->count || !guard->slots[slot].format) return NO;
-  if (!vo || !bind_id || row == 0u || row >= d->c.view_rows) return NO;
-  const uint32_t rk = (row << 1) | (is_uav ? 1u : 0u);
-  const uint64_t ep = atomic_load_explicit(&d->rowGuardGen, memory_order_acquire);
-  RowPackCacheEnt *ce = &cache[(bind_id ^ ((uint64_t)rk * 2654435761ull)) & (kRowPackCacheSize - 1u)];
-  if (__builtin_expect(ep != 0ull && ce->epoch == ep && ce->res_id == bind_id && ce->row_key == rk, 1)) {
-    return ce->format == guard->slots[slot].format && ce->width == guard->slots[slot].width &&
-           ce->height == guard->slots[slot].height && ce->levels == guard->slots[slot].levels;
-  }
-  uint32_t fmt = 0u, w = 0u, h = 0u, lv = 0u;
-  [d->lock lock];
-  const uint64_t lock_ep = atomic_load_explicit(&d->rowGuardGen, memory_order_acquire);
-  id<MTLTexture> tex = (__bridge id<MTLTexture>)vo->object;
-  if (!is_uav && tex.gpuResourceID._impl != bind_id && d->rowSwiz)
-    tex = (__bridge id<MTLTexture>)d->rowSwiz[row];
-  if (tex && tex.gpuResourceID._impl == bind_id &&
-      tex.textureType == MTLTextureType2D && tex.arrayLength == 1 && tex.sampleCount == 1) {
-    fmt = (uint32_t)tex.pixelFormat;
-    w = (uint32_t)tex.width;
-    h = (uint32_t)tex.height;
-    lv = (uint32_t)tex.mipmapLevelCount;
-  }
-  [d->lock unlock];
-  ce->res_id = bind_id;
-  ce->row_key = rk;
-  ce->format = fmt;
-  ce->width = w;
-  ce->height = h;
-  ce->levels = lv;
-  ce->epoch = lock_ep;
-  return fmt == guard->slots[slot].format && w == guard->slots[slot].width &&
-         h == guard->slots[slot].height && lv == guard->slots[slot].levels;
-}
 static void bd_coll_nb(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const ExecObject *o, const ExecBind *b, const ExecStageData *sb,
                        const ExecStream *s, const ExecBindSlot *slots, uint32_t n,
                        const uint32_t (*raw_v)[4], const uint8_t *raw_v_ok, uint32_t raw_v_cap, BOOL widen_reads) {
@@ -13967,9 +13870,8 @@ static void bd_coll_nb(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const ExecO
         if ((w[0] | w[1] | w[2] | w[3]) == 0u) break;   // the null buffer
         const uint32_t oob = (w[3] >> 28) & 3u, swiz = w[1] >> 31, add_lane = (w[3] >> 23) & 1u;
         const uint32_t stride = (w[1] >> 16) & 0x3fffu;
-        const BOOL idxen_only = (bs->flags & XN_PACK_BIND_F_IDXEN_ONLY) != 0u;
         const BOOL bounded = !swiz && !add_lane &&
-                             (oob == 0u || (oob == 1u && idxen_only && stride != 0u) || (oob == 3u && stride == 0u));
+                             (oob == 0u || (oob == 3u && stride == 0u));
         bd_coll_vbuf(d, a, bounded ? w : NULL, 0ull, bw);
         break;
       }
@@ -14038,7 +13940,7 @@ static inline void msc_note_vbuf(__unsafe_unretained ExecMetal *d, MscMemoRec *R
 static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                                const ExecStageData *sb, int stage,
                                const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
-                               __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape,
+                               __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts,
                                MscMemoRec *R) {
   const int geom = stage == 0, is_pixel = stage == 1;
   XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // the title dispatch's access collector (else NULL)
@@ -14116,11 +14018,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
   mo->n_vsb = 0u;
 
   uint32_t nres = abi->n_res_heap;
-  // packed stages live in d->shaderPack's immutable table (set once at create): no retain needed here or below.
-  __unsafe_unretained XNPackedStage *guard = pack_shape ? (__bridge XNPackedStage *)o->pack_stage[0] : nil;
-  uint32_t matched_textures = 0;
-  if (guard && !guard->count) guard = nil;
-  if (R && guard) R->ep_flags |= MSC_MEMO_EF_GUARD;
   uint32_t nsamp = abi->n_samp_heap;
   // Check the resolved snapshot before reserving global heap ranges or
   // touching UAV bookkeeping. A retry binds the general ABI from scratch.
@@ -14411,10 +14308,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
         }
         uint64_t bind_id = sl->address_or_read_id;
-        if (guard) {
-          matched_textures += msc_pack_guard_match(d, d->rowPackCache, guard, i, row, vo, bind_id, NO);
-        }
-        if (tv_id) bind_id = tv_id;   // after the pack guard, which matches the row's own texture
+        if (tv_id) bind_id = tv_id;
         if (want_ty == MTLTextureType1D || want_ty == MTLTextureType1DArray) {
           // memoizable. The 1D mirrors (mscRow2d / mscRow2dSwiz) are rowVer-bracketed by their only
           // writers (msc_setup / clear_1d_row_locked), the row's version is recorded before they are read, and the
@@ -14498,7 +14392,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           // is not uint: e.g. RG32Float row 4437), and a DX_ATOM_U64 entry has no other use (exec_msc_typeview.h), so
           // bind the sink: observably the legacy skip. Bookkeeping as the native DX_ATOM_U64 bind (and as LS notes the
           // legacy route's static UAV rows): the slot's row, if any, is a written UAV row (over-approximation: safe).
-          // No pack guard match: a pack expecting this slot sees a shape mismatch and the stock MSC stage runs.
           memo_rec_byp(R, MSC_MEMO_BYP_SINK);
           id<MTLTexture> sk = msc_atom64_sink(d);
           if (!sk) { MSC_FAIL(8u); break; }
@@ -14628,9 +14521,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
               sl_note_render_touch(d);
             }
           }
-          if (guard) {
-            matched_textures += msc_pack_guard_match(d, d->rowPackCache, guard, i, row, wo, sl->write_or_compare_id, YES);
-          }
           if (re->atomic_u32 == XN_ATOM_U64) {
             // RWTexture2D<uint64_t> (air.atomic_{max,min}_explicit_texture_2d.u.v4i64) runs on the row's write
             // texture, whose gpuResourceID goes in the heap below as for any UAV: it must be an RG32Uint view over
@@ -14682,7 +14572,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           break;
         }
         uint64_t bind_id = sl->write_or_compare_id;
-        if (fv_bind) bind_id = fv_bind;   // after the pack guard, which matches the row's own texture
+        if (fv_bind) bind_id = fv_bind;
         if (want_ty == MTLTextureType1D || want_ty == MTLTextureType1DArray) {
           // mscLast1dUav (the per-compute-bind dedup list) is not replayable. : such stages are bypassed
           // statically (MscBindPlan.static_byp) before the lookup; this catches anything the plan did not see.
@@ -14932,13 +14822,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     execNbRecordMscTbFacts(facts_key, n_stage_slots, &cfacts);
   }
   if (out_facts) *out_facts = cfacts;
-  if (guard) {
-    *pack_shape = matched_textures == guard->textures;
-    for (uint32_t i = 0; i < guard->count; ++i) {
-      uint32_t bytes = guard->slots[i].bytes;
-      if (bytes && (!rheap[i].gpuVA || rheap[i].metadata != bytes)) *pack_shape = NO;
-    }
-  }
   if (R) {   // what this bind bound (msc_memo_store copies it into the entry)
     mo->rheap_cpu = (uint8_t *)rheap;
     mo->sheap_cpu = (uint8_t *)sheap;
@@ -14957,8 +14840,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     mo->nsamp = nsamp;
     mo->n_uav = n_uav_tmp;
     mo->nslots = n_stage_slots;
-    mo->has_guard = guard ? 1u : 0u;
-    mo->pack_shape = (guard && *pack_shape) ? 1u : 0u;
     mo->needs_1d = (uint8_t)needs_1d;
     mo->dyn = dy;
   }
@@ -15044,7 +14925,7 @@ static void msc_memo_plan_vol(MscBindPlan *np, const DxilAbi *abi, const ExecBin
     np->nvcb = 0u;
   }
 }
-// A lookup keys the bind by everything that selects its code path (pipeline, ABI, slots, pack, heaps, the referenced
+// A lookup keys the bind by everything that selects its code path (pipeline, ABI, slots, heaps, the referenced
 // root user words, stage, queue, shape flags). A valid entry (same ticket, every observed row version / epoch / live
 // handle unchanged, descriptor ranges clear of new unretired GPU writes) is rebound as-is (pure: same dynamic inputs
 // and user words) or re-applied into fresh pieces (patch), then its side-effect log is replayed with every gate live.
@@ -15133,8 +15014,6 @@ static const MscBindPlan *msc_memo_plan(const ExecObject *o, int stage, const Dx
     msc_memo_plan_vol(np, abi, slots, nslots);
     np->quick = (uint8_t)(1u + qb_plan_why(o, stage, np, abi, slots, nslots));
     if (stage == 0) msc_memo_plan_kin(np, abi, slots, nslots);
-    __unsafe_unretained XNPackedStage *pk = stage == 2 ? (__bridge XNPackedStage *)o->pack_stage[0] : nil;   // set before the object is published
-    for (uint32_t i = 0; pk && i < pk->count; i++) np->pack_bytes |= pk->slots[i].bytes != 0u;
     void *exp = NULL;
     if (__atomic_compare_exchange_n(pp, &exp, (void *)np, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
       p = np;
@@ -15149,8 +15028,7 @@ static const MscBindPlan *msc_memo_plan(const ExecObject *o, int stage, const Dx
 // act: the referenced root words' actual values.
 static int msc_memo_key(__unsafe_unretained ExecMetal *d, MscMemoKey *k, uint32_t *act, const MscBindPlan *p, const ExecObject *o,
                         const DxilAbi *abi, const ExecBindSlot *slots, const ExecBind *b, const ExecStageData *sb,
-                        const ExecStream *s, int stage, const gpuEnv *ce, uint64_t stage_args, const XnBdAcc *bdc,
-                        const BOOL *pack_shape) {
+                        const ExecStream *s, int stage, const gpuEnv *ce, uint64_t stage_args, const XnBdAcc *bdc) {
   if (!s->upload || sb->user_at > s->upload_bytes) return 0;
   const uint32_t *user = (const uint32_t *)((const uint8_t *)s->upload + sb->user_at);
   const uint32_t avail = (uint32_t)((s->upload_bytes - sb->user_at) / 4u);
@@ -15164,7 +15042,6 @@ static int msc_memo_key(__unsafe_unretained ExecMetal *d, MscMemoKey *k, uint32_
   k->o = o;
   k->abi = abi;
   k->slots = slots;
-  k->pack = pack_shape ? o->pack_stage[0] : NULL;
   k->view_heap = b->view_heap;
   k->sampler_heap = b->sampler_heap;
   k->key32 = o->key32;
@@ -15174,8 +15051,8 @@ static int msc_memo_key(__unsafe_unretained ExecMetal *d, MscMemoKey *k, uint32_
   k->hw = (uint8_t)d->curHw;
   k->flags = (uint8_t)((bdc ? MSC_MEMO_KF_BDC : 0u) | (stage_args ? MSC_MEMO_KF_ARGS : 0u) |
                        (ce ? MSC_MEMO_KF_CE : 0u) | ((ce && ce->reserved) ? MSC_MEMO_KF_CE_RES : 0u) |
-                       (pack_shape ? MSC_MEMO_KF_PACK : 0u));
-  (void)mscMemoKeyWords(k, p, act, MSC_MEMO_VOL);   // after flags and pack
+                       (stage == 2 ? MSC_MEMO_KF_COMPUTE : 0u));
+  (void)mscMemoKeyWords(k, p, act, MSC_MEMO_VOL);
   return 1;
 }
 // Sampled BEFORE a recorded bind reads anything (a writer bumps after its write: a store across it never matches).
@@ -15415,7 +15292,7 @@ static void msc_memo_replay(__unsafe_unretained ExecMetal *d, const MscMemoEnt *
 // a patch (never pure) whose rheap / uw[512 + res] carry the re-resolved CBs (*vol_n of them).
 static int msc_memo_apply(__unsafe_unretained ExecMetal *d, const MscMemoEnt *e, const ExecObject *o, const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args, __unsafe_unretained id<MTL4ArgumentTable> t,
-                          BOOL *pack_shape, XnBdAcc *bdc, const uint32_t *act, uint32_t diff, int kin, int *pure_out,
+                          XnBdAcc *bdc, const uint32_t *act, uint32_t diff, int kin, int *pure_out,
                           int *vol_abort, uint32_t *vol_n) {   // *vol_abort 2: a kin that names another texture or sampler
   const MscMemoOut *m = &e->out;
   MscMemoVolOut vo[MSC_MEMO_MAX_KIN];
@@ -15480,7 +15357,6 @@ static int msc_memo_apply(__unsafe_unretained ExecMetal *d, const MscMemoEnt *e,
   msc_memo_replay(d, e, o, stage, bdc, vo, nvo);
   if (stage == 2) d->mscLast1dUavCount = 0u;
   d->mscNeeds1dSync = m->needs_1d;
-  if (m->has_guard && pack_shape) *pack_shape = m->pack_shape ? YES : NO;
   [t setAddress:rg atIndex:0];
   [t setAddress:sg atIndex:1];
   [t setAddress:tg atIndex:2];
@@ -15529,7 +15405,7 @@ static int msc_memo_store(__unsafe_unretained ExecMetal *d, MscMemoRec *R, const
   e->live = live;
   e->log = log;
   e->out = R->out;
-  e->same_w = plan->kin_ok && !(k->flags & MSC_MEMO_KF_PACK)
+  e->same_w = plan->kin_ok && !(k->flags & MSC_MEMO_KF_COMPUTE)
                   ? msc_memo_kin_words(d, plan, k, act) : NULL;
   mscMemoKinNote(T, e);
   mscMemoFamNote(T, e);
@@ -15562,18 +15438,18 @@ static int msc_memo_verify_cmp(__unsafe_unretained ExecMetal *d, const MscMemoEn
 }
 // `set BIND_CHECK 1`: a would-be hit binds fresh (with a recorder) instead, and the memo's predicted image (the
 // entry re-applied with the fresh dynamic inputs and the fresh pieces' addresses) must equal it bit for bit, as must
-// the replay log, the pack shape and the 1D flag; the fresh dependencies must be a subset of the entry's. The fresh
+// the replay log, and the 1D flag; the fresh dependencies must be a subset of the entry's. The fresh
 // bind is the one that runs; the entry is not re-stored.
 // with diff != 0 the prediction includes the CB re-resolve (into the scratch image, after msc_fill_dyn); a
 // re-resolve abort counts vol_abort (the hit would have bound fresh), never vbad.
 static int msc_memo_verify(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, const ExecObject *o, const ExecBind *b, const ExecStageData *sb,
                            int stage, const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
-                           id<MTL4ArgumentTable> t, uint32_t *fb_reason, BOOL *pack_shape, const uint32_t *act,
+                           id<MTL4ArgumentTable> t, uint32_t *fb_reason, const uint32_t *act,
                            uint32_t diff, int kin) {
   mscMemoStatAdd(&g_msc_memo_stats.vcmp, 1u);
   MscMemoRec *R = d->memoRec;
   memo_rec_reset(R, d);
-  const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, pack_shape, R);
+  const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, R);
   const MscMemoOut *m = &e->out, *f = &R->out;
   if (!ok) { msc_memo_verify_bad(d, e, "bind", 0ull, *fb_reason, "fresh_failed"); return 0; }
   if (R->byp >= 0) { msc_memo_verify_bad(d, e, "bind", 0ull, (uint64_t)R->byp, "fresh_bypassed"); return ok; }
@@ -15618,11 +15494,6 @@ static int msc_memo_verify(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, cons
   if (!bad && sbz) bad = msc_memo_verify_cmp(d, e, "sheap", sp, f->sheap_cpu, sbz);
   if (!bad && tb) bad = msc_memo_verify_cmp(d, e, "top", tp, f->top_cpu, tb);
   if (!bad && uw) bad = msc_memo_verify_cmp(d, e, "uw", up, (const uint8_t *)f->uw_cpu, m->ubytes);
-  if (!bad && m->has_guard != f->has_guard) { msc_memo_verify_bad(d, e, "pack", m->has_guard, f->has_guard, "guard"); bad = 1; }
-  if (!bad && m->has_guard && m->pack_shape != f->pack_shape) {
-    msc_memo_verify_bad(d, e, "pack", m->pack_shape, f->pack_shape, "shape");
-    bad = 1;
-  }
   if (!bad && m->needs_1d != f->needs_1d) { msc_memo_verify_bad(d, e, "needs_1d", m->needs_1d, f->needs_1d, "flag"); bad = 1; }
   const uint32_t fl = mscMemoLogLen(&R->log);
   if (!bad && !mscMemoLogSame(e->log, e->log_len, R->logbuf, fl, vo, nvo)) {
@@ -15702,7 +15573,7 @@ static BOOL works_collects(__unsafe_unretained ExecMetal *d, const ExecStream *s
 }
 static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b, const ExecStageData *sb, int stage,
                          const ExecStream *s, const gpuEnv *ce, uint64_t stage_args, __unsafe_unretained id<MTL4ArgumentTable> t,
-                         uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape) {
+                         uint32_t *fb_reason, VariantProof *out_facts) {
   MscMemoStats *S = &g_msc_memo_stats;
   mscMemoStatAdd(&S->lookups, 1u);
   // every 1,024th bind reaching the hook is timed (bypasses too), from the top: plan + key + lookup included.
@@ -15724,12 +15595,12 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
       byp = MSC_MEMO_BYP_CAP;
     else if (plan->static_byp != 0xffu)   // never storable: skip the key, hash, epochs and recorder
       byp = plan->static_byp;
-    else if (!msc_memo_key(d, &key, act, plan, o, abi, slots, b, sb, s, stage, ce, stage_args, bdc, pack_shape))
+    else if (!msc_memo_key(d, &key, act, plan, o, abi, slots, b, sb, s, stage, ce, stage_args, bdc))
       byp = MSC_MEMO_BYP_CAP;
   }
   if (byp >= 0) {
     mscMemoStatAdd(&S->byp[byp], 1u);
-    const int r = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts, pack_shape, NULL);
+    const int r = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts, NULL);
     if (timed) msc_memo_time(d, &S->byp_ns, &S->byp_n, t0);
     return r;
   }
@@ -15753,10 +15624,10 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
   }
   if (why == MSC_MEMO_OK) {
     if (__atomic_load_n(&g_xn_bind_check, __ATOMIC_RELAXED) == 1u)
-      return msc_memo_verify(d, e, o, b, sb, stage, s, ce, stage_args, t, fb_reason, pack_shape, act, diff, kin);
+      return msc_memo_verify(d, e, o, b, sb, stage, s, ce, stage_args, t, fb_reason, act, diff, kin);
     int pure = 0, vol_abort = 0;
     uint32_t vol_n = 0u;
-    if (msc_memo_apply(d, e, o, sb, stage, s, ce, stage_args, t, pack_shape, bdc, act, diff, kin, &pure, &vol_abort,
+    if (msc_memo_apply(d, e, o, sb, stage, s, ce, stage_args, t, bdc, act, diff, kin, &pure, &vol_abort,
                        &vol_n)) {
       mscMemoStatAdd(pure ? &S->hit_pure : &S->hit_patch, 1u);
       mscMemoStatAdd(&S->saved_slots, e->out.nslots);
@@ -15770,7 +15641,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
     }
     if (!vol_abort) {
       mscMemoStatAdd(&S->byp[MSC_MEMO_BYP_CAP], 1u);   // upload exhausted: a plain bind reports it
-      const int r = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, pack_shape, NULL);
+      const int r = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, NULL);
       if (timed) msc_memo_time(d, &S->byp_ns, &S->byp_n, t0);
       return r;
     }
@@ -15790,7 +15661,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
   MscMemoRec *R = d->memoRec;
   memo_rec_reset(R, d);
   R->ep_flags = plan->ep_static;
-  const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, pack_shape, R);
+  const int ok = msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, NULL, R);
   if (!ok) {
     mscMemoStatAdd(&S->byp[MSC_MEMO_BYP_FAIL], 1u);
   } else if (R->byp >= 0) {
@@ -15815,7 +15686,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
 static int msc_bind_stage_of(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                           const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
-                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape) {
+                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts) {
   const int geom = stage == 0, is_pixel = stage == 1;
   XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // the title dispatch's access collector (else NULL)
   if (bdc) xn_bd_acc_clear(bdc);
@@ -15839,17 +15710,17 @@ static int msc_bind_stage_of(__unsafe_unretained ExecMetal *d, const ExecObject 
   }
   const uint32_t quick = __atomic_load_n(&g_xn_quick_bind, __ATOMIC_RELAXED);
   if (quick && !out_facts && d->bindMemoMode) {
-    const int r = qb_bind(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, pack_shape, bdc, quick);
+    const int r = qb_bind(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, bdc, quick);
     if (r >= 0) return r;
   }
   if (!d->bindMemoMode)
-    return msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts, pack_shape, NULL);
-  return msc_memo_bind(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts, pack_shape);
+    return msc_bind_stage_core(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts, NULL);
+  return msc_memo_bind(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, out_facts);
 }
 static int msc_bind_stage(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                           const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
-                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape) {
+                          __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts) {
   d->leftKey = o->key32; d->leftStage = (uint32_t)stage;
   // XNATIVE_LEARN_FACTS: 14 binds of every stage in its general form, at tickets 1, 2, 4, 8 ... apart, are made the long way and noted. A stage whose version with
   // fixed formats holds is not bound here in its general form; when it fails, this is where the bind that contradicts it is seen.
@@ -15858,7 +15729,7 @@ static int msc_bind_stage(__unsafe_unretained ExecMetal *d, const ExecObject *o,
   const int learn = __builtin_expect(__atomic_load_n(&g_xn_learn, __ATOMIC_RELAXED) != 0u, 0) && !out_facts && lo->learn[stage].n < 14u &&
                     (int32_t)((uint32_t)d->f->ticket - lo->learn[stage].next) >= 0 && !(((const DxilAbi *)(stage ? o->msc_abi : o->geom_msc_abi))->flags & DXIL_ABI_F_SLOT_CLASSES);
   if (learn) memset(&seen, 0, sizeof seen);
-  const int ok = msc_bind_stage_of(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, learn ? &seen : out_facts, pack_shape);
+  const int ok = msc_bind_stage_of(d, o, b, sb, stage, s, ce, stage_args, t, fb_reason, learn ? &seen : out_facts);
   if (learn && ok) {
     lo->learn[stage].next = (uint32_t)d->f->ticket + (1u << lo->learn[stage].n++);
     const uint32_t ns = stage == 0 ? o->ngeom_bind_slots : stage == 1 ? o->npixel_bind_slots : o->nbind_slots;
@@ -15918,7 +15789,7 @@ static void msc_ps_miss_print(const XnPsMissTab *t) {
 // / UAVs (DXIL_ABI_F_HAS_1D_*, mscNeeds1dSync, mscLast1dUavCount) no longer make the set inexact: the collector keys
 // 1D views by their storage root (bd_coll_tex has the proof); a bind that fails on them is not MSC (INEX_FB).
 static void bd_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecDispatch *x, const ExecObject *o, const ExecObject *uo, int ran_msc,
-                            int ran_nb, BOOL pack_runs, const XnBdAcc *coll, XnBdAcc *a) {
+                            int ran_nb, const XnBdAcc *coll, XnBdAcc *a) {
   // bd_coll_nb collected the slot table of an NB_EXACT pipeline (no MSC ABI by construction).
   if (ran_nb && !ran_msc && !coll->inexact) {
     xn_bd_acc_copy(a, coll);   // header + live elements, not the 2 KB struct
@@ -15930,14 +15801,8 @@ static void bd_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecDispatch
   uint32_t af = (oa && ua) ? (oa->flags | ua->flags) : 0u;
   int glob_bad = 0;
   if (oa && ua) {
-    __unsafe_unretained const XNPackedStage *packed = (pack_runs && uo && uo->pack_stage[0]) ? (__bridge XNPackedStage *)uo->pack_stage[0] : nil;
-    const int pack_ro = (packed && packed->globalRoProven) ? 1 : 0;
     const int abi_may_write = xn_abi_global_may_write(oa->flags) || xn_abi_global_may_write(ua->flags);
-    if (pack_runs && (af & DXIL_ABI_F_GLOBAL_HEAP) && !pack_ro) {
-      // Unverified packed GLOBAL_HEAP CS (e.g. WL 581) bypasses gpuc write analysis: fail closed.
-      af = (af | DXIL_ABI_F_GLOBAL_WRITE) & ~DXIL_ABI_F_GLOBAL_RO_PROVEN;
-    }
-    glob_bad = xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, abi_may_write, pack_runs ? 1 : 0, pack_ro, 1);
+    glob_bad = xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, abi_may_write, 1);
   }
   if (!ran_msc || !oa || !ua || glob_bad || coll->inexact) {
     const BOOL bound = ran_msc && oa && ua;   // coll is valid only after a successful bind
@@ -16062,19 +15927,12 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   if (__builtin_expect(o->rt_shader != 0u, 0) && xnAlarmPlant("ray_table")) ce->reserved = 0;
   XnBdAcc bd_coll;   // msc_bind_stage's collector (valid only after a successful bind with bdColl set)
   const ExecObject *use_o = o;
-  PackRunMemo pm;
-  pm.n = 0u;
-  BOOL pack_shape = NO;
   int ran_msc = 0;
   void *const road = __builtin_expect(__atomic_load_n(&g_xn_smooth_road, __ATOMIC_RELAXED) != 0u, 0) && o->msc_abi ? road_form(o) : NULL;   // xn_road_form.inc
   int ran_nb = 0;   // bd_coll holds the exact route=nb access set (bd_coll_nb)
   uint32_t pp_fb_reason = 0u;
   if (__builtin_expect(o->msc_abi != NULL, 0)) {
     ExecNbPipeState *st = (ExecNbPipeState *)o->nb_state;
-    // an optional class spec has no pack stage (its stock/ABI digests differ), so promoting it would silently
-    // drop o's packed CS. While o's pack row would run for this dispatch, bind o first and keep the spec only as the
-    // class repair for a dispatch o itself cannot bind (kept_so below).
-    const BOOL pack_base = pack_cs_runs_memo(&pm, d, o, ind, n, clamped_args, YES);
     const ExecObject *kept_so = NULL;
     if (st) execNbLook(st, g_ready_pic);   // before the version is read, as for a draw
     const ExecHandle sh_cs1 = (st && atomic_load_explicit(&st->spec_ready, memory_order_acquire) != 0u)
@@ -16084,9 +15942,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       if (__builtin_expect(road != NULL, 0)) kept_so = so && so->object && so->msc_abi ? so : NULL;   // the road form reads the general form's arguments
       else if (so && so->object && so->msc_abi) {
         const BOOL so_is_opt_cls = (((const DxilAbi *)so->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES) != 0u;
-        if ((!t_bl.bytes || so->lists) && (!so_is_opt_cls || xnFixedShadersOn(o->bind_plan_hash, 0)) &&
-            xnPackAllowsSpec(d->shaderPack != nil, pack_base, 0, so->pack_stage[0] != NULL, 0,
-                             so_is_opt_cls)) {
+        if ((!t_bl.bytes || so->lists) && (!so_is_opt_cls || xnFixedShadersOn(o->bind_plan_hash, 0))) {
           const int in_time = execNbSpecInTime(st, g_ready_pic);
           if (in_time && (!so_is_opt_cls || execNbClassTry(st, g_ready_pic))) {
             touch_obj(d, so);
@@ -16114,7 +15970,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     d->bdColl = bd_t ? &bd_coll : NULL;
     if (!msc_legacy_only) facts_o = use_o;
     int msc_ok = msc_legacy_only ? 0 : msc_bind_stage(d, use_o, b, &b->compute, 2, s, ce, ce_gpu, t, &fb_reason,
-                                                      want_facts ? &obs_cf : NULL, &pack_shape);
+                                                      want_facts ? &obs_cf : NULL);
     d->bdColl = NULL;
     if (!msc_legacy_only && use_o != o && (((const DxilAbi *)use_o->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)) {
       xnClassSaw(&st->class_tries, msc_ok);
@@ -16124,8 +15980,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         use_o = o;
         d->bdColl = bd_t ? &bd_coll : NULL;
         facts_o = o;
-        msc_ok = msc_bind_stage(d, o, b, &b->compute, 2, s, ce, ce_gpu, t, &fb_reason, want_facts ? &obs_cf : NULL,
-                                &pack_shape);
+        msc_ok = msc_bind_stage(d, o, b, &b->compute, 2, s, ce, ce_gpu, t, &fb_reason, want_facts ? &obs_cf : NULL);
         d->bdColl = NULL;
       } else {
         d->classCsHits++;
@@ -16133,13 +15988,12 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     }
     if (kept_so) {
       if (msc_ok) {
-        atomic_fetch_add_explicit(&d->packKeptOverSpecCs, 1u, memory_order_relaxed);
-      } else if (xnPackAllowsSpec(d->shaderPack != nil, pack_base, 0,
-                                  kept_so->pack_stage[0] != NULL, 0, /*mandatory: o cannot bind*/ 0)) {
+        atomic_fetch_add_explicit(&d->heldSpecCs, 1u, memory_order_relaxed);
+      } else {
         // o failed (e.g. a class mismatch, fb_reason 6/8): the spec is a class repair here, exactly as before
         uint32_t fb2 = 0u;
         d->bdColl = bd_t ? &bd_coll : NULL;
-        const int ok2 = msc_bind_stage(d, kept_so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL, &pack_shape);
+        const int ok2 = msc_bind_stage(d, kept_so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL);
         d->bdColl = NULL;
         if (ok2) {
           touch_obj(d, kept_so);
@@ -16150,12 +16004,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
           d->classCsMisses++;
         }
       }
-    }
-    // an optional class spec of a CS whose pack row runs here would only be refused above; do not build it.
-    if (msc_ok && st && !st->spec_disabled && !st->spec_requested && d->nbSpecReqFn &&
-        xnPackShouldSkipOptSpecReq(d->shaderPack != nil, pack_base, 0, 1u)) {
-      st->spec_disabled = 1u;
-      atomic_fetch_add_explicit(&d->packSkippedSpecReq, 1u, memory_order_relaxed);
     }
     if (msc_ok && st && !st->spec_disabled && !st->spec_requested && d->nbSpecReqFn) {
       // Keep the warmup separate from the synchronous class-repair proof in stage[0].
@@ -16201,7 +16049,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       uint32_t fbf = 0u;
       memset(&obs_cf, 0, sizeof obs_cf);
       d->bdColl = bd_t ? &bd_coll : NULL;
-      const int okf = msc_bind_stage(d, facts_o, b, &b->compute, 2, s, ce, ce_gpu, t, &fbf, &obs_cf, &pack_shape);
+      const int okf = msc_bind_stage(d, facts_o, b, &b->compute, 2, s, ce, ce_gpu, t, &fbf, &obs_cf);
       d->bdColl = NULL;
       if (okf) {
         if (facts_o != use_o) touch_obj(d, facts_o);
@@ -16240,7 +16088,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         if (so && so->object && so->msc_abi) {
           uint32_t fb2 = 0u;
           d->bdColl = bd_t ? &bd_coll : NULL;
-          const int ok2 = msc_bind_stage(d, so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL, &pack_shape);
+          const int ok2 = msc_bind_stage(d, so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL);
           d->bdColl = NULL;
           if (ok2) {
             touch_obj(d, so);
@@ -16254,41 +16102,36 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     }
     if (__builtin_expect(msc_ok && o->rt_shader != 0u, 0) && atomic_load_explicit(&g_rt_own[o->rt_shader], memory_order_relaxed) &&
         xnRtOwnMayAsk(&g_rt_own_ask[o->rt_shader], xnProf3dFrame()) && (!ind || clamped_args)) {
-      const DxilAbi *a = (const DxilAbi *)use_o->msc_abi;
-      const MTLSize pg = MTLSizeMake(a->gx ? a->gx : 1u, a->gy ? a->gy : 1u, a->gz ? a->gz : 1u);
-      if ((__atomic_load_n(&g_xn_ray_own, __ATOMIC_RELAXED) & g_rt_own_bit[o->rt_shader]) || !pack_cs_fits(d, o, use_o, ind, pg, n, pack_shape)) {
-        ExecHandle rh = o->fallback_pipe;
-        if (!rh && st) rh = atomic_load_explicit(&st->fallback_pipe, memory_order_acquire);
-        if (!rh && d->nbFallbackFn) rh = d->nbFallbackFn(d->nbHookUd, x->pipeline, NULL);
-        const ExecObject *ro = rh ? execObject(rh) : NULL;
-        if (ro && ro->object) {
-          if (st) atomic_store_explicit(&st->fallback_pipe, rh, memory_order_release);
-          msc_ok = 0;
-          fb_reason = XN_MSC_FB_RAY_PACK;
-          // The bind above succeeded and put its resource heap at buffer 0, where our own text reads its env.
-          if (!xnAlarmPlant("ray_args")) { d->csArg0 = ce_gpu; [t setAddress:ce_gpu atIndex:0]; }
-        } else {
-          XnRtOwnAsk *ask = &g_rt_own_ask[o->rt_shader];
-          xnRtOwnFailed(ask, xnProf3dFrame());
-          xnAlarmLooked(XN_ALARM_RAY_BLIND, 1);
-          xnAlarmBad(XN_ALARM_RAY_BLIND, "our own version of a ray shader could not be made", 1, "%016llx, %u times so far, asked again from frame %llu",
-                     (unsigned long long)kXnRtShaders[o->rt_shader - 1u].hash, ask->fails, (unsigned long long)ask->again);
-        }
+      ExecHandle rh = o->fallback_pipe;
+      if (!rh && st) rh = atomic_load_explicit(&st->fallback_pipe, memory_order_acquire);
+      if (!rh && d->nbFallbackFn) rh = d->nbFallbackFn(d->nbHookUd, x->pipeline, NULL);
+      const ExecObject *ro = rh ? execObject(rh) : NULL;
+      if (ro && ro->object) {
+        if (st) atomic_store_explicit(&st->fallback_pipe, rh, memory_order_release);
+        msc_ok = 0;
+        fb_reason = XN_MSC_FB_RAY_PACK;
+        // The bind above succeeded and put its resource heap at buffer 0, where our own text reads its env.
+        if (!xnAlarmPlant("ray_args")) { d->csArg0 = ce_gpu; [t setAddress:ce_gpu atIndex:0]; }
+      } else {
+        XnRtOwnAsk *ask = &g_rt_own_ask[o->rt_shader];
+        xnRtOwnFailed(ask, xnProf3dFrame());
+        xnAlarmLooked(XN_ALARM_RAY_BLIND, 1);
+        xnAlarmBad(XN_ALARM_RAY_BLIND, "our own version of a ray shader could not be made", 1, "%016llx, %u times so far, asked again from frame %llu",
+                   (unsigned long long)kXnRtShaders[o->rt_shader - 1u].hash, ask->fails, (unsigned long long)ask->again);
       }
     }
     // Which version runs and why, in the log at every change, so that an open game can prove what an arm did (RAY_OWN, SHADER_ALT, kXnRtOwn).
     if (__builtin_expect(o->rt_shader != 0u, 0) && atomic_load_explicit(&g_rt_own[o->rt_shader], memory_order_relaxed)) {
       static _Atomic uint32_t last[XN_RT_SHADERS + 1u];
-      const DxilAbi *a = (const DxilAbi *)use_o->msc_abi;
-      const uint8_t now = !msc_ok ? 1u : pack_cs_fits(d, o, use_o, ind, MTLSizeMake(a->gx ? a->gx : 1u, a->gy ? a->gy : 1u, a->gz ? a->gz : 1u), n, pack_shape) ? 2u : 3u;
-      const uint32_t row = (use_o->pack_stage[0] ? 1u : 0u) | (use_o != o ? 2u : 0u) | (sh_cs1 ? 4u : 0u) | (kept_so ? 8u : 0u) | (o->wave_split > 1u ? 16u : 0u);
+      const uint8_t now = !msc_ok ? 1u : 3u;
+      const uint32_t row = (use_o != o ? 2u : 0u) | (sh_cs1 ? 4u : 0u) | (kept_so ? 8u : 0u) | (o->wave_split > 1u ? 16u : 0u);
       const uint32_t all = 1u << 31 | (uint32_t)now << 24 | row << 16 | (cls_fb & 0xffu) << 8 | (fb_reason & 0xffu);
       if (atomic_load_explicit(&last[o->rt_shader], memory_order_relaxed) != all) {
         atomic_store_explicit(&last[o->rt_shader], all, memory_order_relaxed);
-        fprintf(stderr, "[RT_SHADER] %08x now runs %s | RAY_OWN bit %s, version with fixed formats %s%s, its bind refused for %u, bound version %s a pack row, waves split %u, last reason %u\n",
-                (unsigned)(kXnRtShaders[o->rt_shader - 1u].hash >> 32), now == 1u ? "our text" : now == 2u ? "the pack's version" : "the converter's version, blind",
+        fprintf(stderr, "[RT_SHADER] %08x now runs %s | RAY_OWN bit %s, version with fixed formats %s%s, its bind refused for %u, bound version has not a pack row, waves split %u, last reason %u\n",
+                (unsigned)(kXnRtShaders[o->rt_shader - 1u].hash >> 32), now == 1u ? "our text" : "the converter's version, blind",
                 (__atomic_load_n(&g_xn_ray_own, __ATOMIC_RELAXED) & g_rt_own_bit[o->rt_shader]) ? "set" : "clear", !sh_cs1 ? "missing" : use_o != o ? "bound" : "there",
-                kept_so ? " (kept back for the base's row)" : "", cls_fb, use_o->pack_stage[0] ? "has" : "has not", o->wave_split, fb_reason);
+                kept_so ? " (kept back for the base's row)" : "", cls_fb, o->wave_split, fb_reason);
       }
     }
     if (msc_ok) {
@@ -16393,7 +16236,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       }
     }
   }
-  if (__builtin_expect(t_bl.bytes != 0u, 0) && !(ran_msc && use_o->lists && !pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, YES))) {   // exec_boom_list.inc: only the converter's program reads the list
+  if (__builtin_expect(t_bl.bytes != 0u, 0) && !(ran_msc && use_o->lists)) {   // exec_boom_list.inc: only the converter's program reads the list
     if (bd_held) { d->slEncDirtyForDisp |= sl_enc_pre; if (sl_untr_pre) d->slEncDispUntracked = YES; }
     t_bl.refused = 1u + (ran_msc ? 0u : 1u) + (use_o->lists ? 0u : 2u) + (use_o != o ? 4u : 0u) + (pp_fb_reason << 8);   // why, for the report
     return;
@@ -16417,24 +16260,8 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         xn_bd_widen_tex_sl(&bd_coll, 0, XN_BD_WHY_INEX_GLOB, sl_active(d));
       }
     }
-    // audited nb_access slot table for route=msl packed CS shaders.
-    if (!ran_msc && !ran_nb && !d->rpEnv &&
-        pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, NO)) {
-      __unsafe_unretained const XNPackedStage *ps = (__bridge XNPackedStage *)use_o->pack_stage[0];
-      if (ps && ps->packNbMode) {
-        d->bdColl = &bd_coll;
-        bd_coll_nb(d, &bd_coll, use_o, b, &b->compute, s, ps->packSlots, ps->nPackSlots, NULL, NULL, 0u, ps->packNbMode == 2u);
-        if (ps->packNbMode == 2u) {
-          xn_bd_widen_buf(&bd_coll, 0, XN_BD_WHY_INEX_GLOB);
-          xn_bd_widen_tex_sl(&bd_coll, 0, XN_BD_WHY_INEX_GLOB, sl_active(d));
-        }
-        d->bdColl = NULL;
-        ran_nb = 1;
-      }
-    }
-    const BOOL bd_pack_runs = ran_msc && pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, YES);
     // The collected list becomes the dispatch's own list where it stands: nobody reads the collector again.
-    bd_acc_dispatch(d, x, o, use_o, ran_msc, ran_nb, bd_pack_runs, &bd_coll, &bd_coll);
+    bd_acc_dispatch(d, x, o, use_o, ran_msc, ran_nb, &bd_coll, &bd_coll);
     const MTLStages sl_cur_disp = bd_held ? (d->slEncDirtyForDisp & MTLStageDispatch) : 0;
     const BOOL sl_cur_untr = bd_held ? d->slEncDispUntracked : NO;
     if (bd_held) {
@@ -16472,11 +16299,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
                      (use_o->stage_stores & XN_STAGE_STORES_MEM) != 0u)) {
     disp_buf_note_enc(d);
   }
-  // fail closed for global barriers (and BAR_DEFER SL tracking) if this dispatch used
-  // legacy/unproven bindings (or BAR_DEFER buffer collection was off) while SharedLinear textures exist. A GLOBAL_HEAP
-  // CS proven strictly read-only on the global heap (DXIL_ABI_F_GLOBAL_RO_PROVEN && !DXIL_ABI_F_GLOBAL_WRITE, and
-  // packed->globalRoProven when a packed variant runs) cannot write SL via global heap (static slots were already
-  // checked in msc_bind_stage, and WAR is already tracked via buf_r_all/tex_r_all in BAR_DEFER and CULL_OVERLAP).
+  // Track possible writes through the global heap when shared linear textures exist.
   if ((((d->slEncDirtyForDisp & d->slEncDirtyForBlit & d->slEncDirtyForRender) & MTLStageDispatch) == 0 ||
        !d->slEncDispUntracked) && sl_active(d)) {
     if (!bd_t || (!ran_msc && !ran_nb)) {
@@ -16485,11 +16308,8 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       const DxilAbi *oa = (o && o->msc_abi && o->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)o->msc_abi : NULL;
       const DxilAbi *ua = (use_o && use_o->msc_abi && use_o->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)use_o->msc_abi : NULL;
       if (oa && ua && ((oa->flags | ua->flags) & DXIL_ABI_F_GLOBAL_HEAP)) {
-        const BOOL pack_runs_sl = pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, YES);
-        __unsafe_unretained const XNPackedStage *pk = (pack_runs_sl && use_o->pack_stage[0]) ? (__bridge XNPackedStage *)use_o->pack_stage[0] : nil;
-        const int pack_ro = (pk && pk->globalRoProven) ? 1 : 0;
         const int abi_may_wr = xn_abi_global_may_write(oa->flags) || xn_abi_global_may_write(ua->flags);
-        if ((pack_runs_sl && !pack_ro) || abi_may_wr != 0)
+        if (abi_may_wr != 0)
           sl_note_disp_touch_untracked(d);
       }
     }
@@ -16502,50 +16322,35 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   if (ran_msc) {
     msc_sync_1d_to_2d(d, e);
   }
-  // Check the final bound variant, including native-bind specializations.
   id<MTLComputePipelineState> pso = (__bridge id<MTLComputePipelineState>)use_o->object;
-  if (d->shaderPack && use_o->pack_stage[0] && (!ind || clamped_args)) {
-    __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)use_o->pack_stage[0];
-    if (pack_cs_fits(d, o, use_o, ind, g, n, pack_shape)) {
-      pso = (__bridge id<MTLComputePipelineState>)use_o->state;
-      if (packed->replaceGroup[0]) g = MTLSizeMake(packed->replaceGroup[0], packed->replaceGroup[1], packed->replaceGroup[2]);
-      atomic_fetch_add_explicit(&packed->uses, 1, memory_order_relaxed);
-    } else {
-      atomic_fetch_add_explicit(&d->shaderPack->fallbacks, 1, memory_order_relaxed);
-      xnPackDispatchRefused(packed, packed->rtVertices && !d->rt, ind, g, n, o->wave_split);
-    }
-  }
-  if (d->shaderPack && use_o->pack_row[0] && (!ind || clamped_args) && pso == (__bridge id<MTLComputePipelineState>)use_o->object)
-    atomic_fetch_add_explicit(&((__bridge XNPackedStage *)use_o->pack_row[0])->ours, 1, memory_order_relaxed);
   if (__builtin_expect(o->rt_shader != 0u, 0) && (!ind || clamped_args))
-    rt_shader_note(d, o->rt_shader, pso != (__bridge id<MTLComputePipelineState>)use_o->object,
+    rt_shader_note(d, o->rt_shader,
                    use_o != o && !ran_msc && atomic_load_explicit(&g_rt_own[o->rt_shader], memory_order_relaxed), ce->reserved, ind, s, b);
   if (__builtin_expect(o->rt_shader != 0u && !ran_msc && d->csArg0 != ce_gpu, 0))
     xnAlarmBad(XN_ALARM_RAY_BLIND, "our own text would read a converter heap as its env", 1, "%016llx", (unsigned long long)kXnRtShaders[o->rt_shader - 1u].hash);
-  const BOOL ran_pack = pso != (__bridge id<MTLComputePipelineState>)use_o->object;
   void *const usual_pso = (__bridge void *)pso;
   // exec_form_facts.h: a copy that takes something for granted about the game's buffers only runs where that holds.
   XnFormRow *const form = o->form;
   const uint32_t form_mode = __builtin_expect(form != NULL, 0) ? __atomic_load_n(&g_xn_form_facts, __ATOMIC_RELAXED) : 0u;
   if (!form_mode || form_may(d, form, b, &b->compute, s, form_mode))
-    pso = (__bridge id<MTLComputePipelineState>)xnFormPick(usual_pso, shader_alt_pick(usual_pso, use_o->shader_alt[ran_pack], 1u),
-      form_mode ? atomic_load_explicit(&((ExecObject *)use_o)->second_form, memory_order_acquire) : NULL, form_mode, 1, ran_pack);
+    pso = (__bridge id<MTLComputePipelineState>)xnFormPick(usual_pso, shader_alt_pick(usual_pso, use_o->shader_alt[0], 1u),
+      form_mode ? atomic_load_explicit(&((ExecObject *)use_o)->second_form, memory_order_acquire) : NULL, form_mode, 1);
   if (form_mode && (__bridge void *)pso != usual_pso) {
     atomic_fetch_add_explicit(&form->ran, 1u, memory_order_relaxed);
     if ((__bridge void *)pso == atomic_load_explicit(&((ExecObject *)use_o)->second_form, memory_order_acquire)) atomic_fetch_add_explicit(&form->second, 1u, memory_order_relaxed);
   }
   if (__builtin_expect(road != NULL, 0)) {
-    const BOOL fits = ran_msc && use_o == o && !ran_pack;
+    const BOOL fits = ran_msc && use_o == o;
     if (fits) pso = (__bridge id<MTLComputePipelineState>)road;
     atomic_fetch_add_explicit(fits ? &g_road_ran : &g_road_late, 1, memory_order_relaxed);
   }
-  const uint32_t alt_group = shader_alt_lanes((__bridge void *)pso, usual_pso, use_o->shader_alt[ran_pack]);
+  const uint32_t alt_group = shader_alt_lanes((__bridge void *)pso, usual_pso, use_o->shader_alt[0]);
   if (__builtin_expect(alt_group != 0u, 0)) g = MTLSizeMake(alt_group & 255u, alt_group >> 8 & 255u, alt_group >> 16 & 255u);
   set_compute_pipe(d, e, pso);
   if ((d->curHw == 1u || o->part || g_xn_stall_look) && (!ind || clamped_args)) hn_note(s, x, o, b, d->f->ticket, op, ind != 0, t_bl.bytes);   // exec_hang_names.inc
   uint32_t hm = UINT32_MAX;   // exec_hang_marks.inc
   if (__builtin_expect(o->hang_mark && g_xn_hang_marks, 0) && (!ind || clamped_args)) {
-    const HmJob j = {.op = op, .pipe = x->pipeline, .nth = td->ndisps, .size = {c[0], c[1], c[2]}, .shader = o->hang_mark, .ind = ind != 0, .form = (__bridge void *)pso != usual_pso ? 2u : ran_pack ? 1u : 0u};
+    const HmJob j = {.op = op, .pipe = x->pipeline, .nth = td->ndisps, .size = {c[0], c[1], c[2]}, .shader = o->hang_mark, .ind = ind != 0, .form = (__bridge void *)pso != usual_pso ? 2u : 0u};
     hm = hm_begin(d, e, &j, ind ? x->args_va : 0ull);
   }
   if (ind) {
@@ -16775,13 +16580,11 @@ static inline void co_buf_r_nonalias_or_widen(__unsafe_unretained ExecMetal *d, 
   xn_acc_buf_r(a, va, va + bytes);
 }
 // Sound per-stage read collector for graphics render passes.
-// Only narrows buf_r_all / tex_r_all when provably sound; fails closed on bindless / vertex-fetch / pack / unknown.
 static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const ExecNbCtx *nbc, const ExecBind *b,
                              const ExecStageData *sb, const ExecStream *s, const ExecObject *po,
                              int is_pixel, BOOL wimg) {
   if (a->buf_r_all && a->tex_r_all) return;
   const int stage_absent = is_pixel ? (po->ps_absent != 0u ? 1 : 0) : 0;
-  const int has_pack = (d->shaderPack && po->pack_stage[is_pixel ? 1 : 0] != NULL) ? 1 : 0;
   const DxilAbi *abi = is_pixel
       ? ((po->msc_abi && po->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)po->msc_abi : NULL)
       : ((po->geom_msc_abi && po->geom_msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)po->geom_msc_abi : NULL);
@@ -16790,7 +16593,7 @@ static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const E
   const uint32_t st_stores = is_pixel ? po->ps_stage_stores : po->geom_stage_stores;
   uint8_t br_all = 1u, tr_all = 1u;
   const uint32_t pol = xnCoGfxStageReadPolicy(
-      stage_absent, b != NULL ? 1 : 0, has_pack, (d->rpEnv) ? 1 : 0,
+      stage_absent, b != NULL ? 1 : 0, (d->rpEnv) ? 1 : 0,
       abi != NULL ? 1 : 0, abi ? abi->flags : 0u, abi ? abi->n_res_heap : 0u, DXIL_MAX_RES_HEAP,
       1, abi ? xn_abi_global_may_write(abi->flags) : 1,
       DXIL_ABI_F_LEGACY_ONLY, DXIL_ABI_F_GLOBAL_HEAP, DXIL_ABI_F_GLOBAL_TEX_READ, DXIL_ABI_F_VERTEX_FETCH,
@@ -16859,9 +16662,8 @@ static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const E
         if (a->buf_r_all) break;
         uint32_t w[4] = {0, 0, 0, 0};
         uint64_t va = 0, bytes = 0;
-        const int idxen_only = (bs->opcode_class == BIND_OP_BUFFER && (bs->flags & XN_PACK_BIND_F_IDXEN_ONLY) != 0u) ? 1 : 0;
         if (execNbReadGuestDesc(nbc, b, sb, s, bs->user_word, bs->first_byte, w, 4u) &&
-            xn_co_vsharp_range_ex(w, idxen_only, &va, &bytes))
+            xn_co_vsharp_range(w, &va, &bytes))
           co_buf_r_nonalias_or_widen(d, a, va, bytes);
         else
           a->buf_r_all = 1u;
@@ -16892,19 +16694,6 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
   const BOOL wmem = !known || (ss & XN_STAGE_STORES_MEM), wimg = !known || (ss & XN_STAGE_STORES_IMG);
   const DxilAbi *abi = (po->msc_abi && po->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)po->msc_abi : NULL;
   const ExecBind *b = dx->bind < s->nbinds ? &s->binds[dx->bind] : NULL;
-  const BOOL ind = (dx->flags & EXEC_DRAW_INDIRECT) != 0;
-  const BOOL thr = !ind && (dx->flags & EXEC_DRAW_THREADS) != 0;
-  MTLSize cn;
-  if (thr) {
-    const uint32_t g0 = po->guest_group[0] ? po->guest_group[0] : (po->group[0] ? po->group[0] : 1u);
-    const uint32_t g1 = po->guest_group[1] ? po->guest_group[1] : (po->group[1] ? po->group[1] : 1u);
-    const uint32_t g2 = po->guest_group[2] ? po->guest_group[2] : (po->group[2] ? po->group[2] : 1u);
-    cn = MTLSizeMake((NSUInteger)(((uint64_t)dx->count[0] + g0 - 1ull) / g0),
-                     (NSUInteger)(((uint64_t)dx->count[1] + g1 - 1ull) / g1),
-                     (NSUInteger)(((uint64_t)dx->count[2] + g2 - 1ull) / g2));
-  } else {
-    cn = MTLSizeMake(dx->count[0], dx->count[1], dx->count[2]);
-  }
   ExecNbCtx nbc = {.mem = d->mem, .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty};
   const ExecBindSlot *slots = (const ExecBindSlot *)po->bind_slots;
   const ExecBindSlot *nb_slots = NULL;
@@ -16916,17 +16705,9 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
       nb_slots = slots;
       nb_nslots = po->nbind_slots;
       nb_mode = (ss & XN_STAGE_STORES_NB_EXACT) ? 1u : 2u;
-    } else if (pack_cs_would_run(d, po, ind, cn, ind ? 1ull : 0ull, NO)) {
-      __unsafe_unretained const XNPackedStage *ps = (__bridge XNPackedStage *)po->pack_stage[0];
-      if (ps && ps->packNbMode) {
-        nb_slots = ps->packSlots;
-        nb_nslots = ps->nPackSlots;
-        nb_mode = ps->packNbMode;
-      }
     }
   }
   if (nb_mode) {
-    // route=nb or audited route=msl pack slot table (exact or static_writes).
     for (uint32_t k = 0; k < nb_nslots; k++) {
       const ExecBindSlot *bs = &nb_slots[k];
       const BOOL wr = (bs->flags & (BIND_F_WRITE | BIND_F_ATOMIC)) != 0u;
@@ -16945,9 +16726,8 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
         uint32_t w[4] = {0, 0, 0, 0};
         uint64_t va = 0, bytes = 0;
         const BOOL bw = wr && wmem;
-        const int idxen_only = (bs->flags & XN_PACK_BIND_F_IDXEN_ONLY) != 0u ? 1 : 0;
         if (!execNbReadGuestDesc(&nbc, b, &b->compute, s, bs->user_word, bs->first_byte, w, 4u) ||
-            !xn_co_vsharp_range_ex(w, idxen_only, &va, &bytes)) {
+            !xn_co_vsharp_range(w, &va, &bytes)) {
           a->buf_r_all = 1u;
           if (bw) a->buf_w_all = 1u;
           break;
@@ -16972,18 +16752,8 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
     }
     return;
   }
-  const BOOL pack_runs = pack_cs_would_run(d, po, ind, cn, ind ? 1ull : 0ull, YES);
-  __unsafe_unretained const XNPackedStage *packed = (pack_runs && po && po->pack_stage[0]) ? (__bridge XNPackedStage *)po->pack_stage[0] : nil;
-  const int pack_ro = (packed && packed->globalRoProven) ? 1 : 0;
   uint32_t af = abi ? abi->flags : 0u;
-  if (pack_runs && (af & DXIL_ABI_F_GLOBAL_HEAP) && !pack_ro) {
-    // Unverified packed GLOBAL_HEAP CS (e.g. WL 581) bypasses gpuc write analysis: fail closed on all classes.
-    af = (af | DXIL_ABI_F_GLOBAL_WRITE) & ~DXIL_ABI_F_GLOBAL_RO_PROVEN;
-    a->buf_r_all = a->tex_r_all = a->buf_w_all = a->tex_w_all = 1u;
-    return;
-  }
-  const int glob_bad = abi ? xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, xn_abi_global_may_write(af),
-                                                    pack_runs ? 1 : 0, pack_ro, 1) : 1;
+  const int glob_bad = abi ? xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, xn_abi_global_may_write(af), 1) : 1;
   if (!abi || !b || abi->n_res_heap > DXIL_MAX_RES_HEAP || glob_bad) {
     a->buf_r_all = a->tex_r_all = 1u;
     if (wmem) a->buf_w_all = 1u;
@@ -25275,38 +25045,10 @@ static ExecPipeOutcome map_cache_outcome(CacheOutcome co) {
 // The overhead wires' program for the pass behind the upscaler (xn_wires_after.inc), from our translator. Called before a pipeline with the game's own program is made; the first one stays.
 void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) {
   static _Atomic int had;
-  if (!lib || !bytes || of(e)->shaderPack || atomic_exchange(&had, 1)) return;
+  (void)e;
+  if (!lib || !bytes || atomic_exchange(&had, 1)) return;
   g_wa.own_plan = plan; g_wa.own = dispatch_data_create(lib, bytes, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
 }
-int execHasPackedShader(Exec *e, uint64_t guest_hash) { @autoreleasepool {
-  return [of(e)->shaderPack containsGuest:guest_hash];
-}}
-// render pack stages are baked into base->object, so a class spec that specialises a packed stage
-// would shadow it. Returns the per-stage keep mask (bit 0 = MS/VS or CS, bit 1 = PS): the caller keeps those stages as
-// base's own (the pack re-applies to them on the spec) and specialises only the others. A compute pack row may cover
-// one dispatch mode only (every gold105 CS row does); that spec still serves the other mode, and dispatch() gates it
-// per dispatch, so keep a CS stage only for a row that covers every dispatch.
-int execPackHasMasked(Exec *e, uint64_t guest_hash) { return [of(e)->shaderPack hasMasked:guest_hash]; }
-unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle base, int is_compute) {
-  ExecMetal *d = e ? of(e) : nil;
-  const ExecObject *o = base ? execObject(base) : NULL;
-  if (!d || !o) return 0u;
-  int p0 = o->pack_stage[0] != NULL, p1 = o->pack_stage[1] != NULL;
-  if (is_compute) {
-    p1 = 0;
-    if (p0) {
-      XNPackedStage *packed = (__bridge XNPackedStage *)o->pack_stage[0];
-      p0 = packed->anyIndirect && !packed->grid[0];
-    }
-  }
-  const unsigned keep = xnPackSpecKeepMask(d->shaderPack != nil, p0, p1);
-  const unsigned all = is_compute ? 1u : 3u;
-  if (keep == all) atomic_fetch_add_explicit(&d->packSkippedSpecReq, 1u, memory_order_relaxed);
-  else if (keep) atomic_fetch_add_explicit(&d->packHybridSpecReq, 1u, memory_order_relaxed);
-  return keep;
-}
-
-
 ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *out_outcome, char why[160]) { @autoreleasepool {
   if (out_outcome) *out_outcome = EXEC_PIPE_OUTCOME_FAIL;
   ExecMetal *d = of(e); why[0] = 0;
@@ -25316,6 +25058,12 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     o.group[k] = x->group[k] ? x->group[k] : 1;
     o.guest_group[k] = x->guest_group[k] ? x->guest_group[k] : o.group[k];
   }
+  // Also check a cached stage on the device that will dispatch it.
+  const DxilAbi *computeAbi = x->compute_lib && x->msc_abi_bytes == sizeof(DxilAbi) ? x->msc_abi : NULL;
+  const BOOL cloud = computeAbi && computeAbi->gx == 8 && computeAbi->gy == 4 && computeAbi->gz == 3;
+  if (cloud && (o.group[0] != 8 || o.group[1] != 4 || o.group[2] != 3 || o.wave_split != 1 ||
+                o.guest_group[0] * o.guest_group[1] * o.guest_group[2] != 32 ||
+                !xnCloudHelpOn() || !shader_alt_split(d->device, CLOUD_SIZE))) NO_("unchecked cloud group");
   BOOL keeps = x->stencil_front[0] + x->stencil_front[1] + x->stencil_front[2] + x->stencil_back[0] + x->stencil_back[1] + x->stencil_back[2] == 0; o.stencil_write = x->depth[3] && x->depth[5] && !keeps;
   uint32_t psc = x->samples ? x->samples : 1;
   if (psc != 1 && psc != 2 && psc != 4 && psc != 8) NO_("invalid sample count %u", x->samples); if (x->targets > 8) NO_("more than 8 targets"); if (!x->compute_lib && !x->geometry_lib) NO_("no program"); if (x->compute_lib && x->geometry_lib) NO_("compute and geometry programs");
@@ -25334,7 +25082,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   o.watched = x->compute_lib ? 0 : xnWatchedOf(x->guest_hash[0]);
   const BOOL marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;
   o.parts = marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
-  o.wire = !d->shaderPack && x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && g_wa.own && x->geom_msc_abi && x->geom_bind_plan_hash == g_wa.own_plan;
+  o.wire = x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && g_wa.own && x->geom_msc_abi && x->geom_bind_plan_hash == g_wa.own_plan;
   o.guest_geom = x->compute_lib ? 0ull : x->guest_hash[0];   // xn_look_marks.h: which vertex shader of the game this is
 
   // Content-hashed sharded Metal 4 pipeline cache (ignores caller-supplied x->key).
@@ -25389,94 +25137,22 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   int cached = gate && !strcmp(gate, "cached") && !(fill && !strcmp(fill, "1")) &&
                ((x->msc_abi && x->msc_abi_bytes == sizeof(DxilAbi) && (((const DxilAbi *)x->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)) ||
                 (x->geom_msc_abi && x->geom_msc_abi_bytes == sizeof(DxilAbi) && (((const DxilAbi *)x->geom_msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)));
-  // Stock guest translation and MSC binding plans remain authoritative. Only
-  // change the final CacheStage: hashStage keys the actual bytes AND entry.
   if (x->compute_lib) o.form = form_row(x->guest_hash[2]);
-  void *raw = NULL;
   id state = nil;
-  uint8_t km_on = 0u;
-  CacheDesc played = {0}; BOOL played_pack = NO;   // xn_grid_layers.inc: the stages this pipeline plays with, when the pack gave one of them
-  if (d->shaderPack) {
-    CacheDesc alt = cd;
-    XNPackedStage *a = nil, *b = nil;
-    o.pack_row[0] = (__bridge void *)[d->shaderPack row:x->guest_hash[x->compute_lib ? 2 : 0] stage:x->compute_lib ? @"cs" : x->mesh ? @"ms" : @"vs"];
-    if (!x->compute_lib) o.pack_row[1] = (__bridge void *)[d->shaderPack row:x->guest_hash[1] stage:@"ps"];
-    if (x->compute_lib) {
-      a = [d->shaderPack apply:&alt.compute guest:x->guest_hash[2] stage:@"cs"
-                           abi:x->msc_abi bytes:x->msc_abi_bytes group:cd.group];
-    } else {
-      a = [d->shaderPack apply:x->mesh ? &alt.mesh : &alt.vertex guest:x->guest_hash[0]
-                         stage:x->mesh ? @"ms" : @"vs" abi:x->geom_msc_abi bytes:x->geom_msc_abi_bytes group:cd.group];
-      if (x->plain_pixel_lib) b = [d->shaderPack applyMasked:&alt.fragment plain:(CacheStage){x->plain_pixel_lib, x->plain_pixel_bytes, NULL} guest:x->guest_hash[1]];
-      if (!b) b = [d->shaderPack apply:&alt.fragment guest:x->guest_hash[1] stage:@"ps"
-                           abi:x->msc_abi bytes:x->msc_abi_bytes group:NULL];
-    }
-    if (a || b) {
-      if (a && a->replaceGroup[0]) {
-        alt.group[0] = a->replaceGroup[0];
-        alt.group[1] = a->replaceGroup[1];
-        alt.group[2] = a->replaceGroup[2];
-      }
-      char reason[160] = "";
-      void *native = cachePipelineEx(d->cache, &alt, &co, reason);
-      id candidate = (__bridge id)native;
-      uint64_t threads = (uint64_t)alt.group[0] * alt.group[1] * alt.group[2];
-      if (!native || (x->compute_lib && (threads > [candidate maxTotalThreadsPerThreadgroup] ||
-                                         (x->simd && [candidate threadExecutionWidth] != x->simd))) ||
-          (x->mesh && (threads > [candidate maxTotalThreadsPerMeshThreadgroup] ||
-                       (x->simd && [candidate meshThreadExecutionWidth] != x->simd)))) {
-        atomic_fetch_add_explicit(&d->shaderPack->fallbacks, 1, memory_order_relaxed);
-        fprintf(stderr, "[SHADER_PACK] pipeline fallback: %s\n", native ? "threadgroup or SIMD mismatch" : reason);
-        xnPackPipelineRefused(a, b, native != NULL, a ? threads : 0u,
-                              !native ? 0u : x->compute_lib ? [candidate maxTotalThreadsPerThreadgroup] : x->mesh ? [candidate maxTotalThreadsPerMeshThreadgroup] : 0u,
-                              !native ? 0u : x->compute_lib ? [candidate threadExecutionWidth] : x->mesh ? [candidate meshThreadExecutionWidth] : 0u, x->simd);
-        if (__builtin_expect(g_xn_audit_on, 0)) {   // name the packed stage(s) that fell back
-          const uint32_t why = native ? XN_AUDIT_PACK_PIPE_TG : XN_AUDIT_PACK_PIPE_FAIL;
-          if (x->compute_lib) xnAuditPackFallbackSlow(x->guest_hash[2], XN_AUDIT_ST_CS, why);
-          else {
-            if (a) xnAuditPackFallbackSlow(x->guest_hash[0], x->mesh ? XN_AUDIT_ST_MS : XN_AUDIT_ST_VS, why);
-            if (b) xnAuditPackFallbackSlow(x->guest_hash[1], XN_AUDIT_ST_PS, why);
-          }
-        }
-      } else {
-        o.pack_stage[0] = (__bridge void *)a;
-        o.pack_stage[1] = (__bridge void *)b;
-        if (a) atomic_fetch_add_explicit(&a->fits, 1, memory_order_relaxed);
-        if (b) atomic_fetch_add_explicit(&b->fits, 1, memory_order_relaxed);
-        km_on = (uint8_t)((a ? 1u : 0u) | (b ? 2u : 0u));
-        if (x->compute_lib) {
-          // Keep stock available for dispatches outside this row's contract.
-          // add() retains this companion for the same lifetime as the pipeline.
-          state = candidate;
-          resident_ensure(d, (id<MTLAllocation>)state, XN_LEDGER_PIPELINE);
-          if (__builtin_expect(shader_alt_on(), 0)) shader_alt_pipes(d, &alt, x, &o.shader_alt[1]);
-        } else {
-          raw = native;
-          played = alt; played_pack = YES;
-          if (__builtin_expect(shader_alt_on(), 0)) shader_alt_pipes(d, &alt, x, &o.shader_alt[0]);
-        }
-      }
-    }
-  }
   if (__builtin_expect(keymap_enabled(), 0)) {
     const uint8_t kind = x->compute_lib ? 0u : x->mesh ? 1u : 2u;
     const uint64_t gh[3] = {x->compute_lib ? 0u : x->guest_hash[0], x->compute_lib ? 0u : x->guest_hash[1], x->compute_lib ? x->guest_hash[2] : 0u};
-    uint8_t listed = 0u;
-    if (d->shaderPack) {
-      if (kind == 0u) listed = (gh[2] && [d->shaderPack containsGuest:gh[2]]) ? 1u : 0u;
-      else listed = (uint8_t)(((gh[0] && [d->shaderPack containsGuest:gh[0]]) ? 1u : 0u) | ((gh[1] && [d->shaderPack containsGuest:gh[1]]) ? 2u : 0u));
-    }
-    keymap_put(o.key32, kind, gh, km_on, listed);
+    keymap_put(o.key32, kind, gh);
   }
-  const BOOL own = !raw;
-  if (!raw) raw = cached ? cachePipelineWarm(d->cache, &cd, why) : cachePipelineEx(d->cache, &cd, &co, why);
+  void *raw = cached ? cachePipelineWarm(d->cache, &cd, why) : cachePipelineEx(d->cache, &cd, &co, why);
   if (!raw) return 0;
-  if (own && __builtin_expect(shader_alt_on(), 0)) shader_alt_pipes(d, &cd, x, &o.shader_alt[0]);
-  // xn_grid_layers.inc: a pipeline that sorts volumes into the grid, once more with its triangles spread over layers. Not when the pack gave the vertex stage: the layered program is ours.
-  if (__builtin_expect(x->layers_lib != NULL && x->layers_bytes != 0u, 0) && !x->compute_lib && !x->mesh && !x->targets && !cached && !o.pack_stage[0])
-    o.grid_layers = gridLayersPipe(d, played_pack ? &played : &cd, x, o.shader_alt[0] != NULL);
+  if (__builtin_expect(shader_alt_on(), 0)) shader_alt_pipes(d, &cd, x, &o.shader_alt[0]);
+  if (__builtin_expect(x->layers_lib != NULL && x->layers_bytes != 0u, 0) && !x->compute_lib && !x->mesh && !x->targets && !cached)
+    o.grid_layers = gridLayersPipe(d, &cd, x, o.shader_alt[0] != NULL);
   id pipe = (__bridge id)raw;
   if (x->compute_lib) {
+    if (cloud && ([(id<MTLComputePipelineState>)pipe threadExecutionWidth] != 32 ||
+                  [(id<MTLComputePipelineState>)pipe maxTotalThreadsPerThreadgroup] < 96)) NO_("cloud group does not fit");
     if (x->simd && [(id<MTLComputePipelineState>)pipe threadExecutionWidth] != x->simd)
       NO_("SIMD width %lu, not %u", [(id<MTLComputePipelineState>)pipe threadExecutionWidth], x->simd);
   } else {
@@ -25523,14 +25199,6 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   o.ps_stage_stores = x->ps_stage_stores;
   o.ps_absent = (!x->compute_lib && (!x->pixel_lib || !x->pixel_bytes)) ? 1u : 0u;
   o.geom_stage_stores = x->geom_stage_stores;
-  // clear RB_SLOT on a shader-pack stage unless the pack entry explicitly opted in with
-  // "rb_slot_mark": true (proving its legacy MSL implements g_mark_slot / v2_mark_uav RB-1b slot marking).
-  if (o.pack_stage[0] && !((__bridge XNPackedStage *)o.pack_stage[0])->rbSlotMark) {
-    if (x->compute_lib) o.stage_stores &= ~XN_STAGE_STORES_RB_SLOT;
-    else o.geom_stage_stores &= ~XN_STAGE_STORES_RB_SLOT;
-  }
-  if (o.pack_stage[1] && !((__bridge XNPackedStage *)o.pack_stage[1])->rbSlotMark)
-    o.ps_stage_stores &= ~XN_STAGE_STORES_RB_SLOT;
   for (int geom = 0; geom < 2; ++geom) {
     const DxilAbi *src = geom ? x->geom_msc_abi : x->msc_abi;
     if (!src) continue;
@@ -26444,10 +26112,10 @@ static void msc_report(__unsafe_unretained ExecMetal *d) {
   }
 }
 static void exit_reports(__unsafe_unretained ExecMetal *d, int report_scene, int drained) {
-  [d->shaderPack summary]; shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
+  shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
   if (report_scene) execRtSceneSummary(d->rt, drained);
   rt_shader_summary();
-  pack_pref_summary(d);
+  held_spec_summary(d);
   report_exit_counters(d);
 }
 int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
@@ -27249,6 +26917,7 @@ static void initDummyTextures(__unsafe_unretained ExecMetal *d) {
 Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @autoreleasepool {
   *why = EXEC_E_DEVICE; id<MTLDevice> m = (__bridge id<MTLDevice>)device; if (!m || !c || ![m supportsFamily:MTLGPUFamilyMetal4]) return NULL;
   lane_order_start(m);
+  if (xnCloudHelpOn()) atomic_store(&g_cloud_split, shader_alt_split(m, CLOUD_SIZE));
   ExecMetal *d = [ExecMetal new]; d->parts = xnTexmemParts(); pthread_mutex_init(&d->pool_lock, NULL); pthread_mutex_init(&d->clearTop.mu, NULL); pthread_mutex_init(&d->leftMu, NULL); pthread_mutex_init(&d->scaler_lock, NULL); pthread_mutex_init(&d->p2DoneMu, NULL); pthread_cond_init(&d->p2DoneCv, NULL); pthread_mutex_init(&d->fgGateMu, NULL); d->scalerResetGen = atomic_load_explicit(&g_scaler_reset_gen, memory_order_acquire); d->device = m; d->mem = mem; d->c = *c;
   const char *stats = getenv("XNATIVE_MSC_STATS");
   d->mscStats = stats != NULL;
@@ -27286,13 +26955,6 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     xnAuditSetKeyResolver(keymap_audit_get);
     xnAuditSetTexResolver(audit_tex_desc);
   }
-  if (c->shader_pack_dir) d->shaderPack = [XNShaderPack load:c->shader_pack_dir device:m];
-  if (d->shaderPack && shader_alt_on() && !g_shader_alt_live) for (unsigned k = 0; k < XN_SHADER_ALT_SETS; k++) if (g_shader_alt_dir[k]) [d->shaderPack sayCopies:g_shader_alt_dir[k]];
-  if (xnPackProbeRaysFit(d->shaderPack)) {   // XNATIVE_RAY_OWN=64 gives our own text back (xnative_d3d12_bridge.inc reads it after this)
-    g_xn_ray_own &= ~64u;
-    fprintf(stderr, "[SHADER_PACK] the light probe rays are the corrected file, it runs instead of our text\n");
-  }
-  if (d->shaderPack && d->shaderPack->wrongMarks) xnAlarmBad(XN_ALARM_EMPTY_BINDING, "a pack shader looks for another descriptor mark", d->shaderPack->wrongMarks, "%s", d->shaderPack->wrongFirst.UTF8String);
   rt_fix_bits();
   { const char *fs = getenv("XNATIVE_FIXED_SHADERS"); if (fs && *fs) g_xn_fixed_shaders = atoi(fs) != 0; }   // 0: the old shaders
   d->ledger = memLedger(mem);
@@ -27367,22 +27029,12 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     d->rtConvertInst = own(d, l, @"rt_convert_instances");
     d->rtExtractBlas = own(d, l, @"rt_extract_blas");
     d->rt = execRtCreate(m, mem, d->ledger, (uintptr_t)d, d->rtConvertInst, d->rtExtractBlas,
-                         xnHwRtMode() == XN_HW_RT_ONLY || (d->shaderPack && d->shaderPack->rtVertices));
+                         xnHwRtMode() == XN_HW_RT_ONLY);
     if (!execRtEnabled(d->rt) && xnHwRtMode() == XN_HW_RT_ONLY) {
       fprintf(stderr, "[HW_RT] only mode requires a working Metal RT builder\n");
       execRtDestroy(d->rt);
       d->rt = NULL;
       return NULL;
-    }
-    if (d->shaderPack && c->shader_pack_dir) {   // RT_PLACES needs ray shaders that read an object's number, not its place (tools/shaders/pack_object_number.py)
-      int fits = 1;
-      for (uint32_t i = 0; i < XN_RT_SHADERS && fits; i++) {
-        if (kXnRtShaders[i].pack != XN_RTS_PACK_METAL) continue;
-        NSData *row = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s/%016llx.metallib", c->shader_pack_dir, (unsigned long long)kXnRtShaders[i].hash]];
-        for (NSString *name in @[@"get_committed_instance_id", @"get_candidate_instance_id"])
-          if (row && [row rangeOfData:[name dataUsingEncoding:NSASCIIStringEncoding] options:0 range:NSMakeRange(0, row.length)].location != NSNotFound) fits = 0;
-      }
-      execRtPlacesPack(d->rt, fits);
     }
   }
   ((gpuViewRow *)d->views.contents)[0].read = d->tripwire.gpuAddress;

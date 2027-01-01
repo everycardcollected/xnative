@@ -3,10 +3,8 @@
 // it is a row of dots, and the upscaler smears those as the camera moves.
 // 1. render(): the wire draws of the main view are left out of their pass. When that pass has ended they are drawn from the same stream,
 //    arguments and memory into an image of our own, as large as the output: how much of a pixel the wire covers (worked out from the
-//    distance to its middle, with a soft edge of a pixel) and the depth of the nearest wire. The geometry program is the game's with
-//    three changes: without a shader pack our translator makes them (wire2.c, wireStage in gfx_pso.c, execWireShader), with one it is an
-//    edit of the pack's file (<folder of the row>/after). It takes the upscaler's shift of the picture out by itself, from the camera constants it draws with, so the shift is
-//    always the one of the same picture.
+//    distance to its middle, with a soft edge of a pixel) and the depth of the nearest wire.
+//    The wire shader removes the shift recorded in the camera constants for this picture.
 // 2. After the upscaler: one pass over the output that darkens it by the covered share, less where the drawn depth is in front. Darkness
 //    is a share of what is behind, so light and night follow by themselves.
 // While something is missing (pipelines still being made, no upscaler yet, another size) the game's own wires are drawn as always.

@@ -120,14 +120,13 @@ int main(int argc, char **argv) {
   static XnFormRow rows[XN_FORM_ROWS];
   made_up();
   { int g, c, f; void *const G = &g, *const C = &c, *const S = &f;   // the pick: general, a folder's copy, the row's second form
-    CHECK(xnFormPick(G, G, S, 1u, 1, 0) == S);      // the facts hold
-    CHECK(xnFormPick(G, G, S, 1u, 0, 0) == G);      // one doesn't
-    CHECK(xnFormPick(G, G, NULL, 1u, 1, 0) == G);   // not ready yet
-    CHECK(xnFormPick(G, G, S, 0u, 1, 0) == G);      // never without the check
-    CHECK(xnFormPick(G, G, S, 1u, 1, 1) == G);      // a shader pack's shader runs: not ours to replace
-    CHECK(xnFormPick(G, C, S, 1u, 1, 0) == C);      // a copy laid there goes first
-    CHECK(xnFormPick(G, C, S, 1u, 0, 0) == G);
-    CHECK(xnFormPick(G, C, NULL, 0u, 0, 0) == C); }   // a shader without a line, as before
+    CHECK(xnFormPick(G, G, S, 1u, 1) == S);      // the facts hold
+    CHECK(xnFormPick(G, G, S, 1u, 0) == G);      // one doesn't
+    CHECK(xnFormPick(G, G, NULL, 1u, 1) == G);   // not ready yet
+    CHECK(xnFormPick(G, G, S, 0u, 1) == G);      // never without the check
+    CHECK(xnFormPick(G, C, S, 1u, 1) == C);      // a copy laid there goes first
+    CHECK(xnFormPick(G, C, S, 1u, 0) == G);
+    CHECK(xnFormPick(G, C, NULL, 0u, 0) == C); }   // a shader without a line, as before
   uint32_t n = 0; char line[4096];
   FILE *f = fopen("src/gfx/form_facts.tsv", "r"); CHECK(f != NULL);
   while (f && fgets(line, sizeof line, f)) if (*line != '#' && *line != '\n') { const int ok = xnFormParse(line, &rows[n]); CHECK(ok); if (!ok) fprintf(stderr, "%.60s\n", line); else n++; }

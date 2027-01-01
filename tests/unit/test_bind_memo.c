@@ -817,23 +817,13 @@ static void test_norm_keys(void) {
   ke.flags |= MSC_MEMO_KF_BDC;
   CHECK(mscMemoKeyWords(&ke, p, act_a, 1) == 0 && !(ke.flags & MSC_MEMO_KF_CBN) && ke.kw[0] == 0x1000u &&
         ke.kw[2] == 0x3000u, "BAR_DEFER collector: never normalized");
-  kf.flags |= MSC_MEMO_KF_PACK;
-  CHECK(mscMemoKeyWords(&kf, p, act_a, 1) == 0 && !(kf.flags & MSC_MEMO_KF_CBN), "pack shape: never normalized");
-  {   // vol 2: dispatches too, unless the pack's contract names a buffer size
+  kf.flags |= MSC_MEMO_KF_COMPUTE;
+  CHECK(mscMemoKeyWords(&kf, p, act_a, 1) == 0 && !(kf.flags & MSC_MEMO_KF_CBN), "dispatch: never normalized");
+  {
     MscMemoKey k1 = base, k2 = base;
-    int row;
-    k1.flags |= MSC_MEMO_KF_BDC | MSC_MEMO_KF_PACK;
-    k1.pack = &row;
+    k1.flags |= MSC_MEMO_KF_BDC | MSC_MEMO_KF_COMPUTE;
     k2 = k1;
     CHECK(mscMemoKeyWords(&k1, p, act_a, 2) == 1 && mscMemoKeyWords(&k2, p, act_b, 2) == 1 && mscMemoKeyEq(&k1, &k2), "vol 2: one key for a dispatch");
-    k1 = base;
-    k1.flags |= MSC_MEMO_KF_PACK;
-    k1.pack = &row;
-    p->pack_bytes = 1u;
-    CHECK(mscMemoKeyWords(&k1, p, act_a, 2) == 0 && k1.kw[0] == 0x1000u, "vol 2: the contract names a buffer size: every word counts");
-    k1 = base;
-    CHECK(mscMemoKeyWords(&k1, p, act_a, 2) == 1, "vol 2: no pack row, no contract");
-    p->pack_bytes = 0u;
   }
   {   // vol 3: which refs a kin hit looks up again, and which must hold the same bytes
     const uint16_t uw[5] = { 2u, 2u, 2u, 4u, 4u };

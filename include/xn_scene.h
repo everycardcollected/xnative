@@ -10,7 +10,8 @@
 // go X Y Z PITCH YAW: hold the camera at one pose.  off: give the camera and the player back
 // where: log the player's position and the game camera's
 // native RVA ARG...: call one script function once and log its result cells
-// every N RVA ARG...: call it in every Nth frame until "stop" (stress scenes; up to XN_SCENE_REPEATS of them).  stop: drop all "every" lines
+// every N RVA ARG...: call it in every Nth frame until "stop" (stress scenes; up to XN_SCENE_REPEATS of them).  stop: drop all "every" and "each" lines
+// each S RVA ARG...: the same every S seconds (0.05 to 3600), the first time after S: as many calls in a faster game as in a slower one
 // carry AHEAD UP [K]: from now on the player rides AHEAD metres in front of the camera (level with the ground, along its yaw) and UP above it, in
 // view and turned with it, as when somebody plays; with K the entity kept under K (a vehicle the player sits in) is carried in the player's place.
 // "carry 0 0" goes back to 3 m behind the camera, unseen
@@ -48,7 +49,8 @@ typedef enum { XN_SC_IDLE, XN_SC_CLOCK, XN_SC_WEATHER, XN_SC_TIMESCALE, XN_SC_PL
 enum { XN_SCENE_REPEATS = 24, XN_SCENE_CELLS = 16 };
 typedef enum { XN_ARG_CELL, XN_ARG_PED, XN_ARG_VEC, XN_ARG_NEAR, XN_ARG_RING, XN_ARG_KEPT } XnArgKind;
 typedef struct {
-  uint32_t rva, every, count, cells, n;
+  uint32_t rva, every, count, cells, n;   // every: 0 for "each", which goes by seconds
+  double each, due;          // due: 0 until the first tick has seen it
   struct { XnArgKind kind; uint64_t cell, cell2; float v[3]; } arg[XN_SCENE_CELLS];
 } XnNative;
 
@@ -220,6 +222,13 @@ static inline bool xnSceneCommand(XnScene *s, const char *line) {
     if (!s->a[0] || s->nrep == XN_SCENE_REPEATS || !xnSceneNativeParse(&s->rep[s->nrep], line + end)) return false;
     xnSceneNativeFill(s, &s->rep[s->nrep]);
     s->rep[s->nrep++].every = s->a[0];
+    return true;
+  }
+  double each = 0;
+  if (sscanf(line, "each %lf %n", &each, &end) == 1 && end) {
+    if (!(each >= 0.05 && each <= 3600) || s->nrep == XN_SCENE_REPEATS || !xnSceneNativeParse(&s->rep[s->nrep], line + end)) return false;
+    xnSceneNativeFill(s, &s->rep[s->nrep]);
+    s->rep[s->nrep].every = 0; s->rep[s->nrep].due = 0; s->rep[s->nrep++].each = each;
     return true;
   }
   if (!strcmp(line, "stop")) { s->nrep = 0; return true; }
@@ -397,6 +406,14 @@ static inline bool xnSceneStep(XnScene *s, double now, bool carried, XnSceneCall
          call(u, XN_NAT_SET_HEADING, (uint64_t[]){who[0], who[1], xnCellF(p.yaw)}, 3, o);
 }
 
+// Is an "each" line due? After a long picture one call follows at once, the others it missed are dropped; lines with the same interval go off a little apart.
+static inline bool xnSceneDue(XnNative *f, double now, uint32_t i) {
+  if (f->due == 0) { f->due = now + f->each + 0.06 * i; return false; }
+  if (now < f->due) return false;
+  f->due = fmax(f->due + f->each, now);
+  return true;
+}
+
 // On a script thread, any number of times a frame: the work is done once per game frame. `now` is in seconds: the game's own clock, so that
 // the camera and the cars step together, or 3D frames / 30 under the fixed step. Call with the scene lock held.
 static inline void xnSceneTick(XnScene *s, double now, XnSceneCall call, XnSceneLog log, void *u) {
@@ -419,8 +436,11 @@ static inline void xnSceneTick(XnScene *s, double now, XnSceneCall call, XnScene
   if (s->nrep && frame != s->rep_frame) {   // any script, once a frame
     s->rep_frame = frame;
     s->rep_n++;
-    for (uint32_t i = 0; i < s->nrep; i++)
-      if ((s->rep_n + i) % s->rep[i].every == 0 && !xnSceneNativeCall(&s->rep[i], call, u, o)) s->rep_bad++;
+    for (uint32_t i = 0; i < s->nrep; i++) {
+      XnNative *f = &s->rep[i];
+      if (f->every ? (s->rep_n + i) % f->every != 0 : !xnSceneDue(f, now, i)) continue;
+      if (!xnSceneNativeCall(f, call, u, o)) s->rep_bad++;
+    }
   }
   // The owner skips a frame now and then (about one in seven), so any script may move the camera.
   if (frame == s->last_frame || !(mine || (s->bound && (s->flying || s->job == XN_SC_IDLE)))) return;

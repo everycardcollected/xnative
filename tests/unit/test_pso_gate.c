@@ -325,7 +325,6 @@ void execSetNativeBindHooks(Exec *e, ExecNbFallbackFn fb_fn, ExecNbSpecReqFn spe
 void execInstallSpecializedPipe(Exec *e, ExecHandle base_pipe, ExecHandle spec_pipe, const void *proof_pair) { (void)e; (void)base_pipe; (void)spec_pipe; (void)proof_pair; }
 static _Atomic uint32_t mock_fallback_base;   // the last normal pipeline that got its general form
 void execInstallFallbackPipe(Exec *e, ExecHandle base_pipe, ExecHandle fallback_pipe) { (void)e; (void)fallback_pipe; atomic_store(&mock_fallback_base, base_pipe); }
-unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle base, int is_compute) { (void)e; (void)base; (void)is_compute; return 0u; }
 ShaderErr shaderCompileBound(const uint8_t *guest_bytes, size_t guest_len, const ShaderCompileOpts *opts, const void *variant_proof, ShaderOutput *out) {
   (void)variant_proof;
   return shaderCompile(guest_bytes, guest_len, opts, out);
@@ -986,7 +985,6 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) {
   return d->e;
 }
 
-int execPackHasMasked(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }   // no shader pack here
 int execPipelineSecondForm(Exec *e, ExecHandle h, uint64_t guest, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]) { (void)e; (void)h; (void)guest; (void)lib; (void)bytes; (void)group; (void)simd; (void)why; return 0; }
 ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *d, ExecPipeOutcome *out_outcome, char why[160]) {
   if (out_outcome) *out_outcome = EXEC_PIPE_OUTCOME_FAIL;
@@ -1109,7 +1107,6 @@ void execPassDumpEnd(Exec *e, ExecPassSnapFn f, void *c) {}
 int execPassDumpReadTexture(Exec *e, ExecHandle h, const char *t, ExecPassSnapFn f, void *c) { return 0; }
 void execMemStats(Exec *e, ExecBreakdown *o) { if (o) memset(o, 0, sizeof *o); }
 void execTripwires(Exec *e, ExecTripwires *o) { if (o) memset(o, 0, sizeof *o); }
-int execHasPackedShader(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }
 int execRoadLater(ExecHandle h, void (*run)(void *), void *arg) { (void)h; (void)run; (void)arg; return 0; }
 int execRoadForm(Exec *e, ExecHandle h, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]) { (void)e; (void)h; (void)lib; (void)bytes; (void)group; (void)simd; (void)why; return 0; }
 void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) { (void)e; (void)lib; (void)bytes; (void)plan; }
@@ -2926,15 +2923,14 @@ static void test_j_stage_cache_key_f4(const char *self_exe) {
         CHECK(gfxStageRouteFlags(SHADER_STAGE_PIXEL, XN_RT_LEAKPLUG_TRACE) == 0u, "shadow fix %s mode %d: pixel routed", nm, m);
       }
     }
-    // Ray shaders with a pack row that traces the Metal scene keep the converter's stage by default; the fallback, a
-    // stage without the native binding, is our own version. Named in the list, our own version is the stage itself.
+    // The fallback runs our translation with the general bindings.
     unsetenv("XNATIVE_RT_SHADOW_FIX");
     for (int m = XN_HW_RT_OFF; m <= XN_HW_RT_ONLY; m++) {
       g_test_hw_rt = (XnHwRtMode)m;
       for (size_t i = 0; i < sizeof kXnRtOwn / sizeof kXnRtOwn[0]; i++) {
         const uint32_t want = m == XN_HW_RT_ONLY ? on | branches(kXnRtOwn[i]) : 0u;
         ShaderCompileOpts bound = {.flags = SHADER_OPT_ENGINE_ABI | SHADER_OPT_NATIVE_BIND}, plain = {.flags = SHADER_OPT_ENGINE_ABI};
-        CHECK(xnRtShaderIndex(kXnRtOwn[i]) && kXnRtShaders[xnRtShaderIndex(kXnRtOwn[i]) - 1u].pack == XN_RTS_PACK_METAL, "own ray version %zu: no pack row", i);
+        CHECK(xnRtShaderIndex(kXnRtOwn[i]), "unknown ray shader at bit %zu", i);
         CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, kXnRtOwn[i], &bound) == (kXnRtOwn[i] == XN_RT_SHADOWS_MIXED ? want : 0u), "own ray version %zu mode %d: base stage", i, m);
         CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, kXnRtOwn[i], &plain) == want, "own ray version %zu mode %d: fallback stage", i, m);
       }
@@ -2964,7 +2960,7 @@ static void test_j_stage_cache_key_f4(const char *self_exe) {
     gfxStageCacheKeyHex(kb, SHADER_STAGE_COMPUTE, &pr, tc1, blob, sizeof blob);
     CHECK(strcmp(ka, kb) != 0, "a native ray stage must not reuse the stock stage");
   }
-  // CS_RaytraceShadows_Mixed: ours by default, its pack row back with XNATIVE_PACK_ALL=1 or without the shadow fix. That setting moves no other shader.
+  // XNATIVE_PACK_ALL changes the default shadow fix for this shader alone.
   {
     const char *names[2] = {"XNATIVE_RT_SHADOW_FIX", "XNATIVE_PACK_ALL"};
     char keep[2][64] = {"", ""};
@@ -2972,14 +2968,13 @@ static void test_j_stage_cache_key_f4(const char *self_exe) {
     for (int i = 0; i < 2; i++) { const char *v = getenv(names[i]); had[i] = v != NULL; if (v) snprintf(keep[i], sizeof keep[i], "%s", v); }
     const uint32_t on = SHADER_OPT_NO_MSC | SHADER_OPT_RT_NATIVE;
     static const struct { const char *fix, *pack; int ours; } kMark[] = {{NULL, NULL, 1}, {"all", NULL, 1}, {NULL, "0", 1}, {NULL, "1", 0}, {"off", NULL, 0}, {"61b8195a", "1", 1}};
-    CHECK(kXnRtShaders[xnRtShaderIndex(0x61b8195a0e2fad8dull) - 1u].pack == XN_RTS_PACK_METAL, "shadow mark: the way back needs a pack row that traces the Metal scene");
     for (int m = XN_HW_RT_OFF; m <= XN_HW_RT_ONLY; m++) for (size_t i = 0; i < sizeof kMark / sizeof kMark[0]; i++) {
       g_test_hw_rt = (XnHwRtMode)m;
       if (kMark[i].fix) setenv(names[0], kMark[i].fix, 1); else unsetenv(names[0]);
       if (kMark[i].pack) setenv(names[1], kMark[i].pack, 1); else unsetenv(names[1]);
       CHECK(gfxStageRouteFlags(SHADER_STAGE_COMPUTE, 0x61b8195a0e2fad8dull) == (m == XN_HW_RT_ONLY && kMark[i].ours ? on : 0u), "shadow mark: case %zu mode %d", i, m);
       const ShaderCompileOpts plain = {.flags = SHADER_OPT_ENGINE_ABI};
-      CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, 0x61b8195a0e2fad8dull, &plain) == (m == XN_HW_RT_ONLY ? on : 0u), "shadow mark: case %zu mode %d: with the pack's version our own stays the fallback", i, m);
+      CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, 0x61b8195a0e2fad8dull, &plain) == (m == XN_HW_RT_ONLY ? on : 0u), "shadow mark: case %zu mode %d: our translation stays available as the fallback", i, m);
       if (!kMark[i].fix) CHECK(gfxStageRouteFlags(SHADER_STAGE_COMPUTE, XN_RT_SCREEN_PROBES) == 0u && gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, XN_RT_SCREEN_PROBES, &plain) == (m == XN_HW_RT_ONLY ? on | branches(XN_RT_SCREEN_PROBES) : 0u), "shadow mark: case %zu mode %d moved another shader", i, m);
     }
     g_test_hw_rt = XN_HW_RT_OFF;
@@ -5382,38 +5377,6 @@ done:
   unlink(used); unlink(declared); unlink(hints); rmdir(dir);
 }
 
-static int mock_packed_shader(Exec *e, uint64_t hash) {
-  (void)e;
-  return hash != 0;
-}
-
-static void test_packed_prewarm(void) {
-  Env e;
-  CHECK(env_init(&e, EXEC_CHECK_FATAL), "packed prewarm env");
-  GfxDevice *gd = (GfxDevice *)e.dev;
-  gd->cfg.async_pso = 1;
-  gd->cfg.packed_shader = mock_packed_shader;
-  ID3D12PipelineState *packed = make_gfx_pso_depth(&e, 120, 121, 3, 1, 0);
-  CHECK(packed && !((GfxPso *)packed)->async_eligible, "native effects are unknown");
-  CHECK(packed && ((GfxPso *)packed)->lazy->prewarm, "warm packed graphics on declaration");
-  if (packed) {
-    if (((GfxPso *)packed)->lazy->prewarm) comp_wait_started(120);
-    packed->v->Release(packed);
-  }
-  ID3D12PipelineState *packed_cs = make_cs_pso(&e, 2);
-  CHECK(packed_cs && ((GfxPso *)packed_cs)->lazy->prewarm, "warm packed compute on declaration");
-  if (packed_cs) {
-    if (((GfxPso *)packed_cs)->lazy->prewarm) comp_wait_started(2);
-    CHECK(gfxPsoEnsure(gd, (GfxPso *)packed_cs, "packed") == S_OK, "demand joins packed compute");
-    packed_cs->v->Release(packed_cs);
-  }
-  gfxDeviceQuiescePsoWorkers(e.dev);
-  pthread_mutex_lock(&g_comp.mu);
-  CHECK(g_comp.sh[120].attempts == 1 && g_comp.sh[2].attempts == 1, "one build per packed PSO");
-  pthread_mutex_unlock(&g_comp.mu);
-  env_destroy(&e);
-}
-
 static void test_async_pso(void) {
   Env e;
   CHECK(env_init(&e, EXEC_CHECK_FATAL), "async env");
@@ -6348,7 +6311,6 @@ static void test_rect_form_made_ahead(void) {
   gfxPsoRectVsNoteForTest(rect_vs_hash(VA));
   ID3D12PipelineState *pa = make_gfx_pso(&e, VA, PA);
   CHECK(pa != NULL, "rect ahead a: pso");
-  // No shader pack in this test: desc.guest_hash stays 0 and the engine hashes the stored vertex shader itself.
   CHECK(((GfxPso *)pa)->lazy && ((GfxPso *)pa)->lazy->blob[0] &&
         gfxHash(((GfxPso *)pa)->lazy->blob[0], ((GfxPso *)pa)->lazy->blob_len[0]) == rect_vs_hash(VA),
         "rect ahead a: the test's hash is the engine's");
@@ -7997,7 +7959,6 @@ int main(int argc, char **argv) {
   test_target_variants();
   test_worklist_torn();
   test_selective_prewarm();
-  test_packed_prewarm();
   test_async_pso();
   test_live_budget(0);
   test_live_zero_wait_pre_f90(); // Runs before 3D frame 90.

@@ -83,6 +83,15 @@ class Publish(unittest.TestCase):
         self.assertIn("90", web.call_args.args[0])
         self.assertEqual(web.call_args.kwargs["input"], b"png")
 
+    def test_a_queue_running_as_root_still_guards_the_real_name(self):
+        import details, os, pwd
+        real = pwd.getpwuid(details.HERE.stat().st_uid).pw_name
+        with mock.patch.dict(os.environ, {"USER": "root", "LOGNAME": "root"}), mock.patch.object(os, "getuid", return_value=0):
+            self.assertEqual(details.logins(), {real} - {"root"}); p = publish.Privacy(); p.prepare(); p.check("page", ":root{color:red}")
+            if len(real) > 2 and real != "root":
+                with self.assertRaises(ValueError): p.check("page", f"made by {real}")
+                self.assertEqual(details.plain(f"by {real}, root"), "by user, root")
+
     def test_check_reads_text_and_pictures(self):
         sub = self.out / "data" / "lap-1"
         sub.mkdir(parents=True)

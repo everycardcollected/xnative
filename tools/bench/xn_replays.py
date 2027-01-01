@@ -65,6 +65,7 @@ def replays(cmd, cwd, repo):
                 if f and f.is_file() and program(f): found.add(os.path.realpath(f))
                 elif not f and "/" in word: lost.add(word)
                 continue
+            if base == "watched.sh": continue                     # names no program itself, it starts the one it is given
             if not f or not f.is_file() or (f := Path(os.path.realpath(f))) in seen: continue
             seen.add(f); text = re.sub(r"(?m)^\s*#.*$", "", f.read_text(errors="replace"))
             here = {**{k: v for k, v in names.items() if k.isdigit()}, "0": str(f), "PWD": str(repo)}

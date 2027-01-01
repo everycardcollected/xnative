@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as t:
     assert 'drawtape-old' in why([*script('d.sh', 'bin/$2 tape\n'), 'x', 'drawtape-old'])
     assert "can't find" in why(script('e.sh', 'for v in a b; do $v/drawtape tape 1; done\n'))
     assert why(script('f.sh', '# bin/drawtape-old tape 1\necho no replay\n'), 7.4) is None
+    script('watched.sh', 'mkdir -p ${X:-$(pwd)}/runs/drawtape\n"$@"\n')
+    assert why(script('h.sh', 'bash watched.sh bin/drawtape tape 1\n')) is None and 'drawtape-old' in why(script('i.sh', 'bash watched.sh bin/drawtape-old tape 1\n'))
     game = script('g.sh', 'env XN_CACHE=caches/drawtape fly.sh drawtape-6 drawtape\n')
     assert why(game, 7.4, game=True) is None, 'games may run'
     # In the queue: the replay waits and says why, the game behind it goes.

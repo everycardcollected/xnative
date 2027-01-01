@@ -376,6 +376,14 @@ class Report(unittest.TestCase):
         s = {"gpu_ms": {"game": 900, "screen": 60, "others": 0}}; N = " ".join(report.build(self.out, [("A", fake("ours", lambda p: 25, state=s), None), ("B", fake("winmac", lambda p: 30, state=s), None)])["unfair"])
         self.assertNotIn("Other programs", N)
 
+    def test_load_on_the_mac(self):
+        import report as r
+        row = lambda g, h, m, **k: {"cores": {"game": g, "helpers": h, "others": 9}, "gpu_ms": {"game": 950, "screen": 30}, "mem_gb": {"game": m, "helpers": .5}, **k}
+        A = [row(8, .5, 20, swap_mb=0, mac_mw=[1000000, 100]), row(9, .5, 22, swap_mb=512, mac_mw=[10000000, 220])]; U = r.machine_use(A, A)
+        self.assertEqual({k: round(v, 2) for k, v in U.items()}, {"cores": 9.0, "cores_high": 9.5, "gpu": 95.0, "memory": 21.5, "memory_high": 22.5, "swap": .5, "watts": 75.0})
+        self.assertEqual(r.together_use([U, {**U, "cores": 7.0, "memory_high": 30}])["memory_high"], 30); self.assertEqual(r.together_use([]), {})
+        old = r.build(self.out, [("A", fake("ours", lambda p: 25), None)])["sides"][0]["use"]; self.assertEqual(old, {"cores": 5, "cores_high": 5, "gpu": 90})
+
     def test_without_usage(self): self.assertNotIn("gpu_ms", report.build(self.out, [("A", fake("ours", lambda p: 25, usage=False), None)])["sides"][0]["typical"])
 
     def test_nothing_private(self):

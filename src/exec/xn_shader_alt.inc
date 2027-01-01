@@ -142,10 +142,10 @@ static BOOL shader_alt_on(void) {
 // A copy for larger groups shares one tile's work between SIMD groups and counts on this: threads 0 to 31 of a group are its first SIMD group, in order, 32 to 63 the second, and so on. Else its barriers could wait for ever.
 // So the GPU is asked once per size of group, with 1,024 groups; if it splits them otherwise, the copies of that size stay out.
 static BOOL shader_alt_split(id<MTLDevice> dev, uint32_t size) {
-  static uint32_t known[8]; static BOOL good[8]; static unsigned n;
+  static uint32_t known[8]; static uint64_t device[8]; static BOOL good[8]; static unsigned n;
   static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
   pthread_mutex_lock(&mu);
-  for (unsigned i = 0; i < n; i++) if (known[i] == size) { const BOOL g = good[i]; pthread_mutex_unlock(&mu); return g; }
+  for (unsigned i = 0; i < n; i++) if (known[i] == size && device[i] == dev.registryID) { const BOOL g = good[i]; pthread_mutex_unlock(&mu); return g; }
   const uint32_t x = size & 255u, y = size >> 8 & 255u, z = size >> 16 & 255u, threads = x * y * z, groups = 1024u;
   const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   uint32_t right = 0u; BOOL ok = NO; NSError *err = nil;
@@ -170,7 +170,7 @@ static BOOL shader_alt_split(id<MTLDevice> dev, uint32_t size) {
     fprintf(stderr, "[SHADER_ALT] groups of %ux%ux%u: %u of %u threads where the copies need them, %s (%.0f ms)%s%s\n", x, y, z, right, threads * groups, ok ? "their copies run" : "THEIR COPIES STAY OUT",
             (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) * 1e-6, err ? ": " : "", err ? err.localizedDescription.UTF8String : "");
   }
-  if (n < 8u) { known[n] = size; good[n++] = ok; }
+  if (n < 8u) { known[n] = size; device[n] = dev.registryID; good[n++] = ok; }
   pthread_mutex_unlock(&mu);
   return ok;
 }

@@ -103,5 +103,18 @@ class FrameGeneration(unittest.TestCase):
         D = {91: ("w", ["Z:\\a\\winmac.exe"], env("t-1")), 92: ("w", ["C:\\windows\\services.exe"], env("t-1")), 93: ("w", ["Z:\\a\\winmac.exe"], env("t-10"))}
         with mock.patch.object(details, "program", D.get): self.assertEqual(set(usage.ours(R, "xnative_run|winmac", "/r/t-1")), {"91"})
 
+    def test_helpers_of_the_game(self):
+        import details, usage; from unittest import mock
+        W = lambda fold: ("w", ["x"], {"WINEPREFIX": fold}); mine = {"91": W("/p/a")}
+        R = [("91", "90", "0:00", "wine"), ("90", "1", "0:00", "winmac"), ("92", "1", "0:00", "wineserver"), ("93", "1", "0:00", "wineserver"), ("94", "91", "0:00", "wine"), ("95", "1", "0:00", "bash"), ("96", "1", "0:00", "python3")]
+        D = {90: W("/p/x"), 92: W("/p/a"), 93: W("/p/b"), 94: None, 95: W("/p/a"), 96: W("/p/a")}
+        with mock.patch.object(details, "program", D.get): self.assertEqual(usage.helpers(R, "xnative_run|winmac", mine), {"90", "92", "94"})
+
+    def test_memory_and_power_from_macos(self):
+        import os, usage
+        before = usage.memory(os.getpid()); keep = bytearray(os.urandom(1 << 20) * 200); self.assertGreater(usage.memory(os.getpid()) - before, 190 << 20); del keep
+        self.assertEqual(usage.memory(99999999), 0); self.assertGreaterEqual(usage.swap(), 0)
+        self.assertEqual(usage.energy('"SystemLoadAccumulatorCount"=8140,"SystemLoad"=23408,"AccumulatedSystemLoad"=599741118'), [599741118, 8140]); self.assertIsNone(usage.energy(""))
+
 
 if __name__ == "__main__": unittest.main()

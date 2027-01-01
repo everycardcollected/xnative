@@ -328,7 +328,7 @@ static const char *pipeOutcomeName(unsigned o) {
 }
 // Count one strict wait (reasons per item, duration buckets) and name its slowest item: every wait >= 100 ms
 // (up to 256 lines) and up to 256 more in [16, 100) ms. Every non-stipple variant of a >= 16 ms wait is
-// harvested (gfxPsoNoteMissed), and the line carries the variant's work key, exec key32, shader-pack stages and
+// harvested (gfxPsoNoteMissed), and the line carries the variant's work key, exec key32, and
 // whether its pipeline came from a cache (mem / archive) or a cold compile.
 // joined: unready variants a low-QoS utility job was compiling when the wait began.
 // The line goes to log_buf when there is one: the caller may hold its queue's order turn, where nothing is written.
@@ -375,7 +375,6 @@ static void noteStrictWait(GfxDevice *d, const GfxPsoWaitItem *items, uint32_t n
   const uint32_t sv = items[slow].is_rect;
   const ExecHandle ph = gfxVariantReady(p, sv) ? gfxVariantHandle(p, sv) : 0;
   const ExecObject *po = ph ? execObject(ph) : NULL;
-  const unsigned pack = po ? (po->pack_stage[0] ? 1u : 0u) | (po->pack_stage[1] ? 2u : 0u) : 0u;
   const unsigned outc = (sv & VARIANT_STIPPLE) ? 0u
       : atomic_load_explicit(&p->pipe_outcome[(sv & VARIANT_RECT) && !p->rect ? 1 : 0], memory_order_relaxed);
   static const char *const ahead_name[6] = {"no", "queued", "copy", "copy_left", "boot", "capped"};
@@ -388,7 +387,7 @@ static void noteStrictWait(GfxDevice *d, const GfxPsoWaitItem *items, uint32_t n
           (unsigned)xnProf3dFrame(), (double)ns / 1e6, gfxPsoStrictReasonName(gfxPsoStrictReason(p)), p->nrt, p->dsv,
           p->depth_write, (unsigned)atomic_load_explicit(&p->stores_image, memory_order_relaxed),
           execPsoHeavyQueued(), nwait, joined, (unsigned long long)gfxPsoWorkKey(p, sv & VARIANT_RECT),
-          po ? po->key32 : 0u, (sv & VARIANT_RECT) ? 1u : 0u, (sv & VARIANT_STIPPLE) ? 1u : 0u, pack, pipeOutcomeName(outc),
+          po ? po->key32 : 0u, (sv & VARIANT_RECT) ? 1u : 0u, (sv & VARIANT_STIPPLE) ? 1u : 0u, 0u, pipeOutcomeName(outc),
           p->lazy ? (unsigned long long)p->lazy->desc.guest_hash[0] : 0ull, p->lazy ? (unsigned long long)p->lazy->desc.guest_hash[1] : 0ull, ahead_name[ahead < 6u ? ahead : 0u],
           t0 > p->created_ns ? (double)(t0 - p->created_ns) / 1e6 : 0.0, b0 ? ((double)b0 - (double)t0) / 1e6 : 0.0,   // ms from the announcement to the wait, from there to the build
           atomic_load_explicit(&p->build_stage_us, memory_order_relaxed) / 1e3, atomic_load_explicit(&p->build_pipe_us, memory_order_relaxed) / 1e3);

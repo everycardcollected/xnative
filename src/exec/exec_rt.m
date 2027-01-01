@@ -315,7 +315,7 @@ enum { kRtSpotScenes = 4 };
 typedef struct {
   struct { uint64_t va; RppScene s; } scene[kRtSpotScenes];
   RplDesc *list;                   // the game's list, read by the processor
-  uint32_t room, off;              // off: 1 the pack's ray shaders read the place as the object's number, 2 an object was lost once
+  uint32_t room, off;              // A lost object sets off to 2.
   BOOL lost_in;
   id<MTLBuffer> lost;              // the GPU counts objects that a ray can meet and that got no place
   uint64_t updates, full[5], news, ns, most_ns, unread;   // full: first, room, eight, new, the structure was replaced
@@ -3880,7 +3880,6 @@ typedef struct {
 } RtTlasPrep;
 
 static unsigned rtSpotsMatrix(const float *m) { return rt_inst_matrix_ok(m); }
-void execRtPlacesPack(ExecRt *rt, int fits) { if (rt && rt->spots && !fits) { rt->spots->off = 1u; if (g_xn_rt_places) fprintf(stderr, "[RT_PLACES_ON] off: the shader pack's ray shaders don't read the object's number\n"); } }
 // Under mu. The scene's places for this build, or NULL: build it as before.
 static RppScene *spotsPlanLocked(ExecRt *rt, const ExecRtOps *ops, const ExecBuildAS *b, uint64_t va, uint32_t n) {
   RtPlaces *k = rt->spots;

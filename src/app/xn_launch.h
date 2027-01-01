@@ -10,7 +10,6 @@
 
 enum { XL_SETTINGS_VERSION = 3 };
 
-// Settings: the 13 player settings, plus shader_pack (development: only --set can change it; a settings file cannot).
 typedef enum { XL_KIND_PATH, XL_KIND_ENUM, XL_KIND_BOOL } XlKind;
 typedef struct {
   __unsafe_unretained NSString *key;
@@ -18,7 +17,6 @@ typedef struct {
   __unsafe_unretained NSString *def;      // bool: "on" / "off"
   __unsafe_unretained NSString *allowed;  // enum: "a|b|c"
   __unsafe_unretained NSString *meaning;  // one line for --help
-  BOOL dev;                               // not a player setting
 } XlSetting;
 const XlSetting *xlSettings(unsigned *count);
 const XlSetting *xlSettingFor(NSString *key);              // NULL = unknown key
@@ -50,22 +48,9 @@ NSString *xlCacheDir(NSDictionary *s);
 NSString *xlGameExe(NSDictionary *s, NSString **error);    // nil + what to do about it
 NSString *xlRunPath(void);                                 // the xnative_run next to this executable
 
-typedef enum { XL_PACK_NONE, XL_PACK_MANUAL, XL_PACK_AUTO_STAMP, XL_PACK_AUTO_NEWEST, XL_PACK_AUTO_MISSING } XlPackSource;
-typedef struct {
-  NSString *path;       // nil = run without a pack
-  XlPackSource source;
-} XlPack;
-NSArray<NSString *> *xlPackRoots(NSDictionary *s, NSString *runPath);
-NSArray<NSString *> *xlPackCandidates(NSArray<NSString *> *roots);
-XlPack xlResolvePack(NSDictionary *s, NSString *cacheDir, NSArray<NSString *> *roots);
-NSString *xlPackSha(NSString *dir);
-
 typedef enum { XL_CACHE_FRESH, XL_CACHE_STALE, XL_CACHE_NO_STAMP, XL_CACHE_NO_WORKLIST, XL_CACHE_PACK_STALE } XlCacheState;
-XlCacheState xlCacheState(NSString *dir, NSString *packDir);
-// The folder the game really runs from (<cache>-number, <cache>-fixed or the cache itself), and the list file of a pack, nil without a readable one.
 NSDictionary *xlStamp(NSString *cacheDir);
-NSString *xlCacheInUse(NSString *cacheDir, NSString *packDir);
-NSString *xlPackList(NSString *packDir);
+NSString *xlCacheInUse(NSString *cacheDir);
 
 // Launch
 typedef struct {
@@ -73,7 +58,6 @@ typedef struct {
   NSDictionary<NSString *, NSString *> *env;  // XNATIVE_* the launcher sets
   NSArray<NSString *> *unset;                 // inherited XNATIVE_* the launcher removes (all of them)
   NSArray<NSString *> *notes;                 // adjustments made (e.g. FSR 4 on Series S)
-  XlPack pack;
 } XlLaunch;
 
 typedef enum { XL_PROFILE_PLAY, XL_PROFILE_BENCH } XlProfile;
@@ -87,7 +71,7 @@ typedef struct {
   NSArray<NSString *> *extra;             // runtime flags after "--"
   BOOL strictEnv;                         // refuse inherited XNATIVE_* instead of dropping them
   NSString *error;                        // nil, or why nothing may start (the chosen slot)
-  XlVersionFile version;                  // path nil = none. Its cache, pack, flags and variables lie under sets, env and extra, which win over them
+  XlVersionFile version;                  // path nil = none. Its cache, flags and variables lie under sets, env and extra, which win over them
 } XlRequest;
 
 typedef struct {
@@ -100,7 +84,7 @@ typedef struct {
   XlLaunch launch;
 } XlPlan;
 
-XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited, NSArray<NSString *> *packRoots);
+XlPlan xlPlan(XlRequest rq, NSString *runPath, NSDictionary<NSString *, NSString *> *inherited);
 
 // Play uses the version file beside the launcher and the settings selected in the window.
 // xlSmallerPicture: an old choice "Faster settings: On, smaller picture" of the game's menu stands for the quality preset Performance. It is taken

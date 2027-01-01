@@ -282,7 +282,6 @@ typedef struct {
   void *layer;
   uint64_t clock_hz;
   const char *archive;
-  const char *shader_pack_dir; // optional native MSC replacements, read at device creation
   float scene_lod_bias; // optional minification correction for scaled anisotropic materials
   // May be NULL. A page edit is being queued: `mapped` follows when it is applied. Called in queue order with the queue lock
   // held: it must not call the executor or wait.
@@ -303,7 +302,7 @@ typedef struct {
 
 // Constant samplers that a guest shader uses only for reads that name their level (src/gfx/gfx_exact_samp.h): no scene bias for them.
 enum { EXEC_EXACT_SAMPS = 8, EXEC_EXACT_KNOWN = 1, EXEC_EXACT_UNSURE = 2 };   // UNSURE: what some ordinary read uses is not known, n = 0
-typedef struct { uint32_t state, n, w[EXEC_EXACT_SAMPS][4]; } ExecExactSamps;
+typedef struct { uint32_t state, n, w[EXEC_EXACT_SAMPS][4], shifted; } ExecExactSamps;   // shifted: how many of its own samplers the scene's bias acts on in ordinary reads
 typedef struct {
   const void *geometry_lib, *pixel_lib, *compute_lib; size_t geometry_bytes, pixel_bytes, compute_bytes;
   uint8_t key[32];
@@ -337,8 +336,6 @@ typedef struct {
   // A stage's reflection has atomic64 (64-bit ulong texture atomics on RG32Uint/Sint). Without execSupportsAtomic64 the pipeline is refused at
   // creation; legacy draws check the bound RG32 atomic UAVs.
   uint8_t atomic64;
-  // Only a pipeline with a 2x2 fade mask in its pixel shader: our translation of that shader without the mask, if it binds the same things. NULL: not known.
-  const void *plain_pixel_lib; size_t plain_pixel_bytes;
   // GRID_LAYERS (src/exec/xn_grid_layers.inc): only a pipeline that sorts lamps or fog shapes into the grid of light tiles: its vertex program once more, made with
   // SHADER_OPT_GRID_LAYERS (a layer of the pass for each triangle). exec makes a second pipeline of it. NULL: no layered form.
   const void *layers_lib; size_t layers_bytes;
@@ -348,7 +345,7 @@ typedef struct {
 // IMG_STATIC: every image store / atomic of the stage writes through a static, slotted view (gpuc BindPlan img_wr_static) and the stage's bind-slot
 // table is attached whole (or the plan has none); MSC stages also have every static WRITE slot as a DX_BIND_UAV of their ABI.
 // RB_SLOT: the stage is this build's gpuc legacy MSL, whose image stores / atomics also mark the ticket's own slot row (env.tag slot field). Never
-// set for an MSC (DXIL) stage, a shader-pack stage or a source override.
+// set for an MSC (DXIL) stage, a source override.
 // NB_EXACT (compute only, BAR_DEFER route=nb): a gpuc legacy-MSL (native-bind, non-MSC) compute stage whose BindPlan is ALL_STATIC (no dynamic /
 // escaped use), has no scratch / BVH access, and whose slot table is attached whole: every guest-memory access goes through one of its static CB /
 // VIEW / SAMPLER / BUFFER slots (execNbResolveEx refuses any other slot class), so the slots are its exact access set.
@@ -364,12 +361,7 @@ void execInstallSpecializedPipe(Exec *e, ExecHandle base_pipe, ExecHandle spec_p
 void execInstallFallbackPipe(Exec *e, ExecHandle base_pipe, ExecHandle fallback_pipe);
 
 ExecHandle execPipeline(Exec *, const ExecPipelineDesc *, char why[160]);
-int execHasPackedShader(Exec *, uint64_t guest_hash);
-void execWireShader(Exec *, const void *lib, size_t bytes, uint64_t bind_plan_hash);   // the overhead wires for the pass behind the upscaler; not with a shader pack
-// Mask (bit 0 = MS/VS or CS, bit 1 = PS) of base's shader-pack stages that an optional class spec must keep as base's own; the other stages may still
-// be specialised. A mask of every stage = no spec.
-int execPackHasMasked(Exec *, uint64_t guest_hash);   // the shader pack has this pixel shader with the 2x2 fade mask
-unsigned execPackClassSpecKeepMask(Exec *, ExecHandle base, int is_compute);
+void execWireShader(Exec *, const void *lib, size_t bytes, uint64_t bind_plan_hash);   // the overhead wires for the pass behind the upscaler
 typedef struct { uint32_t format, type, width, height, depth, levels, slices, samples, usage; } ExecTextureDesc;
 ExecHandle execTexture(Exec *, const ExecTextureDesc *);
 ExecHandle execTextureLazy(Exec *, const ExecTextureDesc *);
@@ -552,7 +544,7 @@ int execTextureEnsureUsage(Exec *, ExecHandle, uint32_t add_usage);
 
 void execRelease(Exec *, ExecHandle, uint64_t after_ticket);
 void execReleaseAfterQueued(Exec *, ExecHandle);
-// xn_road_form.inc (SMOOTH_ROAD without a shader pack): `run` makes the form of pipeline h and ends with execRoadForm; it is called on a thread of its own when the row first asks. 0: not taken, `arg` stays the caller's.
+// xn_road_form.inc (SMOOTH_ROAD): `run` makes the form of pipeline h and ends with execRoadForm; it is called on a thread of its own when the row first asks. 0: not taken, `arg` stays the caller's.
 int execRoadLater(ExecHandle h, void (*run)(void *), void *arg);
 int execRoadForm(Exec *, ExecHandle h, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]);
 // exec_form_facts.inc: gives compute pipeline h its second form, which runs where the shader's line in form_facts.tsv holds. May take long: for a thread nobody waits for. 0: refused, see why.

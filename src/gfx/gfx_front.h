@@ -412,7 +412,7 @@ typedef struct {
   uint32_t tripwire_foreign;
   uint32_t tripwire_uav_drop;
   // Shader stages of this run that contain the check. 0: nothing could have raised the counter, so it is written as
-  // "not measured" and never as 0. Stages from the MSC route and the shader pack never contain them.
+  // "not measured" and never as 0. Stages from the MSC route never contain them.
   uint64_t tripwire_stages, fault_trap_stages;
   uint64_t async_pso_skipped;
   uint64_t draws_not_drawn;   // draws_dropped plus the three kinds left out while a pipeline was missing
@@ -1015,13 +1015,7 @@ HRESULT gfxFenceSignalMaintOwned(void *fence, uint64_t value, uint64_t own_lo, u
 // <cache_dir>/precompile_stamp.json (version 1) records the compiler identity a precompile ran under. A launch whose
 // current identity (gpuc / msc build ids, STAGE_CACHE_VER, auto fingerprint) differs from the stamp precompiles the
 // worklist before booting. Worklist growth alone never invalidates the stamp (gameplay appends to worklist.xnw).
-// the stamp also records the shader pack it was precompiled with ("pack_sha256" = SHA-256 of <pack>/pack.json,
-// "none" without one) and "stock_covered" (the stock pipelines of the worklist were precompiled too: any pack-less
-// precompile, or a pack precompile layered on a stamp of the same compiler identity that already covered stock). A
-// stamp without these fields is a pack-less one. The pack never enters auto_fingerprint.
-//   current pack none:  fresh iff identity matches and stock_covered.
-//   current pack P:     fresh iff identity matches and pack_sha256 == sha(P); else XN_PC_STALE_PACK (incremental:
-//                       stock stages / pipelines are archive hits, only pipelines holding a packed stage compile).
+// Older stamps may cover only replacement pipelines, so check stock_covered before reusing them.
 typedef enum { XN_PC_FRESH = 0, XN_PC_STALE_COMPILER = 1, XN_PC_NO_STAMP = 2, XN_PC_NO_WORKLIST = 3,
                XN_PC_STALE_PACK = 4, XN_PC_STALE_WORKLIST = 5 } XnPrecompileNeed;
 typedef struct {
@@ -1037,8 +1031,6 @@ typedef struct {
   uint32_t cur_stage_ver;
   uint32_t prev_stage_ver;
   uint64_t worklist_bytes;
-  char shader_pack_dir[1024];   // "" = no pack (copied from gfxPrecompileCheckEx; precompile loads the same pack)
-  char cur_pack_sha[65];        // "none" without a pack; "" when <pack>/pack.json is unreadable (XN_PC_STALE_PACK)
   char prev_pack_sha[65];       // stamp value ("none" when the stamp has no pack field)
   int prev_stock_covered;
   char reason[96];              // human-readable cause of a non-FRESH result
@@ -1048,12 +1040,6 @@ typedef struct {
 // bad args. A stamp otherwise FRESH whose worklist_path names a lower-priority built-in worklist than the one picked
 // is XN_PC_STALE_WORKLIST; growth of the stamped worklist never invalidates.
 int gfxPrecompileCheck(const char *cache_dir, const char *override_worklist, XnPrecompileCheck *out);
-// as gfxPrecompileCheck for a launch with --shader-pack shader_pack_dir (NULL / "" = none).
-int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, const char *shader_pack_dir,
-                         XnPrecompileCheck *out);
-// 64-hex SHA-256 of <shader_pack_dir>/pack.json (which pins every .metallib, stock and ABI digest), or "none"
-// for NULL / "". Pure file I/O (no Metal). Returns 1 on success, 0 (out_hex = "") when pack.json is unreadable.
-int gfxShaderPackFingerprint(const char *shader_pack_dir, char out_hex[65]);
 // 64-hex SHA-256 over gpuc/msc build ids, STAGE_CACHE_VER, toolchain version, resolved base flags and the
 // XNATIVE_GPUC2 / XNATIVE_MSC_* env (the same base flags gfxWorklistPrecompile compiles with).
 void gfxCurrentAutoPrecompileFp(char out_hex[65]);
@@ -1061,16 +1047,8 @@ uint32_t gfxStageCacheVersion(void);
 // Atomically (mkostemp + rename) writes <cache_dir>/precompile_stamp.json for the CURRENT build. Returns 1 on success.
 int gfxPrecompileWriteStamp(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
                             uint32_t expected, uint32_t compiled, uint32_t refused, uint32_t failed);
-// as gfxPrecompileWriteStamp for a precompile that loaded shader_pack_dir (NULL / "" = none). Writes
-// pack_sha256 / pack_dir / stock_covered (see XN_PC_STALE_PACK). Returns 0 when the pack's pack.json is unreadable.
-int gfxPrecompileWriteStampEx(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
-                              uint32_t expected, uint32_t compiled, uint32_t refused, uint32_t failed,
-                              const char *shader_pack_dir);
 // Parses a stamp file. Returns 1 iff it is complete valid JSON with version 1 and all four identity fields.
 int gfxPrecompileReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver);
-// also returns pack_sha256 ("none" when absent) and stock_covered (absent: 1 iff pack_sha256 is "none").
-int gfxPrecompileReadStampEx(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver,
-                             char pack_sha[65], int *stock_covered);
 
 typedef enum {
   XN_PC_PHASE_READING = 0, XN_PC_PHASE_COMPILING = 1, XN_PC_PHASE_FINISHING = 2,
@@ -1086,12 +1064,8 @@ typedef void (*XnPrecompileProgressFn)(const XnPrecompileProgress *p, void *ud);
 // before every item. Returns 0 success, 130 cancelled (no manifest, no stamp), 1 error, 2 bad args. The stamp is
 // written whenever the archive sealed and the manifest was written; the final callback phase is DONE in that case
 // even when individual items were refused/failed (rc stays 1 for those, as before), FAILED otherwise.
-// shader_pack_dir (NULL / "" = none) is loaded into the precompile Exec exactly as gameplay's --shader-pack, and
-// every item carries the runtime's guest hashes + MSC ABIs, so the packed replacement pipelines gameplay asks for are
-// the ones archived. The stamp records the pack.
 int gfxWorklistPrecompileEx(void *mtl_device, const char *worklist_path, const char *cache_dir, uint32_t jobs,
-                            XnPrecompileProgressFn progress_cb, void *progress_ud, _Atomic int *cancel_flag,
-                            const char *shader_pack_dir);
+                            XnPrecompileProgressFn progress_cb, void *progress_ud, _Atomic int *cancel_flag);
 
 // Single shaders of another build in a running game (gfx_pso_live.inc). device: the game's; gen 0 puts the originals back.
 int gfxShaderLive(void *device, uint32_t gen);

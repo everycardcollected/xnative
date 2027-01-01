@@ -1,6 +1,6 @@
 // Console barriers count finished waves as present, so Metal must keep counting them until every wave leaves the loop.
 // The live_ counter in the Metal library identifies shaders that can use SHADER_OPT_ROUNDS.
-// XNATIVE_ROUNDS=1: on. Off by default: a shader pack replaces the text's library by its checksum, so with a pack its own version of 264c5807 would no longer be found.
+// XNATIVE_ROUNDS=1 enables this change.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

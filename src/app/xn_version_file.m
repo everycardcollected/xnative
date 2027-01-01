@@ -63,6 +63,8 @@ XlVersionFile xlReadVersionFile(NSString *path, NSString *root, NSDictionary<NSS
     NSArray<NSString *> *w = [[line componentsSeparatedByCharactersInSet:blank] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
     if (!w.count) continue;
     NSString *kind = w[0], *value = w.lastObject;
+    if ([kind isEqual:@"shader_pack"]) kind = @"pack";
+    if ([kind isEqual:@"pack"] && w.count == 2 && [value isEqual:@"="]) { w = [w arrayByAddingObject:@""]; value = @""; }
     const NSUInteger want = [kind isEqual:@"switch"] ? 5 : [kind isEqual:@"fixed"] ? 4 : 3;
     if (w.count != want || ![w[want - 2] isEqual:@"="]) BAD(@"not understood: %@", [w componentsJoinedByString:@" "]);
     if (!seen.count && ![kind isEqual:@"format"]) BAD(@"the first entry must be the format");
@@ -74,11 +76,10 @@ XlVersionFile xlReadVersionFile(NSString *path, NSString *root, NSDictionary<NSS
         if (![value isEqual:@"1"]) BAD(@"there is no format %@", value);
         [sets addObject:kind];
       } else if ([@[@"version", @"commit", @"cache", @"pack", @"folder"] containsObject:kind]) {
-        const BOOL place = [@[@"cache", @"pack", @"folder"] containsObject:kind];
-        const BOOL none = [kind isEqual:@"pack"] && [value isEqual:@"none"];   // every shader is our own translation
-        if (place && !none && !insideProject(value)) BAD(@"not a folder inside the project: %@", value);
+        const BOOL place = [@[@"cache", @"folder"] containsObject:kind];
+        if (place && !insideProject(value)) BAD(@"not a folder inside the project: %@", value);
         const BOOL later = [kind isEqual:@"cache"] && [path.lastPathComponent isEqual:@XL_DEFAULT_PLAY];   // the first start makes it
-        if (place && !none && !later && !isFolder([root stringByAppendingPathComponent:value])) BAD(@"the folder is missing: %@", value);
+        if (place && !later && !isFolder([root stringByAppendingPathComponent:value])) BAD(@"the folder is missing: %@", value);
         [sets addObject:[kind isEqual:@"folder"] ? [@"folder " stringByAppendingString:value] : kind];
         one[kind] = value;
       } else if ([kind isEqual:@"flag"]) {
@@ -115,7 +116,7 @@ XlVersionFile xlReadVersionFile(NSString *path, NSString *root, NSDictionary<NSS
     for (NSString *s in sets) if (seen[s]) BAD(@"%@ is already set on line %@", s, seen[s]);
     for (NSString *s in sets) seen[s] = @(n);
   }
-  for (NSString *k in @[@"format", @"version", @"commit", @"cache", @"pack"])
+  for (NSString *k in @[@"format", @"version", @"commit", @"cache"])
     if (!seen[k]) STOP(@": the entry '%@' is missing", k);
   // A file copied from another version and not brought up to date.
   NSString *dir = path.stringByStandardizingPath.stringByDeletingLastPathComponent;
@@ -130,7 +131,10 @@ XlVersionFile xlReadVersionFile(NSString *path, NSString *root, NSDictionary<NSS
   // "Build All Shaders" (tools/play/build_shaders.py) names its finished cache in a file beside this one. Gone or damaged: the version's own, which is never changed.
   NSString *full = [[NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"cache"] encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (full.length && insideProject(full) && [NSFileManager.defaultManager fileExistsAtPath:[[root stringByAppendingPathComponent:full] stringByAppendingPathComponent:@"full.json"]]) f.cache = [root stringByAppendingPathComponent:full];
-  f.pack = [one[@"pack"] isEqual:@"none"] ? nil : [root stringByAppendingPathComponent:one[@"pack"]];
+  if (one[@"pack"].length && ![one[@"pack"] isEqual:@"none"]) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fprintf(stderr, "[launch] This version has no shader packs. Ignoring the pack in the version file.\n"); });
+  }
   f.flags = flags;
   f.env = env;
   f.changed = changed;

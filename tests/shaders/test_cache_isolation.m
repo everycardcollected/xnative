@@ -14,7 +14,6 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include "cache.h"
-#import "shader_pack.h"
 
 static int g_checks = 0;
 
@@ -341,112 +340,6 @@ static BOOL writeSignedManifest(NSString *path, uint32_t magic, const uint8_t id
   return [d writeToFile:path atomically:YES];
 }
 
-static NSString *shaHex(const void *bytes, size_t len) {
-  uint8_t sha[32]; char text[65];
-  CC_SHA256(bytes, (CC_LONG)len, sha);
-  for (unsigned i = 0; i < 32; i++) snprintf(text + 2*i, 3, "%02x", sha[i]);
-  return @(text);
-}
-
-static int testShaderPack(NSString *root, MockDevice *dev, CacheDesc compute, CacheDesc render, CacheDesc mesh) {
-  NSString *manifest = [root stringByAppendingPathComponent:@"pack.json"];
-  NSString *path = [root stringByAppendingPathComponent:@"1122334455667788.metallib"];
-  uint64_t hash = 0x1122334455667788ull;
-  static const DxilAbi abi = {.n_res_heap = 1, .gx = 64, .gy = 1, .gz = 1};
-  NSArray<NSString *> *stages = @[@"cs", @"ps", @"ms", @"vs"];
-  CacheDesc descs[] = {compute, render, mesh, render};
-  for (int route = 0; route < 2; ++route) for (int i = 0; i < 4; ++i) {
-    BOOL msl = route == 1;
-    const DxilAbi *layout = msl ? NULL : &abi;
-    size_t bytes = msl ? 0 : sizeof abi;
-    CacheDesc d = descs[i];
-    CacheStage *stage = i == 0 ? &d.compute : i == 1 ? &d.fragment : i == 2 ? &d.mesh : &d.vertex;
-    CacheStage stock = *stage;
-    CacheKey original, first, second;
-    CHECK(cacheKeyOf(0, &d, &original), "stock key");
-    NSMutableDictionary *row = [@{@"guest_hash": @"1122334455667788", @"stage": stages[i],
-                                  @"entry": stages[i], @"stock_sha256": shaHex(stock.lib, stock.bytes)} mutableCopy];
-    if (msl) row[@"route"] = @"msl";
-    else row[@"abi_sha256"] = shaHex(&abi, sizeof abi);
-    if (i == 0 || i == 2) row[@"group"] = @[@(d.group[0]), @1, @1];
-    for (int variant = 0; variant < 2; variant++) {
-      if (msl && variant) row[@"abi_sha256"] = NSNull.null;
-      if (!msl && variant) row[@"route"] = @"msc";
-      if (i == 0) {
-        if (variant || msl) row[@"indirect"] = variant ? @YES : @NO;
-        row[@"grid"] = variant ? nil : @[@60, @68, @1];
-        if (variant && !msl) row[@"resources"] = @[@4096];
-      }
-      NSData *lib = [(variant ? @"MTLBsecond" : @"MTLBfirst") dataUsingEncoding:NSUTF8StringEncoding];
-      row[@"sha256"] = shaHex(lib.bytes, lib.length);
-      CHECK([lib writeToFile:path atomically:YES], "pack lib");
-      CHECK([[NSJSONSerialization dataWithJSONObject:@[row] options:0 error:NULL] writeToFile:manifest atomically:YES], "manifest");
-      XNShaderPack *pack = [XNShaderPack load:root.UTF8String device:(id)dev];
-      CHECK([pack containsGuest:hash] && ![pack containsGuest:hash + 1], "guest lookup");
-      CacheStage other = stock;
-      other.bytes--;
-      CHECK(![pack apply:&other guest:hash stage:stages[i] abi:layout bytes:bytes group:d.group], "wrong stock variant");
-      DxilAbi bad = abi; bad.flags = 1;
-      CHECK(![pack apply:stage guest:hash stage:stages[i] abi:&bad bytes:sizeof bad group:d.group], "ABI mismatch");
-      CHECK(![pack apply:stage guest:hash stage:stages[i] abi:msl ? &abi : NULL
-                   bytes:msl ? sizeof abi : 0 group:d.group], "wrong route");
-      CHECK(![pack apply:stage guest:hash stage:stages[i] abi:NULL bytes:sizeof abi group:d.group], "missing ABI data");
-      CHECK(![pack apply:stage guest:hash stage:@"wrong" abi:layout bytes:bytes group:d.group], "wrong stage");
-      CHECK(![pack apply:stage guest:hash+1 stage:stages[i] abi:layout bytes:bytes group:d.group], "wrong guest");
-      if (i == 0 || i == 2) {
-        uint32_t wrong[3] = {128, 1, 1};
-        CHECK(![pack apply:stage guest:hash stage:stages[i] abi:layout bytes:bytes group:wrong], "threadgroup mismatch");
-      }
-      CacheKey k;
-      CHECK(cacheKeyOf(0, &d, &k) && !memcmp(&original, &k, sizeof k), "miss preserves stock key");
-      XNPackedStage *selected = [pack apply:stage guest:hash stage:stages[i] abi:layout bytes:bytes group:d.group];
-      CHECK(selected && !strcmp(stage->name, stages[i].UTF8String), "entry selected");
-      if (i == 0) {
-        MTLSize g = MTLSizeMake(64, 1, 1), grid = MTLSizeMake(60, 68, 1), zero = MTLSizeMake(0, 0, 0);
-        BOOL ind = variant != 0;
-        CHECK([selected matchesDispatch:ind group:g grid:ind ? zero : grid waveSplit:1 resourcesMatch:YES], "matching dispatch");
-        CHECK(![selected matchesDispatch:!ind group:g grid:grid waveSplit:1 resourcesMatch:YES], "wrong dispatch mode");
-        CHECK(![selected matchesDispatch:ind group:grid grid:grid waveSplit:1 resourcesMatch:YES], "wrong physical group");
-        CHECK([selected matchesDispatch:ind group:g grid:grid waveSplit:4 resourcesMatch:YES] == msl, "split-grid contract");
-        if (!ind) CHECK(![selected matchesDispatch:NO group:g grid:zero waveSplit:1 resourcesMatch:YES], "wrong direct grid");
-        if (ind && !msl) CHECK(![selected matchesDispatch:YES group:g grid:zero waveSplit:1 resourcesMatch:NO], "resource mismatch");
-      }
-      CHECK(cacheKeyOf(0, &d, &k) && memcmp(&original, &k, sizeof k), "replacement isolated from stock");
-      stage->name = stock.name;
-      CacheKey *content = variant ? &second : &first;
-      CHECK(cacheKeyOf(0, &d, content) && memcmp(content, &k, sizeof k), "same library, different entry");
-      *stage = stock;
-    }
-    CHECK(memcmp(&first, &second, sizeof first), "same entry, different bytes must isolate cache");
-    NSMutableArray *invalid = [@[@{@"route": @"other"}, @{@"route": NSNull.null},
-                                 @{@"abi_sha256": msl ? shaHex(&abi, sizeof abi) : NSNull.null},
-                                 @{@"entry": i == 0 ? @"ps" : @"cs"}, @{@"indirect": @1}] mutableCopy];
-    if (i == 0) {
-      [invalid addObject:@{@"grid": @[@1, @1, @1]}];
-      if (msl) [invalid addObject:@{@"resources": @[@4096]}];
-    } else [invalid addObject:@{@"indirect": @YES}];
-    for (NSDictionary *fields in invalid) {
-      NSMutableDictionary *wrong = [row mutableCopy];
-      [wrong addEntriesFromDictionary:fields];
-      CHECK([[NSJSONSerialization dataWithJSONObject:@[wrong] options:0 error:NULL] writeToFile:manifest atomically:YES], "invalid row");
-      XNShaderPack *rejected = [XNShaderPack load:root.UTF8String device:(id)dev];
-      CHECK(![rejected containsGuest:hash] && atomic_load(&rejected->fallbacks) == 1, "invalid row rejected");
-    }
-    CHECK([[NSJSONSerialization dataWithJSONObject:(@[row, row]) options:0 error:NULL] writeToFile:manifest atomically:YES], "duplicate manifest");
-    XNShaderPack *dupe = [XNShaderPack load:root.UTF8String device:(id)dev];
-    CHECK(![dupe containsGuest:hash], "ambiguous guest rejected");
-    CHECK([[NSJSONSerialization dataWithJSONObject:@[row] options:0 error:NULL] writeToFile:manifest atomically:YES], "restore manifest");
-    CHECK([@"MTLBcorrupt" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL], "damage library");
-    XNShaderPack *damaged = [XNShaderPack load:root.UTF8String device:(id)dev];
-    CHECK(![damaged containsGuest:hash], "damaged library rejected");
-    CHECK([@"[{},null]" writeToFile:manifest atomically:YES encoding:NSUTF8StringEncoding error:NULL], "malformed manifest");
-    XNShaderPack *badPack = [XNShaderPack load:root.UTF8String device:(id)dev];
-    CHECK(atomic_load(&badPack->fallbacks) == 2 && ![badPack apply:stage guest:hash stage:stages[i]
-          abi:&abi bytes:sizeof abi group:d.group] && stage->lib == stock.lib, "malformed entries leave stock intact");
-  }
-  return 0;
-}
-
 // Main Test Suite
 
 static int runTests(int negMode) {
@@ -489,7 +382,6 @@ static int runTests(int negMode) {
     MockDevice *dev = [MockDevice new];
     char why[160] = {0};
 
-    CHECK(!testShaderPack(root, dev, dCompute, dRender, dMesh), "pack isolation and fallback");
 
     // Test 1: without validation, identity and keys have not changed
     CacheConfig prodCfg = {.version = CACHE_VERSION, .flags = 0, .dir = prodDir.UTF8String, .seal_entries = 16};

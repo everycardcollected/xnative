@@ -3,6 +3,7 @@
 // (if/else/while on reducible CFGs, switch fallback on irreducible CFGs), and typed SSA values.
 #include "shader.h"
 #include "v2.h"
+#include "../compile/shift.h"
 #include "tables2.h"
 #include <ctype.h>
 #include <stdatomic.h>
@@ -1051,14 +1052,11 @@ static void e2EmitSubst(Text *out, const char *expr, const char *va, const char 
   }
 }
 
-// Decode a compile-time constant raw RDNA2 S# descriptor into an exact Metal `constexpr sampler`
-// matching image.c:staticSampler bit-for-bit!
-static int e2TryConstSampler(const V2Func *fn, V2Val samp_v, int is_cmp, char out_decl[360], float *out_bias) {
-  if (out_bias) *out_bias = 0.0f;
+// The four words of a sampler that is a constant of the program, if it is one.
+static int e2ConstSampWords(const V2Func *fn, V2Val samp_v, uint32_t w[4]) {
   if (samp_v >= fn->nval) return 0;
   const V2Inst *si = &fn->insts[fn->def_inst[samp_v]];
   if (si->kind != V2_OP_RESOLVE_SAMP || si->nargs < 4u) return 0;
-  uint32_t w[4];
   for (uint8_t k = 0; k < 4u; k++) {
     V2Val av = fn->args[si->arg_off + k];
     if (av >= fn->nval) return 0;
@@ -1066,15 +1064,27 @@ static int e2TryConstSampler(const V2Func *fn, V2Val samp_v, int is_cmp, char ou
     if (ci->kind != V2_OP_CONST || ci->type != V2_T_U32) return 0;
     w[k] = (uint32_t)ci->imm64;
   }
+  return 1;
+}
+
+// A gradient read through the program's own anisotropic sampler keeps the title's bias alone (shift.h).
+static void e2GradShift(const Emit2 *e, V2Val samp_v, int is_cmp, char bias[GPU_SHIFT_TEXT]) {
+  uint32_t w[4];
+  if (bias[0] && e2ConstSampWords(e->fn, samp_v, w) && gpuSampAniso(w)) gpuReadShift(bias, w, is_cmp, 0);
+}
+
+// Decode a compile-time constant raw RDNA2 S# descriptor into an exact Metal `constexpr sampler`
+// matching image.c:staticSampler bit-for-bit!
+// out_bias: what each read through it adds to its level (shift.h); without it a sampler with a bias of its own is refused.
+static int e2TryConstSampler(const Emit2 *e, V2Val samp_v, int is_cmp, char out_decl[360], char out_bias[GPU_SHIFT_TEXT]) {
+  if (out_bias) out_bias[0] = 0;
+  uint32_t w[4];
+  if (!e2ConstSampWords(e->fn, samp_v, w)) return 0;
   if ((w[0] | w[1] | w[2] | w[3]) == 0u || w[3] == 0x53230001u) return 0;
   if (((w[1] ^ ~w[0]) | ((w[0] >> 24) ^ 0x5eu) | w[2]) == 0u) return 0; // dynamic handle, not raw S#
 
-  uint32_t bias_bits = w[2] & 0x3fffu;
-  if (bias_bits) {
-    if (!out_bias) return 0;
-    int32_t sb = (int32_t)(bias_bits << 18) >> 18;
-    *out_bias = (float)sb / 256.0f;
-  }
+  if (out_bias) gpuReadShift(out_bias, w, is_cmp, e->c->p->stage == GPU_PIXEL && (e->c->p->forms & SHADER_PIXEL_FORM_SHIFT));
+  else if (w[2] & 0x3fffu) return 0;
   static const char *const kAddr[4] = { "repeat", "mirrored_repeat", "clamp_to_edge", "clamp_to_border" };
   static const char *const kCmp[8] = { "never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always" };
   uint32_t cx = w[0] & 7u, cy = (w[0] >> 3) & 7u, cz = (w[0] >> 6) & 7u;
@@ -1222,7 +1232,7 @@ static void e2EmitImgLoadCall(Emit2 *e, const V2Inst *in, unsigned dim, const ch
 }
 
 static void e2EmitImgSampleBody(Emit2 *e, const V2Inst *in, unsigned dim, V2Val samp_v,
-                                int is_cs, float sbias, const char *smref, const char *tx_expr) {
+                                int is_cs, const char *shift, const char *smref, const char *tx_expr) {
   const Op *op = &e->c->op[in->aux0];
   const Inst *inst = &op->i;
   const char *nm = inst->row->name;
@@ -1255,6 +1265,9 @@ static void e2EmitImgSampleBody(Emit2 *e, const V2Inst *in, unsigned dim, V2Val 
   if (ncoord > 2u) e2ImgCo(cz, abuf, at, 2u, a16, 1);
   if (ml || mcl) e2ImgCo(clod, abuf, at, ncoord, a16, 1);
 
+  char sbias[GPU_SHIFT_TEXT];
+  snprintf(sbias, sizeof sbias, "%s", shift);
+  if (md) e2GradShift(e, samp_v, 0, sbias);
   int tid = ++e->temp_id;
   char offs[64] = "";
   if (mo) {
@@ -1266,10 +1279,10 @@ static void e2EmitImgSampleBody(Emit2 *e, const V2Inst *in, unsigned dim, V2Val 
     if (a16) snprintf(bias_e, sizeof bias_e, "float(as_type<half>(ushort(%s)))", abuf[b_idx]);
     else snprintf(bias_e, sizeof bias_e, "as_type<float>(%s)", abuf[b_idx]);
   }
-  if (sbias != 0.0f) {
+  if (sbias[0]) {
     char tmpb[224];
-    if (bias_e[0]) snprintf(tmpb, sizeof tmpb, "((%s) + %.6ff)", bias_e, sbias);
-    else snprintf(tmpb, sizeof tmpb, "%.6ff", sbias);
+    if (bias_e[0]) snprintf(tmpb, sizeof tmpb, "((%s) + %s)", bias_e, sbias);
+    else snprintf(tmpb, sizeof tmpb, "%s", sbias);
     snprintf(bias_e, sizeof bias_e, "%s", tmpb);
   }
   if (!is_cs && !mlz && !ml && e2NbSlot(e, samp_v) == UINT32_MAX) {
@@ -1549,9 +1562,9 @@ static void e2EmitImgBatch(Emit2 *e, const V2Inst **batch, uint32_t nb, const E2
       return;
     }
 
-    float sbias = 0.0f;
+    char sbias[GPU_SHIFT_TEXT] = "";
     char cs_decl[360] = "";
-    int is_cs = e2TryConstSampler(e->fn, key->samp_v, 0, cs_decl, &sbias);
+    int is_cs = e2TryConstSampler(e, key->samp_v, 0, cs_decl, sbias);
     char scond[96] = "";
     if (!is_cs) {
       if (ss != UINT32_MAX) {
@@ -1620,9 +1633,9 @@ static void e2EmitImgBatch(Emit2 *e, const V2Inst **batch, uint32_t nb, const E2
     textAdd(e->out, "  }\n}\n");
     for (uint32_t b = 0; b < nb; b++) e2EmitImgPack(e, batch[b], 0, 1, dk_expr);
   } else {
-    float sbias = 0.0f;
+    char sbias[GPU_SHIFT_TEXT] = "";
     char cs_decl[360] = "";
-    int is_cs = e2TryConstSampler(e->fn, key->samp_v, 0, cs_decl, &sbias);
+    int is_cs = e2TryConstSampler(e, key->samp_v, 0, cs_decl, sbias);
     char vcond[128], scond[128] = "", gcond[256];
     const int once = key->bkind == 2u && e2ViewOnce(e, key->view_v, 4u);
     if (once) snprintf(vcond, sizeof vcond, "_vh%u != 0ul", key->view_v);
@@ -1953,7 +1966,8 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
     e2ImgCo(cx, abuf, 0u, 0u, a16, 1);
     e2ImgCo(cy, abuf, 0u, 1u, a16, 1);
     char cs_decl[360] = "";
-    int is_cs = e2TryConstSampler(e->fn, samp_v, 0, cs_decl, NULL);
+    char sbias[GPU_SHIFT_TEXT] = "";
+    int is_cs = e2TryConstSampler(e, samp_v, 0, cs_decl, (c->p->forms & SHADER_PIXEL_FORM_SHIFT) ? sbias : NULL);
     char vcond[128] = "", scond[128] = "", gcond[256];
     if (vs != UINT32_MAX) { if (!e2NbIsNonNull(e, vs)) snprintf(vcond, sizeof vcond, "ns_[%u].address_or_read_id != 0ul", vs); }
     else snprintf(vcond, sizeof vcond, "%s != 0u && %s[%s].read != 0ul", vbuf, vtab, vbuf);
@@ -1978,8 +1992,18 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
       textAdd(e->out, "  const uint _vr%d = %s;\n", tid, vbuf);
       textAdd(e->out, "  %s %s &_lt = *(%s %s *)&%s[_vr%d].read; float2 _lp = float2(%s, %s); float4 _lr = 0.0f;\n", qsp, lt, qsp, lt, vtab, tid, cx, cy);
     }
-    if (dmask & 1u) textAdd(e->out, "  _lr.x = _lt.calculate_clamped_lod(%s, _lp);\n", smref);
-    if (dmask & 2u) textAdd(e->out, "  _lr.y = _lt.calculate_unclamped_lod(%s, _lp);\n", smref);
+    if (sbias[0]) {
+      uint32_t w[4] = {0};
+      (void)e2ConstSampWords(e->fn, samp_v, w);
+      char level[GPU_SHIFT_TEXT + 64], top[2 * GPU_SHIFT_TEXT + 96];
+      snprintf(level, sizeof level, "_lt.calculate_unclamped_lod(%s, _lp) + %s", smref, sbias);
+      gpuLodShift(top, w, level, "_lt");
+      if (dmask & 1u) textAdd(e->out, "  _lr.x = %s;\n", top);
+      if (dmask & 2u) textAdd(e->out, "  _lr.y = %s;\n", level);
+    } else {
+      if (dmask & 1u) textAdd(e->out, "  _lr.x = _lt.calculate_clamped_lod(%s, _lp);\n", smref);
+      if (dmask & 2u) textAdd(e->out, "  _lr.y = _lt.calculate_unclamped_lod(%s, _lp);\n", smref);
+    }
     textAdd(e->out, "  _ir%u = as_type<uint4>(_lr);\n}\n", in->dst);
   } else if (is_gather || is_sample) {
     int mo = 0, mb = 0, mc = 0, md = 0, ml = 0, mlz = 0, mcl = 0;
@@ -2005,9 +2029,9 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
     if (ncoord > 2u) e2ImgCo(cz, abuf, at, 2u, a16, 1);
     if (ml || mcl) e2ImgCo(clod, abuf, at, ncoord, a16, 1);
 
-    float sbias = 0.0f;
+    char sbias[GPU_SHIFT_TEXT] = "";
     char cs_decl[360] = "";
-    int is_cs = e2TryConstSampler(e->fn, samp_v, mc, cs_decl, &sbias);
+    int is_cs = e2TryConstSampler(e, samp_v, mc, cs_decl, sbias);
     if (is_gather) {
       load_cls_d16 = 1;
       unsigned ch = (dmask & 1u) ? 0u : (dmask & 2u) ? 1u : (dmask & 4u) ? 2u : 3u;
@@ -2103,6 +2127,7 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
       int compute_quad = implicit && (c->p->stage == GPU_COMPUTE);
       int pixel_grad = implicit && c->p->stage == GPU_PIXEL && dim != 0 && dim != 4 &&
                        (!view_unif || (!is_cs && !samp_unif));
+      if (md || pixel_grad) e2GradShift(e, samp_v, mc, sbias);
       int run_all_lanes = implicit || exec_known;
       int has_fb = (instField(inst, 21, 1) || instField(inst, 22, 1)) ? 1 : 0;
       if (vs != UINT32_MAX && e2NbIsNull(e, vs) && !implicit && !has_fb) {
@@ -2160,10 +2185,10 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
           if (a16) snprintf(bias_e, sizeof bias_e, "float(as_type<half>(ushort(%s)))", abuf[b_idx]);
           else snprintf(bias_e, sizeof bias_e, "as_type<float>(%s)", abuf[b_idx]);
         }
-        if (sbias != 0.0f) {
+        if (sbias[0]) {
           char tmpb[224];
-          if (bias_e[0]) snprintf(tmpb, sizeof tmpb, "((%s) + %.6ff)", bias_e, sbias);
-          else snprintf(tmpb, sizeof tmpb, "%.6ff", sbias);
+          if (bias_e[0]) snprintf(tmpb, sizeof tmpb, "((%s) + %s)", bias_e, sbias);
+          else snprintf(tmpb, sizeof tmpb, "%s", sbias);
           snprintf(bias_e, sizeof bias_e, "%s", tmpb);
         }
         if (!is_cs && !mc && !mlz && !ml && ss == UINT32_MAX) {
@@ -3805,8 +3830,8 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
     }
     case V2_OP_RESOLVE_SAMP: {
       char cs_dummy[360];
-      float sb_dummy = 0.0f;
-      if (e2TryConstSampler(e->fn, in->dst, (int)in->aux0, cs_dummy, &sb_dummy)) {
+      char sb_dummy[GPU_SHIFT_TEXT] = "";
+      if (e2TryConstSampler(e, in->dst, (int)in->aux0, cs_dummy, sb_dummy)) {
         // Compile-time constant raw RDNA2 S# -> emitted directly as constexpr sampler at use sites!
         break;
       }

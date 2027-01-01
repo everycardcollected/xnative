@@ -1,5 +1,4 @@
-// The title's 64 shaders that hold image_bvh*_intersect_ray (tools/rt/rt_census.c) and, for each, what its shader-pack
-// row does. With --hw-rt only the guest's own structure is empty: a shader that walks it hits nothing.
+// Keep the original ray shader classifications for logs that compare runs.
 #pragma once
 #include "xn_heavy_on.h"
 #include <stdint.h>
@@ -86,23 +85,12 @@ static inline uint32_t xnRtShaderIndex(uint64_t guest_hash) {
   return 0;
 }
 
-// XNATIVE_RT_SHADOW_FIX: ray shaders that our own translation compiles against the Metal scene (SHADER_OPT_RT_NATIVE)
-// instead of the guest's, which is empty under --hw-rt only. Only meaningful in that mode.
-//   off | trace | upsample | both: the leak-plug sun shadow trace and its upsample, which have no pack row
-//   distant: the plain trace and its upsample, which then no longer use their pack rows | shadows: the four
-//   sun: the leak-plug pair and the checkerboard sun shadow rays
-//   all (default): every ray shader the translation covers whose pack row is missing or does not fit (kXnRtNative): lighting and reflections too,
-//   without it their rays hit nothing. Three lighting shaders run their pack rows instead (kXnRtOwn).
-//   The pack's own file of a0ca5659 sees every texture black and is refused (xn_pack_marks.h): with it, ours runs. The pack here holds a corrected copy
-//   or a list of guest hashes, first 8 digits each
+// XNATIVE_RT_SHADOW_FIX selects which ray shaders trace the Metal scene when the guest structure is empty.
 #define XN_RT_LEAKPLUG_TRACE    0x6fe22a37ef3c5b18ull
 #define XN_RT_LEAKPLUG_UPSAMPLE 0x491a830291ac648dull
 #define XN_RT_DISTANT_TRACE     0xa893c749f18fa47aull
 #define XN_RT_DISTANT_UPSAMPLE  0x3948da535bbb60e3ull
-// Its pack version sets the shadow mark 0x8000 when the ray misses, the original when it hits. Ours runs by default; XNATIVE_PACK_ALL=1 gives
-// the pack's version back. Not in kLeftOut (shader_pack.m): with XNATIVE_RT_SHADOW_FIX=off no version would see the Metal scene.
 #define XN_RT_SHADOWS_MIXED     0x61b8195a0e2fad8dull
-// Its pack version loses hits where a solid and a see-through or cut-out surface lie in the same place, a decal on a wall. Ours runs while RAY_OWN has bit 64 (the default).
 #define XN_RT_SCREEN_PROBES     0xa403e76ec4754f54ull
 // XNATIVE_RT_BRANCHES overrides the default that uses shorter ray walks for these shaders with XNATIVE_HEAVY.
 static const uint64_t kXnRtBranch[] = {
@@ -114,7 +102,6 @@ static const uint64_t kXnRtBranch[] = {
 };
 static const uint64_t kXnRtNative[] = {
   XN_RT_LEAKPLUG_TRACE, XN_RT_LEAKPLUG_UPSAMPLE,
-  // XN_RT_SCREEN_PROBES (CS_ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar, downtown, every frame) is ours through RAY_OWN 64; without that bit its pack row runs.
   0x0a996e183a0695e6ull,   // CS_TraceShadowRays_Checkerboard
   0xe9727ec265b5bb7dull,   // CS_ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning
   0x6319bd65dcbf0ae5ull,   // CS_PPR_Raytrace
@@ -158,10 +145,7 @@ static inline int xnRtShadowFix(uint64_t guest_hash) {
   return strstr(v, h) != NULL;
 }
 
-// Ray shaders that run their pack row, which traces the Metal scene, and which our own translation covers too. Under --hw-rt only their
-// fallback pipeline is that translation (SHADER_OPT_RT_NATIVE); it runs when the pack version does not fit a dispatch,
-// because the plain translation walks the empty guest structure and every ray misses. XN_RT_SHADOWS_MIXED is ours from the
-// start (kXnRtNative) and stands here for XNATIVE_PACK_ALL=1; XN_RT_SCREEN_PROBES is ours by the default of RAY_OWN (64).
+// Each bit of XNATIVE_RAY_OWN refers to the shader at the same position in this list.
 static const uint64_t kXnRtOwn[] = {
   XN_RT_DISTANT_TRACE, XN_RT_DISTANT_UPSAMPLE, 0x462ec7020ab5b00aull, XN_RT_SHADOWS_MIXED, 0x9b3b4265e8122ce7ull, 0xd31b2a126eab1bd7ull,
   XN_RT_SCREEN_PROBES,

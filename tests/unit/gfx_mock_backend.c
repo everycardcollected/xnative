@@ -422,11 +422,9 @@ ExecHandle execTextureView(Exec *e, ExecHandle of, uint32_t f, uint32_t l, uint3
 }
 #include "../../src/exec/exec_dev.h"
 static void *dup_(const void *p, size_t n) { if (!n) return NULL; void *q = malloc(n); memcpy(q, p, n); return q; }
-__attribute__((weak)) int execHasPackedShader(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }
 __attribute__((weak)) void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) { (void)e; (void)lib; (void)bytes; (void)plan; }
 __attribute__((weak)) int execRoadLater(ExecHandle h, void (*run)(void *), void *arg) { (void)h; (void)run; (void)arg; return 0; }
 __attribute__((weak)) int execRoadForm(Exec *e, ExecHandle h, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]) { (void)e; (void)h; (void)lib; (void)bytes; (void)group; (void)simd; (void)why; return 0; }
-int execPackHasMasked(Exec *e, uint64_t guest_hash) { (void)e; (void)guest_hash; return 0; }   // no shader pack here
 int execPipelineSecondForm(Exec *e, ExecHandle h, uint64_t guest, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]) {
   (void)e; (void)h; (void)guest; (void)lib; (void)bytes; (void)group; (void)simd; snprintf(why, 160, "the mock has none"); return 0;
 }
@@ -985,7 +983,6 @@ void execInvalidateRt(Exec *e, uint64_t va, uint64_t bytes) { (void)e; (void)va;
 void execSetNativeBindHooks(Exec *e, ExecNbFallbackFn fb_fn, ExecNbSpecReqFn spec_fn, void *ud) { (void)e; (void)fb_fn; (void)spec_fn; (void)ud; }
 void execInstallSpecializedPipe(Exec *e, ExecHandle base_pipe, ExecHandle spec_pipe, const void *proof_pair) { (void)e; (void)base_pipe; (void)spec_pipe; (void)proof_pair; }
 void execInstallFallbackPipe(Exec *e, ExecHandle base_pipe, ExecHandle fallback_pipe) { (void)e; (void)base_pipe; (void)fallback_pipe; }
-unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle base, int is_compute) { (void)e; (void)base; (void)is_compute; return 0u; }
 // Gfx reads a pipeline's pack stages / key32 for precompile counts and [PSO_STRICT_WAIT]; the mock has no objects.
 ExecObject *execObject(ExecHandle h) { (void)h; return NULL; }
 ShaderErr shaderCompileBound(const uint8_t *guest_bytes, size_t guest_len, const ShaderCompileOpts *opts, const void *variant_proof, ShaderOutput *out) {

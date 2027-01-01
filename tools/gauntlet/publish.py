@@ -2,7 +2,6 @@
 """Prepare a finished Gauntlet report for a static host without changing the report."""
 import argparse
 import base64
-import getpass
 import html
 import json
 import math
@@ -13,6 +12,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+import details
 import report
 
 
@@ -130,7 +130,7 @@ def private_field(key):
 
 def identities():
     host = socket.gethostname()
-    return {getpass.getuser(), host, host.split(".")[0]} - {""}
+    return {*details.logins(), host, host.split(".")[0]} - {""}
 
 
 def words(values):

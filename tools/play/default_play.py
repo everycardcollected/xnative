@@ -18,9 +18,10 @@ def default(text):
         w = raw.split('#')[0].split()
         if not w: continue
         if w[0] == 'folder': continue   # what must be there for a version; here the game says what it does without
-        if w[0] in ('commit', 'cache', 'pack'):
-            if w[0] == 'pack' and w[2] != 'none': raise SystemExit(f'line {n}: a checkout has no shader pack, this version needs {w[2]}')
-            out.append(f'{w[0]} = ' + {'commit': 'none', 'cache': 'caches/play', 'pack': 'none'}[w[0]]); continue
+        if w[0] == 'pack':   # older versions name one
+            if w[2] != 'none': raise SystemExit(f'line {n}: this version needs the shader pack {w[2]}, a checkout has none')
+            continue
+        if w[0] in ('commit', 'cache'): out.append(f'{w[0]} = ' + {'commit': 'none', 'cache': 'caches/play'}[w[0]]); continue
         if w[0] in ('format', 'version', 'flag') and len(w) == 3: out.append(' '.join(w)); continue
         m = re.fullmatch(r'(?:fixed|switch PLAY_\w+) (XNATIVE_\w+) = (\S+)', ' '.join(w))
         if not m: raise SystemExit(f'line {n} is not understood: {raw}')

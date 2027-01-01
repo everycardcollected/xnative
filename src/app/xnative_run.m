@@ -26,7 +26,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "xn_pack_file.h"
 #include "xn_match.h"
 #include "xn_looks.h"
 #include "xn_hdr.h"
@@ -9326,17 +9325,14 @@ static int rt_canonicalize_existing_prefix(const char *abs_path, char *out, size
   }
 }
 
-// The faster shader versions (formats fixed, src/gfx/slot_facts.tsv) live in a cache of their own, <cache>-fixed, so that <cache>
-// stays as older builds and XNATIVE_FIXED_SHADERS=0 know it. The first start clones it (file clones: seconds, no space on
-// APFS), and the precompile then adds the versions. A pack that goes by object numbers has <cache>-number instead, cloned from <cache>-fixed, and a game without a pack has <cache>-own, cloned from the newest of the others (xn_pack_file.h).
-static const char *rt_fixed_cache_dir(const char *cache_dir, const char *shader_pack_dir) {
+// Seed the new cache from the first available cache in the same order as the launcher.
+static const char *rt_fixed_cache_dir(const char *cache_dir) {
   const char *on = getenv("XNATIVE_FIXED_SHADERS");
   if (on && !strcmp(on, "0")) return cache_dir;
-  NSString *old = [@(cache_dir) stringByStandardizingPath], *dir = [old stringByAppendingString:@(xnPackCacheEnd(shader_pack_dir))];
+  NSString *old = [@(cache_dir) stringByStandardizingPath], *dir = [old stringByAppendingString:@"-own"];
   NSFileManager *fm = NSFileManager.defaultManager;
   for (NSString *end in @[@"-fixed", @"-number", @"-own"]) if ([old hasSuffix:end]) return cache_dir;
-  const int own = !shader_pack_dir || !*shader_pack_dir;
-  for (NSString *end in own ? @[@"-number", @"-fixed"] : xnPackByNumber(shader_pack_dir) ? @[@"-fixed"] : @[])
+  for (NSString *end in @[@"-number", @"-fixed"])
     if ([fm fileExistsAtPath:[old stringByAppendingString:end]]) { old = [old stringByAppendingString:end]; break; }
   if (![fm fileExistsAtPath:dir] && [fm fileExistsAtPath:old]) {
     NSString *part = [dir stringByAppendingString:@".making"];   // left by a start that was cut off
@@ -9563,7 +9559,7 @@ int main(int argc, char **argv) {
     const char *dump_frames_dir = NULL;
     const char *dump_frames_at_spec = NULL;
     const char *worklist_out = NULL;
-    const char *prewarm_path = NULL, *shader_pack_dir = NULL;
+    const char *prewarm_path = NULL;
     int async_pso = 0, detach_residency = 0;
     const char *precompile_path = NULL;
     uint32_t precompile_jobs = 0;
@@ -9614,9 +9610,6 @@ int main(int argc, char **argv) {
           return 2;
         }
         xnSetHwRtMode(xnParseHwRt(argv[i]));
-      }
-      else if (strcmp(argv[i], "--shader-pack") == 0) {
-        if (rt_take_path_arg(argc, argv, &i, "--shader-pack", &shader_pack_dir) != 0) return 2;
       }
       else if (strcmp(argv[i], "--prewarm-pso") == 0) {
         if (rt_take_path_arg(argc, argv, &i, "--prewarm-pso", &prewarm_path) != 0) return 2;
@@ -9779,9 +9772,8 @@ int main(int argc, char **argv) {
         return 2;
       }
     }
-    // --precompile honours --shader-pack (archives the packed replacement pipelines gameplay will ask for).
-    if ((async_pso && (self_test_thumb_dir || precompile_path)) || (shader_pack_dir && self_test_thumb_dir)) {
-      fprintf(stderr, "FATAL: --async-pso requires a play session; --shader-pack requires a play session or --precompile\n");
+    if (async_pso && (self_test_thumb_dir || precompile_path)) {
+      fprintf(stderr, "FATAL: --async-pso requires a play session\n");
       return 2;
     }
     if (prewarm_path && (self_test_thumb_dir || precompile_path || !gfxWorklistSetPrewarm(prewarm_path))) {
@@ -9797,15 +9789,14 @@ int main(int argc, char **argv) {
         int rc2 = rt_self_test_live_present_sink(dev, self_test_thumb_dir);
         return (rc1 == 0 && rc2 == 0) ? 0 : 1;
       }
-      if (precompile_path) cache_dir = rt_fixed_cache_dir(cache_dir, shader_pack_dir);
+      if (precompile_path) cache_dir = rt_fixed_cache_dir(cache_dir);
       mkdir_p(cache_dir);
       setenv("XNATIVE_CACHE_DIR", cache_dir, 1);
       if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) {
         fprintf(stderr, "FATAL: Metal 4 GPU required for --precompile\n");
         return 1;
       }
-      return gfxWorklistPrecompileEx((__bridge void *)dev, precompile_path, cache_dir, precompile_jobs, NULL, NULL, NULL,
-                                     shader_pack_dir);
+      return gfxWorklistPrecompileEx((__bridge void *)dev, precompile_path, cache_dir, precompile_jobs, NULL, NULL, NULL);
     }
     {  // Kid Mode: the CLI flags override the env; bleep is the default audio with --kid-mode
       char kid_err[1200];
@@ -9815,7 +9806,7 @@ int main(int argc, char **argv) {
       }
     }
     if (!exe_path) {
-      fprintf(stderr, "usage: xnative_run <exe_path> [--window|--headless] [--hud off|minimal|compact|detailed] [--debug-title] [--kid-mode] [--kid-audio bleep|mute|off] [--kid-capture <dir>] [--kid-find-text] [--audio|--no-audio] [--root <G:\\ dir>] [--temp <T:\\ dir>] [--save-dir <dir>] [--cache <dir>] [--dump-frames <dir>] [--dump-frames-at [3d:]<f1,f2-f3,...>] [--dump-pso-worklist <path>] [--prewarm-pso <path>] [--async-pso|--sync-pso] [--live-pso-budget|--no-live-pso-budget] [--detach-residency|--no-detach-residency] [--hw-rt off|beside|only] [--shader-pack <dir>] [--precompile <path> [--jobs N]] [--auto-precompile|--no-auto-precompile] [--precompile-worklist <path>] [--stop-frame <N>] [--no-pace] [--keys <spec>] [--record-input <path>|--replay-input <path>] [--capture-frame <N> --capture-dir <dir>] [--counters-file <path>] [--frames-tsv <path>] [--thumbs <path>] [--events-dir <dir>] [--self-test-thumb <dir>] [--render-scale <f>] [--perf-mode <mode>] [--display-res <WxH>] [--frame-gen] [--fsr4] [--fsr4-mode lite-rg|lite|full-rg|full] [--fsr4-root <dir>] [--metalfx-present|--no-metalfx-present] [--metalfx-spatial] [--tso-none] [--trace-all] [--audit]\n");
+      fprintf(stderr, "usage: xnative_run <exe_path> [--window|--headless] [--hud off|minimal|compact|detailed] [--debug-title] [--kid-mode] [--kid-audio bleep|mute|off] [--kid-capture <dir>] [--kid-find-text] [--audio|--no-audio] [--root <G:\\ dir>] [--temp <T:\\ dir>] [--save-dir <dir>] [--cache <dir>] [--dump-frames <dir>] [--dump-frames-at [3d:]<f1,f2-f3,...>] [--dump-pso-worklist <path>] [--prewarm-pso <path>] [--async-pso|--sync-pso] [--live-pso-budget|--no-live-pso-budget] [--detach-residency|--no-detach-residency] [--hw-rt off|beside|only] [--precompile <path> [--jobs N]] [--auto-precompile|--no-auto-precompile] [--precompile-worklist <path>] [--stop-frame <N>] [--no-pace] [--keys <spec>] [--record-input <path>|--replay-input <path>] [--capture-frame <N> --capture-dir <dir>] [--counters-file <path>] [--frames-tsv <path>] [--thumbs <path>] [--events-dir <dir>] [--self-test-thumb <dir>] [--render-scale <f>] [--perf-mode <mode>] [--display-res <WxH>] [--frame-gen] [--fsr4] [--fsr4-mode lite-rg|lite|full-rg|full] [--fsr4-root <dir>] [--metalfx-present|--no-metalfx-present] [--metalfx-spatial] [--tso-none] [--trace-all] [--audit]\n");
       return 2;
     }
     if (memResidAttachWanted() && !detach_residency) {
@@ -9856,18 +9847,18 @@ int main(int argc, char **argv) {
       if (bad) { rt_log("The start save could not be copied to %s, so the game does not start: %s", to, strerror(bad)); return 1; }
     }
     mkdir_p(temp_dir);
-    cache_dir = rt_fixed_cache_dir(cache_dir, shader_pack_dir);
+    cache_dir = rt_fixed_cache_dir(cache_dir);
     mkdir_p(cache_dir);
     setenv("XNATIVE_CACHE_DIR", cache_dir, 1);
     // a cache built by a different shader compiler is precompiled (window: progress UI) before anything boots.
     if (auto_precompile < 0) auto_precompile = enable_window ? 1 : 0;
     if (auto_precompile) {
       XnPrecompileCheck chk;
-      if (gfxPrecompileCheckEx(cache_dir, auto_pc_wl, shader_pack_dir, &chk) != 0) {
+      if (gfxPrecompileCheck(cache_dir, auto_pc_wl, &chk) != 0) {
         fprintf(stderr, "[xnative] auto-precompile skipped: bad cache dir %s\n", cache_dir);
       } else if (chk.need == XN_PC_FRESH) {
         fprintf(stderr, "[xnative] shader cache up to date (gpuc=%.8s msc=%.8s v%u pack=%.8s)\n",
-                chk.cur_gpuc_id, chk.cur_msc_id, chk.cur_stage_ver, chk.cur_pack_sha);
+                chk.cur_gpuc_id, chk.cur_msc_id, chk.cur_stage_ver, "none");
       } else if (chk.need == XN_PC_NO_WORKLIST) {
         fprintf(stderr, "[xnative] auto-precompile skipped: no worklist in %s yet\n", cache_dir);
       } else {
@@ -9876,7 +9867,7 @@ int main(int argc, char **argv) {
                 chk.need == XN_PC_NO_STAMP ? "not stamped" : "stale", chk.reason,
                 chk.prev_gpuc_id[0] ? chk.prev_gpuc_id : "none", chk.cur_gpuc_id,
                 chk.prev_msc_id[0] ? chk.prev_msc_id : "none", chk.cur_msc_id,
-                chk.prev_stage_ver, chk.cur_stage_ver, chk.prev_pack_sha, chk.cur_pack_sha[0] ? chk.cur_pack_sha : "unreadable",
+                chk.prev_stage_ver, chk.cur_stage_ver, chk.prev_pack_sha, "none",
                 chk.worklist_path);
         int pc_rc;
         @autoreleasepool {
@@ -10035,7 +10026,7 @@ int main(int argc, char **argv) {
                      .mapped_run = xnTexmemParts() & XN_TEXMEM_MAPS ? on_mem_mapped_run : NULL,
                      .map_acquire = on_mem_map_acquire, .map_release = on_mem_map_release, .ctx = rt,
                      .edit_queued = on_edit_queued,
-                     .clock_hz = 1000000000ull, .archive = archive_path, .shader_pack_dir = shader_pack_dir,
+                     .clock_hz = 1000000000ull, .archive = archive_path,
                      .scene_lod_bias = g_console_mode == 0x64u ? xnScaleSceneBias(&rt->scale) : 0.0f};
     if (gfxFramePacerInit(&rt->pacer, 0) != 0) { rt_log("FATAL: gfxFramePacerInit failed"); return 1; }
     ExecErr ee = EXEC_OK;

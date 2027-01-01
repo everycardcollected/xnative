@@ -437,7 +437,7 @@ enum {
   XN_CO_GFX_READ_NB_EXACT          = 3u, // native binding with XN_STAGE_STORES_NB_EXACT: walk bind_slots[]
   XN_CO_GFX_READ_ALL               = 4u, // fail-closed: buf_r_all=1, tex_r_all=1
 };
-static inline uint32_t xnCoGfxStageReadPolicy(int stage_absent, int has_bind, int has_pack_stage,
+static inline uint32_t xnCoGfxStageReadPolicy(int stage_absent, int has_bind,
                                               int rp_or_rt_env, int has_msc_abi, uint32_t abi_flags,
                                               uint32_t abi_n_res_heap, uint32_t max_res_heap,
                                               int global_split_on, int global_may_write,
@@ -450,7 +450,7 @@ static inline uint32_t xnCoGfxStageReadPolicy(int stage_absent, int has_bind, in
     if (out_tex_r_all) *out_tex_r_all = 0u;
     return XN_CO_GFX_READ_NONE;
   }
-  if (!has_bind || has_pack_stage || rp_or_rt_env) {
+  if (!has_bind || rp_or_rt_env) {
     if (out_buf_r_all) *out_buf_r_all = 1u;
     if (out_tex_r_all) *out_tex_r_all = 1u;
     return XN_CO_GFX_READ_ALL;

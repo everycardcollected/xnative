@@ -62,10 +62,8 @@ typedef struct {
   uint64_t facts_guest[2];                            // the game's code of the geometry stage, and of the pixel or compute stage: names the facts of a stage without plan slots
   void *nb_state;                                     // optional owned ExecNbPipeState* (live specialization state)
   _Atomic(void *) alt_drawn; // xn_pass_twice.inc: the copies of the last pipeline that stood in for this one (without checks, for one text, its fallback) in a draw; NULL: none with copies yet
-  void *shader_alt[2]; // xn_shader_alt.inc: the changed copies of object and, compute, of state
+  void *shader_alt[1]; // The shader copies for this pipeline.
   void *form;          // exec_form_facts.inc: the XnFormRow of a compute shader whose fast form takes something for granted, else NULL
-  void *pack_stage[2]; // borrowed from the device pack, CS or geometry in [0], PS in [1]
-  void *pack_row[2];   // the same rows, also when this pipeline could not take them: counts how often ours runs instead
   void *geom_msc_abi;
   uint32_t geom_msc_abi_bytes;
   uint64_t *geom_msc_const_samp_ids;
@@ -130,7 +128,7 @@ typedef struct {
   uint8_t hang_mark;   // xn_hang_marks.h: which of the doubtful jobs of the lighting step; else 0
   uint8_t part;        // xn_hang_names.h: which particle shader of the game this is; else 0
   void *grid_layers;   // xn_grid_layers.inc: pipelines that sort lamps into the grid: the same pipeline once more, its triangles spread over the layers of the pass (a retained MTLRenderPipelineState); else NULL
-  _Atomic(void *) road_form;     // xn_road_form.inc: the pipeline with SHADER_FORM_ROAD (SMOOTH_ROAD without a shader pack), a retained MTLComputePipelineState; NULL: none, or not ready
+  _Atomic(void *) road_form;     // xn_road_form.inc: the pipeline with SHADER_FORM_ROAD (SMOOTH_ROAD), a retained MTLComputePipelineState; NULL: none, or not ready
   _Atomic(void *) road_job;      // xn_road_form.inc: the job that makes it, until the row first asks
   _Atomic(void *) second_form;   // exec_form_facts.inc: a compute pipeline's form with facts, a retained MTLComputePipelineState; NULL: none, or not ready
 } ExecObject;

@@ -1,6 +1,6 @@
 """What a run was: the machine, the build, every flag and setting, what was really drawn. Read by itself while and after the game runs (usage.py), for any game; "unknown" where a thing cannot be read.
 Nothing private goes into it: no user, host or serial number, and of a path only its last part."""
-import ctypes as C, ctypes.util, hashlib, json, os, re, shutil, subprocess, time
+import ctypes as C, ctypes.util, hashlib, json, os, pwd, re, shutil, subprocess, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -13,12 +13,23 @@ def out(*c):
     except (OSError, subprocess.TimeoutExpired): return ""
 
 
+def logins():
+    """Login names of whoever runs this and of whoever owns these files: a job of a queue may run as "root", which names nobody and is a word of every web page."""
+    names = {os.environ.get("USER"), os.environ.get("LOGNAME")}
+    for uid in (os.getuid(), HERE.stat().st_uid):
+        try: names.add(pwd.getpwuid(uid).pw_name)
+        except KeyError: pass
+    return names - {None, "", "root"}
+
+
 def plain(s):
     """A text without the way to a file: /a/b/c.txt and Z:\\a\\b\\c.txt become c.txt."""
     name = lambda p: re.split(r"[\\/]", p.rstrip("\\/"))[-1]
     if re.match(r"(?:[A-Za-z]:[\\/]|/)\S", s) and "\n" not in s and not re.search(r"[=:,;]\S*/", s[3:]): s = name(s)      # all of it is one path, which may hold spaces
     else: s = re.sub(r"(?:(?<![\w])[A-Za-z]:[\\/]|(?<![\w.])[/~])[^\s:,;'\"=]*", lambda m: name(m[0]), s)
-    u = os.environ.get("USER", ""); return re.sub(rf"\b{re.escape(u)}\b", "user", s) if len(u) > 2 else s
+    for u in logins():
+        if len(u) > 2: s = re.sub(rf"\b{re.escape(u)}\b", "user", s)
+    return s
 
 
 def display():

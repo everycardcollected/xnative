@@ -68,11 +68,11 @@ int main(int argc, char **argv) {
   ExecExactSamps o; EsCount k;
   sampler(8, A); img(L, 8); o = scan(&k);
   CHECK(only(&o, A) && k.reads[1][1] == 1u, "an exact read with a constant sampler is listed (state %u n %u)", o.state, o.n);
-  sampler(8, A); img(LZ, 8); o = scan(NULL); CHECK(only(&o, A), "a top level read is listed");
-  sampler(8, A); img(S, 8); o = scan(NULL); CHECK(none(&o, EXEC_EXACT_KNOWN), "an ordinary read is not listed (n %u)", o.n);
+  sampler(8, A); img(LZ, 8); o = scan(NULL); CHECK(only(&o, A) && !o.shifted, "a top level read is listed, and takes no shift");
+  sampler(8, A); img(S, 8); o = scan(NULL); CHECK(none(&o, EXEC_EXACT_KNOWN) && o.shifted == 1u, "an ordinary read is not listed, its sampler takes the shift (n %u, shifted %u)", o.n, o.shifted);
   sampler(8, A); img(L, 8); img(S, 8); o = scan(NULL); CHECK(none(&o, EXEC_EXACT_KNOWN), "exact, then ordinary, through one sampler: not listed (n %u)", o.n);
   sampler(8, A); img(S, 8); sampler(12, A); img(L, 12); o = scan(NULL); CHECK(none(&o, EXEC_EXACT_KNOWN), "the same words in other registers are one sampler (n %u)", o.n);
-  sampler(8, A); sampler(12, B); img(L, 8); img(S, 12); o = scan(NULL); CHECK(only(&o, A), "two samplers: only the exact one (n %u)", o.n);
+  sampler(8, A); sampler(12, B); img(L, 8); img(S, 12); o = scan(NULL); CHECK(only(&o, A) && o.shifted == 1u, "two samplers: only the exact one is listed, only the other takes the shift (n %u, shifted %u)", o.n, o.shifted);
   sampler(8, A); load4(12); img(L, 8); img(S, 12); o = scan(&k);
   CHECK(only(&o, A) && k.reads[0][0] == 1u, "an ordinary read with a sampler from memory changes nothing (state %u n %u)", o.state, o.n);
   sampler(8, A); sampler(12, B); and32(12); img(L, 8); img(S, 12); o = scan(NULL); CHECK(none(&o, EXEC_EXACT_UNSURE), "an ordinary read with an unknown sampler: unsure, nothing listed (state %u n %u)", o.state, o.n);

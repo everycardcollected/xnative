@@ -3,7 +3,7 @@
 // The console's program may ask what the first lane has. Here a lane answers with its own value, which is the same thing where the value is the same in all lanes, and where a loop goes
 // through different textures one after the other. The translator doesn't prove that a program does nothing else, so this is a list and not a rule. A program that looks at other lanes in any other way keeps the usual form.
 // XNATIVE_ONE_LANE=2: not the list below but every mesh program for which the translator proves the form itself (SHADER_OPT_ALONE, src/gpuc/v2/alone2.c); the list of compute shaders as with 1.
-// XNATIVE_ONE_LANE=1: on. Off by default: with a shader pack these shaders come from there.
+// XNATIVE_ONE_LANE=1 enables the list below.
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "exec.h"
+#include "../exec/exec_sampler.h"
 #include "../gpuc/decode.h"
 
 enum { ES_OUTSIDE, ES_CONST, ES_COMPUTED };   // from memory or given at the start; a known value; anything else
@@ -97,6 +98,7 @@ static void exactSampScan(const gpuProgram *p, ExecExactSamps *out, EsCount *cou
     }
   }
   if (count) { count->n = n; memcpy(count->seen, seen, n * sizeof *seen); }
+  for (uint32_t k = 0; k < n; k++) out->shifted += (seen[k].kinds & ES_ORDINARY) && execSamplerBias(seen[k].w, 0, -4.0f) != execSamplerBias(seen[k].w, 0, 0.0f);
   out->state = unknown ? EXEC_EXACT_UNSURE : EXEC_EXACT_KNOWN;
   for (uint32_t k = 0; !unknown && k < n; k++)
     if (seen[k].kinds == ES_EXACT) {

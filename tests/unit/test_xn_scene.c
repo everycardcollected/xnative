@@ -225,6 +225,21 @@ int main(void) {
   const uint32_t before = q.calls;
   tick(&z, &q, 0.03f);
   CHECK(q.hits == 10 && q.calls == before);
+  // By seconds: a game with half the pictures gets as many calls, the first after one interval, and after a long picture one more at once, not all it missed.
+  for (int fps = 15; fps <= 60; fps *= 2) {
+    CHECK(xnSceneCommand(&z, "each 0.5 5000 ped ring:12,1 v:1,2,3 i:1") && !xnSceneBusy(&z));
+    q.hits = 0;
+    for (int i = 0; i < fps * 10 + 2; i++) { tick(&z, &q, 1.0f / fps); if (i == fps / 2 - 2) CHECK(q.hits == 0); }
+    CHECK(q.hits >= 19 && q.hits <= 20 && z.rep_bad == 0);
+    q.hits = 0;
+    tick(&z, &q, 5); CHECK(q.hits == 1);
+    tick(&z, &q, 0.03f); CHECK(q.hits == 2);
+    tick(&z, &q, 0.03f); CHECK(q.hits == 2);
+    CHECK(xnSceneCommand(&z, "stop"));
+    tick(&z, &q, 5);
+    CHECK(q.hits == 2);
+  }
+  q.hits = 10;
   // An entity one function gave goes into later calls; an empty slot makes the line fail instead of passing no entity on.
   q.thread = z.owner;
   CHECK(xnSceneCommand(&z, "native 5000 kept:3 i:4"));
@@ -237,7 +252,7 @@ int main(void) {
   CHECK(xnSceneCommand(&z, "native 5000 i:5 kept:3 i:4 i:0 i:0 i:0"));
   tick(&z, &q, 0.03f);
   CHECK(q.hits == 11 && !z.failed && q.in[0] == 5 && q.in[1] == 21 && q.in[2] == 22 && q.in[3] == 4 && z.gave[0] == 0x4d);
-  static const char *const no[] = {"keep 8", "keep", "keep 1 2", "native 5000 kept:8", "native", "native 5000 x", "native 10 ped", "native 5000 i:1x", "native 5000 pedi:1", "every 0 5000", "every 2", "native 5000 f:nan",
+  static const char *const no[] = {"keep 8", "keep", "keep 1 2", "native 5000 kept:8", "native", "native 5000 x", "native 10 ped", "native 5000 i:1x", "native 5000 pedi:1", "every 0 5000", "every 2", "each 0 5000", "each 0.01 5000", "each nan 5000", "each 0.5", "each 4000 5000", "each", "native 5000 f:nan",
                                    "native 5000 ped ped ped ped ped ped ped ped i:1"};
   for (size_t i = 0; i < sizeof no / sizeof *no; i++)
     if (xnSceneCommand(&z, no[i])) { fprintf(stderr, "accepted: %s\n", no[i]); return 1; }

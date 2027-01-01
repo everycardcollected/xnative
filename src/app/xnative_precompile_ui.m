@@ -100,8 +100,7 @@ static int pcRunHeadless(void *dev, const XnPrecompileCheck *chk, const char *ca
   PcSigSave save;
   pcSignalsInstall(&cancel, &save);
   PcCli cli = {0};
-  int rc = gfxWorklistPrecompileEx(dev, chk->worklist_path, cache_dir, jobs, pcCliCb, &cli, &cancel,
-                                   chk->shader_pack_dir[0] ? chk->shader_pack_dir : NULL);
+  int rc = gfxWorklistPrecompileEx(dev, chk->worklist_path, cache_dir, jobs, pcCliCb, &cli, &cancel);
   pcSignalsRestore(&save);
   return pcEffectiveRc(rc, cli.last.phase, &cli.last);
 }
@@ -110,7 +109,6 @@ static int pcRunHeadless(void *dev, const XnPrecompileCheck *chk, const char *ca
 typedef struct {
   void *dev;
   const char *worklist, *cache_dir;
-  const char *shader_pack_dir;   // NULL = none
   uint32_t jobs;
   _Atomic int cancel;
   _Atomic int finished;
@@ -130,7 +128,7 @@ static void pcWinCb(const XnPrecompileProgress *p, void *ud) {
 
 static void *pcWorker(void *arg) {
   PcShared *s = arg;
-  int rc = gfxWorklistPrecompileEx(s->dev, s->worklist, s->cache_dir, s->jobs, pcWinCb, s, &s->cancel, s->shader_pack_dir);
+  int rc = gfxWorklistPrecompileEx(s->dev, s->worklist, s->cache_dir, s->jobs, pcWinCb, s, &s->cancel);
   pthread_mutex_lock(&s->mu);
   s->rc = rc;
   pthread_mutex_unlock(&s->mu);
@@ -173,8 +171,8 @@ static NSTextField *pcLabel(NSRect r, NSFont *font, NSColor *color, BOOL wraps) 
 }
 
 static NSString *pcSubtitle(const XnPrecompileCheck *chk) {
-  if (chk->need == XN_PC_STALE_PACK)   // only pipelines holding a packed stage compile; the rest are cache hits
-    return [NSString stringWithFormat:@"Shader pack updated (%s). Precompiling its shaders before launch so gameplay "
+  if (chk->need == XN_PC_STALE_PACK)
+    return [NSString stringWithFormat:@"Shader cache needs an update (%s). Precompiling its shaders before launch so gameplay "
                                       @"stays smooth.", chk->reason];
   if (chk->need == XN_PC_STALE_WORKLIST)   // pipelines the previous precompile already built are cache hits
     return [NSString stringWithFormat:@"More shaders recorded from earlier play (%s). Precompiling them before launch "
@@ -266,7 +264,6 @@ static int pcRunWindow(void *dev, const XnPrecompileCheck *chk, const char *cach
   s->dev = dev;
   s->worklist = chk->worklist_path;
   s->cache_dir = cache_dir;
-  s->shader_pack_dir = chk->shader_pack_dir[0] ? chk->shader_pack_dir : NULL;
   s->jobs = jobs;
   s->rc = 1;
   pthread_mutex_init(&s->mu, NULL);

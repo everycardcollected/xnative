@@ -710,30 +710,16 @@ static void t_vsharp_oob(void) {
   // oob == 1 (OOB_SELECT_INDEX_ONLY: offset not checked, room=~0u) must be refused.
   MK_VSHARP(w, bva, 16u, 64u, 1u, 0u, 0u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "oob=1 (stride=16) MUST be rejected");
-  CHECK(xn_co_vsharp_range_ex(w, 0, &va, &bytes) == 0, "oob=1 idxen_only=0 MUST be rejected");
-  // Positive: audited "tbuf" (`idxen_only=1`) accepts oob == 1 only when stride != 0, !swiz, !addl.
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 1 && va == bva && bytes == 1024ull,
-        "oob=1 stride=16 idxen_only=1 accepted (va=0x%llx bytes=%llu)", (unsigned long long)va, (unsigned long long)bytes);
   MK_VSHARP(w, bva, 0u, 256u, 1u, 0u, 0u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "oob=1 (stride=0) MUST be rejected");
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 0, "oob=1 stride=0 idxen_only=1 MUST be rejected");
-  // Negative: oob == 2 (OOB_SELECT_DISABLED) rejected even with idxen_only=1.
   MK_VSHARP(w, bva, 16u, 64u, 2u, 0u, 0u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "oob=2 MUST be rejected");
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 0, "oob=2 idxen_only=1 MUST be rejected");
-  // Negative: oob == 3 with stride != 0 rejected even with idxen_only=1.
   MK_VSHARP(w, bva, 16u, 64u, 3u, 0u, 0u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "oob=3 stride!=0 MUST be rejected");
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 0, "oob=3 stride!=0 idxen_only=1 MUST be rejected");
-  // Negative: swizzle or add_tid rejected even with idxen_only=1.
   MK_VSHARP(w, bva, 16u, 64u, 0u, 1u, 0u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "swizzle V# MUST be rejected");
-  MK_VSHARP(w, bva, 16u, 64u, 1u, 1u, 0u);
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 0, "oob=1 swizzle idxen_only=1 MUST be rejected");
   MK_VSHARP(w, bva, 16u, 64u, 0u, 0u, 1u);
   CHECK(xn_co_vsharp_range(w, &va, &bytes) == 0, "add_tid V# MUST be rejected");
-  MK_VSHARP(w, bva, 16u, 64u, 1u, 0u, 1u);
-  CHECK(xn_co_vsharp_range_ex(w, 1, &va, &bytes) == 0, "oob=1 add_tid idxen_only=1 MUST be rejected");
 #undef MK_VSHARP
 }
 
@@ -827,31 +813,24 @@ static void t_sl_and_p_alias(void) {
   }
 }
 
-// Validator-proven global_ro_proven for packed GLOBAL_HEAP CS dispatches in CULL_OVERLAP.
-static void t_pack_global_ro(void) {
+static void t_global_ro(void) {
   const uint64_t RT = 0x1000, DS = 0x2000, ARGS = 0x900000, OUT = 0x500000;
-  // 1. Predicate truth table: fail-closed unless (pack_ro_proven && !abi_may_write && split_on).
-  CHECK(xn_access_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
-  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
-  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
-  CHECK(xn_access_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
-  CHECK(xn_access_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
-  CHECK(xn_access_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
+  CHECK(xn_access_global_may_write(0, 0, 1) == 0, "non-global never blocked");
+  CHECK(xn_access_global_may_write(1, 0, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
+  CHECK(xn_access_global_may_write(1, 0, 1) == 0, "GLOBAL_RO_PROVEN allowed when split_on=1");
 
-  // 2. Attachment-only render pass P (open window) vs packed GLOBAL_HEAP CS writing disjoint OUT buffer.
   XnCoPass p = pass_rt(RT, DS, ARGS, ARGS + 0x100);
   XnCoU u = u_of(&p, 1);
 
   // (a) global_ro_proven=0 -> all classes unbounded -> KEEP (XN_CO_F_INEXACT_C).
   XnAcc c_unv;
   xn_acc_clear(&c_unv);
-  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "unverified pack fails closed");
+  CHECK(xn_access_global_may_write(1, 1, 1) == 1, "possible heap write fails closed");
   xn_acc_set_all(&c_unv);
   KEEP(xn_co_prove(&u, &c_unv), XN_CO_F_INEXACT_C, "global_ro_proven=0 blocks CULL_OVERLAP");
 
   // (b) global_ro_proven=1, no global tex read -> buf_r_all=1, exact buf_w=OUT -> PROVES (DROP).
   XnAcc c_ro = cull(0, 0, OUT, OUT + 0x1000);
-  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "proven RO pack preserves exact writes");
   c_ro.buf_r_all = 1u;
   DROP(xn_co_prove(&u, &c_ro), "global_ro_proven=1 enables CULL_OVERLAP vs attachment-only P");
 
@@ -941,7 +920,7 @@ static void run_all(void) {
   t_diag();
   t_vsharp_oob();
   t_sl_and_p_alias();
-  t_pack_global_ro();
+  t_global_ro();
   t_lazy_gate();
   t_one_shot();
 }

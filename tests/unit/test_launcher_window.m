@@ -102,7 +102,7 @@ int main(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *l in [[NSString stringWithContentsOfFile:xlVersionFilePath() encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"]) {
       NSArray *w = [[l componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
-      if (w.count > 2 && [@[@"cache", @"pack", @"folder"] containsObject:w[0]]) [fm createDirectoryAtPath:[root stringByAppendingPathComponent:w[2]] withIntermediateDirectories:YES attributes:nil error:nil];
+      if (w.count > 2 && [@[@"cache", @"folder"] containsObject:w[0]]) [fm createDirectoryAtPath:[root stringByAppendingPathComponent:w[2]] withIntermediateDirectories:YES attributes:nil error:nil];
     }
     for (NSString *f in @[@"data/game/game_scarlett_master.exe", @"runs/play/t_drive/saves/SARC0015/v1/manifest", @"runs/play/t_drive_newgame/saves/SARC0015/v1/manifest"]) {
       NSString *p = [root stringByAppendingPathComponent:f];
@@ -215,11 +215,10 @@ int main(void) {
 
     // The same button in a launcher that was opened directly: the slot is taken when the game starts, and given back when it did not start.
     unsetenv("XN_PLAY_WITH");
-    for (NSString *d in @[@"caches/play-99", @"data/shader-packs/r1", @"v"]) [fm createDirectoryAtPath:[root stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"{}" writeToFile:[root stringByAppendingPathComponent:@"data/shader-packs/r1/pack.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *d in @[@"caches/play-99", @"v"]) [fm createDirectoryAtPath:[root stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
     [@"abc123\n" writeToFile:[root stringByAppendingPathComponent:@"v/COMMIT"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     g_version = [root stringByAppendingPathComponent:@"v/play.txt"];
-    [@"format = 1\nversion = v\ncommit = abc123\ncache = caches/play-99\npack = data/shader-packs/r1\n" writeToFile:g_version atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"format = 1\nversion = v\ncommit = abc123\ncache = caches/play-99\n" writeToFile:g_version atomically:YES encoding:NSUTF8StringEncoding error:nil];
     g_game = @"/usr/bin/true";   // only looked at, never started
     NSString *why = nil;
     CHECK(xlChooseSlot(root, 1, &why), @"%@", why);

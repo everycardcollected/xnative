@@ -2,7 +2,7 @@
 # watched.sh PROGRAM ARGS...: one replay with its ending watched, for every script that starts one. Output goes on as it comes. Notes in runs/drawtape/watched.txt, once a second state and memory in watched.watch.
 # A bad sign (not gone 20 s after its last line, a group over 1 s, a minute later 0.3 GB more in the driver or 0.5 GB more fixed) writes runs/queue/no_replays, so that no other replay starts, and gives exit code 9. WAIT=60: seconds until the last reading (5 is enough between replays of one job).
 # It ends nothing by force. Without games beside it: a game's memory would be counted too; then READ=0 leaves the two memory rules out.
-here=$(cd "$(dirname "$0")" && pwd); W=${XN_REPO:-$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")}; mkdir -p $W/runs/drawtape $W/runs/queue $W/runs/lock; O=$W/runs/drawtape/watched.txt; H=$W/runs/drawtape/watched.watch; E=$(mktemp "$W/runs/drawtape/.err.XXXXXX")
+here=$(cd "$(dirname "$0")" && pwd); W=${XN_REPO:-$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")}; for d in drawtape queue lock; do mkdir -p $W/runs/$d; done; O=$W/runs/drawtape/watched.txt; H=$W/runs/drawtape/watched.watch; E=$(mktemp "$W/runs/drawtape/.err.XXXXXX")
 say() { echo "$(date +'%F %T') $*" >> $O; sync; }
 driver() { zprint 2>/dev/null | awk '/IOGPUFamily.API/{sub("K","",$NF); printf "%.3f", $NF/1048576}'; }
 wired() { vm_stat | awk '/page size/{p=$8} /wired down/{sub("\\.","",$4); printf "%.2f", $4*p/2^30}'; }

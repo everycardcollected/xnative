@@ -3731,7 +3731,6 @@ static void dyn_d3d12_create_device_live(XnRuntime *rt, cpu_ctx *ctx, uint64_t c
       .timestamp_hz = 1000000000ull,
       .lazy_pso = 1,
       .async_pso = rt->async_pso,
-      .packed_shader = execHasPackedShader,
     };
     ID3D12Device2 *inner = NULL;
     HRESULT hr = gfxCreateDevice(rt->mem, rt->tex, rt->exec, &gc, &IID_ID3D12Device2, (void **)&inner);
@@ -3752,9 +3751,8 @@ static void dyn_d3d12_create_device_live(XnRuntime *rt, cpu_ctx *ctx, uint64_t c
       extern uint32_t g_xn_full_masks, g_xn_shader_alt, g_xn_ray_own, g_xn_queries_told;
       g_xn_queries_told = 1u;
       g_xn_full_masks = xnMatchStart("XNATIVE_FULL_MASKS", 1u, g_xn_full_masks, 2u);
-      char shaders[1024]; const int have = xnMatchShaders(shaders, sizeof shaders);
-      g_xn_shader_alt = xnMatchStart("XNATIVE_SHADER_ALT_SET", have ? 1u : g_xn_shader_alt, g_xn_shader_alt, 3u);
-      g_xn_ray_own = xnMatchStart("XNATIVE_RAY_OWN", have && g_xn_shader_alt == 1u ? 0u : g_xn_ray_own, g_xn_ray_own, 1023u);
+      g_xn_shader_alt = xnMatchStart("XNATIVE_SHADER_ALT_SET", g_xn_shader_alt, g_xn_shader_alt, 3u);
+      g_xn_ray_own = xnMatchStart("XNATIVE_RAY_OWN", g_xn_ray_own, g_xn_ray_own, 1023u);
       extern uint32_t g_xn_quick_bind;
       fprintf(stderr, "[SWITCHES] LOADED_FAST 1 QUICK_BIND %u RT_QUICK 2 RT_OVER_FAST 1 RT_FREED 1 MATCH_WINMAC %d\n", g_xn_quick_bind, xnMatchWinMac());   // [RT_PLACES_ON] says so itself
       if (xnMatchWinMac()) fprintf(stderr, "[MATCH_WINMAC] on, not the exact picture: WIDE_GRID 0 FULL_MASKS %u RT_QUICK 2 RAY_OWN %u SHADER_ALT %u QUERIES_TOLD 1 BAR_PLAIN 0 BIND_AHEAD 1 RT_OVER_FAST 1\n", g_xn_full_masks, g_xn_ray_own, g_xn_shader_alt);

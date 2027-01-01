@@ -1324,27 +1324,20 @@ static void t21_sl_widen(void) {
   }
 }
 
-// Validator-proven global_ro_proven for packed GLOBAL_HEAP CS dispatches.
-static void t22_pack_global_ro(void) {
-  // 1. Exhaustive predicate check: fail-closed unless (pack_ro_proven && !abi_may_write && split_on).
-  CHECK(xn_access_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
-  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
-  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
-  CHECK(xn_access_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
-  CHECK(xn_access_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
-  CHECK(xn_access_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
-  CHECK(xn_access_global_may_write(1, 1, 0, 0, 1) == 1, "unpacked GLOBAL_WRITE blocked");
+static void t22_global_ro(void) {
+  CHECK(xn_access_global_may_write(0, 0, 1) == 0, "non-global never blocked");
+  CHECK(xn_access_global_may_write(1, 0, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
+  CHECK(xn_access_global_may_write(1, 0, 1) == 0, "GLOBAL_RO_PROVEN allowed when split_on=1");
+  CHECK(xn_access_global_may_write(1, 1, 1) == 1, "GLOBAL_WRITE blocked");
 
-  // 2. A packed GLOBAL_HEAP shader that writes BUF(1) and reads no global texture, against a writer of T(10). (a) global_ro_proven=0 -> inexact ->
-  // must flush.
   {
     Eng *e = &g_e; eng_init(e, XN_BD_MODE_ALL);
     Op pt = d_tex(10, 1);
     Op c_unv = d_buf(BUF(1), BUF(1) + KB, 1);
-    int gbad = xn_access_global_may_write(1, 0, 1, 0, 1);
-    CHECK(gbad == 1, "unverified pack is glob_bad");
+    int gbad = xn_access_global_may_write(1, 1, 1);
+    CHECK(gbad == 1, "possible heap write is glob_bad");
     (void)xn_bd_apply_global_flags(&c_unv.a, 1, gbad, 0, 1);
-    CHECK(c_unv.a.inexact == 1u, "unverified pack marks inexact");
+    CHECK(c_unv.a.inexact == 1u, "possible heap write marks inexact");
     eng_dispatch(e, &pt); eng_barrier(e, 0);
     CHECK(eng_dispatch(e, &c_unv) == 0 && e->st.stats.flushed[XN_BD_F_INEXACT_C] == 1,
           "global_ro_proven=0 forces GLOBAL_WRITE/inexact flush");
@@ -1356,20 +1349,20 @@ static void t22_pack_global_ro(void) {
     Eng *e = &g_e; eng_init(e, XN_BD_MODE_ALL);
     Op pt = d_tex(10, 1);
     Op c_ro = d_buf(BUF(1), BUF(1) + KB, 1);
-    int gbad = xn_access_global_may_write(1, 0, 1, 1, 1);
-    CHECK(gbad == 0, "proven RO pack is not glob_bad");
-    CHECK(xn_bd_apply_global_flags(&c_ro.a, 1, gbad, 0, 1) == 1, "proven RO pack preserves exact writes");
+    int gbad = xn_access_global_may_write(1, 0, 1);
+    CHECK(gbad == 0, "read-only heap is not glob_bad");
+    CHECK(xn_bd_apply_global_flags(&c_ro.a, 1, gbad, 0, 1) == 1, "read-only heap preserves exact writes");
     CHECK(!c_ro.a.inexact && c_ro.a.buf_r_all && !c_ro.a.buf_w_all && !c_ro.a.tex_r_all && !c_ro.a.tex_w_all,
-          "proven RO pack widens buf_r_all only");
+          "read-only heap widens buf_r_all only");
     eng_dispatch(e, &pt); eng_barrier(e, 0);
     CHECK(eng_dispatch(e, &c_ro) == 1, "global_ro_proven=1 defers against disjoint texture producer");
     eng_barrier(e, 0);
     Op r_disj = d_buf(BUF(0), BUF(0) + 64, 0);
-    CHECK(eng_dispatch(e, &r_disj) == 1, "disjoint buffer reader after proven RO pack defers");
+    CHECK(eng_dispatch(e, &r_disj) == 1, "disjoint buffer reader after read-only heap defers");
     eng_barrier(e, 0);
     Op r_raw = d_buf(BUF(1), BUF(1) + 64, 0);
     CHECK(eng_dispatch(e, &r_raw) == 0 && e->st.stats.flushed[XN_BD_F_RAW] == 1,
-          "RAW reader on proven RO pack's declared UAV BUF(1) still flushes");
+          "RAW reader on read-only heap's declared UAV BUF(1) still flushes");
     finish(e);
   }
 }
@@ -1786,7 +1779,7 @@ static void run_all(void) {
   t_shadow(); t_conflict(); t13_phys(); t14_scoped();
   t15_runs(); t16_why2(); t17_merged(); t18_boxes(); t19_big_cache(); t20_box_proof();
   t21_sl_widen();
-  t22_pack_global_ro();
+  t22_global_ro();
   t23_wave_v2b();
   t24_buf_r_all_skip();
   t25_hdr_only();

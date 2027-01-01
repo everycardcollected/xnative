@@ -25,7 +25,6 @@ void gfxDrawLeftOut(const GfxPso *p, const char *kind, uint64_t n) {
 #include "gfx_native_bind.h"
 #include "xn_worklist.h"
 #include "../gpuc/backend/dxil_abi.h"
-#include "xn_pack_file.h"
 #include "gfx_front.h"
 #include "exec_dev.h"
 #include "xn_mc2rec.h"
@@ -36,7 +35,6 @@ void gfxDrawLeftOut(const GfxPso *p, const char *kind, uint64_t n) {
 #include "xn_waketrace.h"
 #include "xn_audit.h"
 #include "xn_prod_defaults.h"
-#include "exec_pack_pref.h"
 #include "exec_rt_prebuild.h"  // xnHwRtMode
 #include "xn_rt_shaders.h"
 #include "gfx_exact_samp.h"
@@ -916,14 +914,11 @@ typedef struct {
 #include "gfx_class_facts.h"
 #include "gfx_spare_pairs.h"
 
-// A specialisation with the base's own library is pointless, except when the shader has a pack row: facts can change only the
-// ABI (every view fixed to float in a shader that never asked), and the row is pinned to that ABI too.
-static int loadOneClassStage(GfxDevice *d, uint64_t guest, const Stage *st, ShaderOutput *out) {
+static int loadOneClassStage(const Stage *st, ShaderOutput *out) {
   if (!st || !st->class_path[0] || st->msc_abi_bytes != sizeof(DxilAbi)) return 0;
   ShaderOutput so = {0};
   if (!scRead(st->class_path, &so)) return 0;
-  const int packed = d->cfg.packed_shader && d->cfg.packed_shader(d->exec, guest);
-  if (so.reflect.stage == st->r.stage && (packed || so.ir_len != st->bytes || memcmp(so.ir_bytes, st->lib, st->bytes)) &&
+  if (so.reflect.stage == st->r.stage && (so.ir_len != st->bytes || memcmp(so.ir_bytes, st->lib, st->bytes)) &&
       classCompatible(&so, st->msc_abi, st->bind_plan_hash, st->bind_slots, st->nbind_slots)) {
     *out = so;
     return 1;
@@ -939,8 +934,8 @@ static void heavyTellFixed(const ExecPipelineDesc *e, int is_compute, const char
     fprintf(stderr, "[HEAVY] %016llx %s %016llx, fixed formats: %s\n", (unsigned long long)e->guest_hash[is_compute ? 2 : 0], is_compute ? "compute" : "with pixels", is_compute ? 0ull : (unsigned long long)e->guest_hash[1], what);
 }
 // The layered vertex program (gridLayersStage) for the pipeline made of `alt`, whose vertex program is the general one (so0 NULL) or the one with fixed formats. 0: none fits (classLayersPick).
-static int classLayers(GfxDevice *d, const ExecPipelineDesc *e, const Stage *layers, const ShaderOutput *so0, ExecPipelineDesc *alt, ShaderOutput *own) {
-  const int have = layers && layers->lib && layers->bytes, got = have && so0 && !own->ir_bytes && loadOneClassStage(d, e->guest_hash[0], layers, own);
+static int classLayers(const Stage *layers, const ShaderOutput *so0, ExecPipelineDesc *alt, ShaderOutput *own) {
+  const int have = layers && layers->lib && layers->bytes, got = have && so0 && !own->ir_bytes && loadOneClassStage(layers, own);
   const int pick = classLayersPick(have, so0, got ? own : NULL);
   alt->layers_lib = pick == CLASS_LAYERS_GENERAL ? layers->lib : pick == CLASS_LAYERS_OWN ? own->ir_bytes : NULL;
   alt->layers_bytes = pick == CLASS_LAYERS_GENERAL ? layers->bytes : pick == CLASS_LAYERS_OWN ? own->ir_len : 0;
@@ -949,18 +944,15 @@ static int classLayers(GfxDevice *d, const ExecPipelineDesc *e, const Stage *lay
 static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipelineDesc *e, const Stage st[3], const Stage *layers, int is_compute) {
   const char *mode = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);
   if (strcmp(mode, "cached")) return;
-  // Keep a packed stage unchanged when specializing the other stage.
-  const unsigned cand = is_compute ? (e->msc_abi ? 1u : 0u) : ((e->geom_msc_abi ? 1u : 0u) | (e->msc_abi ? 2u : 0u));
-  if (!cand) return;
-  const unsigned subst = xnPackClassSpecStages(execPackClassSpecKeepMask(d->exec, base, is_compute), is_compute, cand);
-  const int listed = __builtin_expect(xnHeavyListed(e->guest_hash[is_compute ? 2 : 0]), 0);
-  if (listed && !(subst & 1u)) heavyTellFixed(e, is_compute, "the pack's row runs");
+  const unsigned subst = is_compute ? (e->msc_abi ? 1u : 0u) : ((e->geom_msc_abi ? 1u : 0u) | (e->msc_abi ? 2u : 0u));
   if (!subst) return;
+  const int listed = __builtin_expect(xnHeavyListed(e->guest_hash[is_compute ? 2 : 0]), 0);
+  if (listed && !(subst & 1u)) heavyTellFixed(e, is_compute, "its first stage has no converter bindings");
   ShaderOutput so0 = {0}, so1 = {0}, sol = {0};
   int got0 = 0, got1 = 0;
   ExecPipelineDesc alt = *e;
   if (is_compute) {
-    if ((subst & 1u) && loadOneClassStage(d, e->guest_hash[2], &st[2], &so0)) {
+    if ((subst & 1u) && loadOneClassStage(&st[2], &so0)) {
       got0 = 1;
       alt.msc_abi = so0.msc_abi;
       alt.msc_abi_bytes = so0.msc_abi_bytes;
@@ -968,28 +960,28 @@ static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipeline
       alt.compute_bytes = so0.ir_len;
     }
   } else {
-    if ((subst & 1u) && loadOneClassStage(d, e->guest_hash[0], &st[0], &so0)) {
+    if ((subst & 1u) && loadOneClassStage(&st[0], &so0)) {
       got0 = 1;
       alt.geom_msc_abi = so0.msc_abi;
       alt.geom_msc_abi_bytes = so0.msc_abi_bytes;
       alt.geometry_lib = so0.ir_bytes;
       alt.geometry_bytes = so0.ir_len;
     }
-    if ((subst & 2u) && loadOneClassStage(d, e->guest_hash[1], &st[1], &so1)) {
+    if ((subst & 2u) && loadOneClassStage(&st[1], &so1)) {
       got1 = 1;
       alt.msc_abi = so1.msc_abi;
       alt.msc_abi_bytes = so1.msc_abi_bytes;
       alt.pixel_lib = so1.ir_bytes;
       alt.pixel_bytes = so1.ir_len;
     }
-    if (!classLayers(d, e, layers, got0 ? &so0 : NULL, &alt, &sol)) {
+    if (!classLayers(layers, got0 ? &so0 : NULL, &alt, &sol)) {
       static _Atomic uint32_t said;
       if (atomic_fetch_add_explicit(&said, 1u, memory_order_relaxed) < 24u)
         fprintf(stderr, "[GRID_LAYERS] pipeline %016llx pixel %016llx: no layered vertex program with the same fixed formats, so its vertex program stays general and keeps its layers\n", (unsigned long long)e->guest_hash[0], (unsigned long long)e->guest_hash[1]);
       got0 = 0;
       alt.geom_msc_abi = e->geom_msc_abi; alt.geom_msc_abi_bytes = e->geom_msc_abi_bytes;
       alt.geometry_lib = e->geometry_lib; alt.geometry_bytes = e->geometry_bytes;
-      (void)classLayers(d, e, layers, NULL, &alt, &sol);
+      (void)classLayers(layers, NULL, &alt, &sol);
     }
   }
   if (got0 || got1) {
@@ -1002,9 +994,8 @@ static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipeline
       static _Atomic uint32_t left;
       const uint32_t n = atomic_fetch_add_explicit(&left, 1u, memory_order_relaxed) + 1u;
       if (n <= 400u)
-        fprintf(stderr, "[CLASSES] left out %u: %s %016llx %016llx, the version with fixed formats is in the cache, its pipeline is not (%s)%s\n", n, is_compute ? "cs" : "draw",
-                (unsigned long long)e->guest_hash[is_compute ? 2 : 0], is_compute ? 0ull : (unsigned long long)e->guest_hash[1], why,
-                is_compute && d->cfg.packed_shader && d->cfg.packed_shader(d->exec, e->guest_hash[2]) ? "; the pack's row never runs" : "");
+        fprintf(stderr, "[CLASSES] left out %u: %s %016llx %016llx, the version with fixed formats is in the cache, its pipeline is not (%s)\n", n, is_compute ? "cs" : "draw",
+                (unsigned long long)e->guest_hash[is_compute ? 2 : 0], is_compute ? 0ull : (unsigned long long)e->guest_hash[1], why);
     }
   }
   else if (listed && (subst & 1u)) heavyTellFixed(e, is_compute, "none known, the file without them plays");
@@ -1189,7 +1180,7 @@ static inline void stagesSetLegacyLsBits(ExecPipelineDesc *e, const Stage st[3],
     e->ps_stage_stores |= stageLsBits(&st[1], 0) & XN_STAGE_STORES_RB_SLOT;
   }
 }
-// The runtime and precompiler must supply the same shader hashes and stage layouts for a pack lookup.
+// The runtime and precompiler use the same guest hashes.
 void gfxPsoSetGuestHashes(ExecPipelineDesc *e, const void *const blob[3], const size_t len[3]) {
   for (int i = 0; i < 3; i++)
     if (blob[i] && len[i]) e->guest_hash[i] = gfxHash(blob[i], len[i]);
@@ -1301,8 +1292,7 @@ uint32_t gfxStageRouteFlagsOpts(ShaderStage stage, uint64_t guest_hash, const Sh
 }
 
 // XNATIVE_PROVEN, two bits: 1 compute programs, 2 pixel programs, 3 both (the pixel form can cost Apple's compiler minutes).
-// SHADER_OPT_PROVEN for every compute program and SHADER_OPT_PROVEN_PIXEL for every pixel program; of the compute programs not for those with an open difference (xnProvenOpen). The translator proves each form for the program at hand. Off by default while a shader pack plays: its rows are found by
-// the hash of our library, and the libraries change.
+// The translator checks each form and skips compute programs with an open difference.
 static int provenOn(int bit) {
   static _Atomic int on = -1;
   int v = atomic_load_explicit(&on, memory_order_relaxed);
@@ -1311,6 +1301,8 @@ static int provenOn(int bit) {
 }
 // Proven forms of compute programs take a SIMD group for 32 threads in a row; the GPU was asked at the start (exec_lane_order.inc, whose function replaces this one in the game). Without an exec: yes.
 __attribute__((weak)) int execLaneOrder(void) { return 1; }
+// Before a device has answered, ask for the ordinary library and its cache key.
+__attribute__((weak)) int execCloudSplit(void) { return 0; }
 static int laneOrderOk(void) {
   static _Atomic int known = -1;
   int v = atomic_load_explicit(&known, memory_order_relaxed);
@@ -1401,6 +1393,20 @@ static const XnHeavy *heavyAsk(ShaderStage want, const void *code, size_t len, S
   if (want == SHADER_STAGE_COMPUTE) opt->target_uint_mask |= r->forms;
   return r;
 }
+// A stage as these options give it, from the cache or made and kept there, to choose a further option by what came out. 0: it failed; otherwise lookAheadFree takes the answer.
+static int lookAhead(const char *msc, ShaderStage want, const void *code, size_t len, const ShaderCompileOpts *o, ShaderOutput *so) {
+  char path[640];
+  scKeyPath(msc, path, want, o, code, len);
+  memset(so, 0, sizeof *so);
+  if (scRead(path, so)) return 1;
+  if (compileStage(1, code, len, o, NULL, so) != SHADER_OK) { shaderFree(so); return 0; }
+  scWrite(path, so);
+  return 2;
+}
+static void lookAheadFree(int got, ShaderOutput *so) {
+  if (got == 1) { free(so->ir_bytes); free(so->bind_slots); free(so->msc_abi); }
+  else shaderFree(so);
+}
 // SHADER_OPT_ROUNDS (xn_rounds.h) for a compute stage that came out as our Metal text with the counter of living waves. It looks at the stage translated without the option, which is made first
 // if the cache has none: opt holds every other flag already. Asked for in the same three places as the two above, after them.
 static uint32_t roundsFlag(ShaderStage want, const void *code, size_t len, const ShaderCompileOpts *opt) {
@@ -1412,18 +1418,29 @@ static uint32_t roundsFlag(ShaderStage want, const void *code, size_t len, const
   if (!g_sc_ok) return 0u;
   ShaderCompileOpts o = *opt;
   o.flags &= ~(uint32_t)SHADER_OPT_ROUNDS;
-  char path[640];
-  scKeyPath(msc, path, want, &o, code, len);
-  ShaderOutput so; memset(&so, 0, sizeof so);
-  const int hit = scRead(path, &so);
-  if (!hit) {
-    if (compileStage(1, code, len, &o, NULL, &so) != SHADER_OK) { shaderFree(&so); return 0u; }
-    scWrite(path, &so);
-  }
+  ShaderOutput so;
+  const int got = lookAhead(msc, want, code, len, &o, &so);
+  if (!got) return 0u;
   const uint32_t fl = !so.msc_abi && (xnRoundsText(so.ir_bytes, so.ir_len) || xnRoundsHalf(code, len)) ? (uint32_t)SHADER_OPT_ROUNDS : 0u;
-  if (hit) { free(so.ir_bytes); free(so.bind_slots); free(so.msc_abi); }
-  else shaderFree(&so);
+  lookAheadFree(got, &so);
   return fl;
+}
+// XNATIVE_FAR_SHARP=1: a pixel stage that comes out as our Metal text and reads through mip-mapped samplers of its own gets the picture's level shift there, as every other form of a stage has it (gpuc/compile/shift.h).
+// Without it far textures are read one to two levels too coarse. Only the key of these stages changes. Off by default.
+static int farSharpOn(void) { const char *t = getenv("XNATIVE_FAR_SHARP"); return t && atoi(t) > 0; }
+static uint32_t shiftForm(ShaderStage want, const void *code, size_t len, const ShaderCompileOpts *opt) {
+  if (want != SHADER_STAGE_PIXEL || !code || !len || !farSharpOn()) return 0u;
+  const ExecExactSamps *own = gfxExactSamps(code, len, gfxHash(code, len));
+  if (!own || !own->shifted) return 0u;
+  const char *msc = mscMode(want);
+  if ((opt->flags & SHADER_OPT_NO_MSC) || !mayUseMsc(msc)) return SHADER_PIXEL_FORM_SHIFT;
+  pthread_once(&g_sc_once, scInit);
+  ShaderOutput so;
+  const int got = g_sc_ok ? lookAhead(msc, want, code, len, opt, &so) : 0;
+  if (!got) return 0u;
+  const int text = !so.msc_abi;
+  lookAheadFree(got, &so);
+  return text ? SHADER_PIXEL_FORM_SHIFT : 0u;
 }
 // Everything a stage's code adds to the options it is asked for with. One function for the game (stageEx), the precompile (wlCompileStage) and its versions with fixed formats (wlBuildClassStage):
 // whoever leaves something out writes files under a name the game never asks for.
@@ -1432,7 +1449,20 @@ static const XnHeavy *stageAsk(ShaderStage want, const void *code, size_t len, S
   opt->flags |= shortPixelFlag(want, code, len) | leanGeometryFlag(want, code, len);
   if (want == SHADER_STAGE_PIXEL && code && len && xnShortHand(gfxHash(code, len))) opt->target_uint_mask |= SHADER_PIXEL_FORM_HAND;
   const XnHeavy *heavy = heavyAsk(want, code, len, opt);
+  if (want == SHADER_STAGE_COMPUTE) opt->target_uint_mask &= ~(uint32_t)SHADER_FORM_HELP;
+  if (want == SHADER_STAGE_COMPUTE && code && len && xnCloudHelpOn() && execCloudSplit() &&
+      !(opt->flags & (SHADER_OPT_NO_MSC | SHADER_OPT_RT_NATIVE)) && mayUseMsc(mscMode(want))) {
+    const uint64_t id = gfxHash(code, len);
+    if (xnCloudMatch(id, code, len) && laneOrderOk()) {
+      if (!heavy && xnShortFind(id) && !xnHeavyLeftOut(id)) {
+        opt->flags |= kXnShortRow.opts;
+        opt->target_uint_mask |= kXnShortRow.forms;
+      }
+      opt->target_uint_mask |= SHADER_FORM_HELP;
+    }
+  }
   opt->flags |= roundsFlag(want, code, len, opt);
+  opt->target_uint_mask |= shiftForm(want, code, len, opt);
   return heavy;
 }
 
@@ -2014,9 +2044,7 @@ void gfxPsoRectVsResetForTest(void) {
   atomic_store_explicit(&g_rect_vs_n, 0, memory_order_relaxed);
   pthread_mutex_unlock(&g_rect_vs_mu);
 }
-// The hash the set is keyed by: gfxHash of the vertex shader code as the game handed it over. desc.guest_hash[0] is that
-// same hash, but it is only filled when a shader pack is configured (gfxPsoSetGuestHashes), so without a pack it is
-// computed here (a few KB; only asked when the set is not empty). The blobs of a drawing pipeline stay for its life.
+// A descriptor may lack the hash of the original vertex shader.
 static uint64_t rectVsHash(const GfxPsoLazy *lz) {
   if (lz->desc.guest_hash[0]) return lz->desc.guest_hash[0];
   return lz->blob[0] && lz->blob_len[0] ? gfxHash(lz->blob[0], lz->blob_len[0]) : 0;
@@ -2701,7 +2729,7 @@ static void missedAhead(GfxDevice *d, GfxPso *p) {   // a pipeline was just anno
   const MissedPair want = missedKey(p, 0), *l = bsearch(&want, g_missed.list, g_missed.n, sizeof want, missedCompare);   // the list never changes after missedInit
   if (!l || atomic_load_explicit(&g_missed_handed, memory_order_relaxed) >= MISSED_LIMIT) return;
   // The general form hangs on the normal one and can only be made after it: whoever makes that one goes on with this (psoQueueLegacyPrewarm).
-  // Without a shader pack, compiling the general form from Metal text can tie up both workers.
+  // Compiling the general form from Metal text can tie up both workers.
   if (l->general && !xnHeavyOn()) { p->lazy->prewarm_legacy = 1; atomic_fetch_add_explicit(&g_missed_general, 1, memory_order_relaxed); }
   if (atomic_load_explicit(&p->lazy_pending, memory_order_acquire)) {
     if (gfxBgPsoAhead(d, p)) atomic_fetch_add_explicit(&g_missed_handed, 1, memory_order_relaxed);
@@ -2971,7 +2999,7 @@ static void gridLayersStage(GfxDevice *d, GfxPso *p, GfxPsoLazy *lz, int want_re
 // as the game's own program does, for it is drawn with that one's: another table of bindings, and the wires stay the game's.
 static void wireStage(GfxDevice *d, GfxPso *p, GfxPsoLazy *lz, int want_rect, const ShaderCompileOpts *vopt, const Stage *usual, const char *W) {
   static _Atomic int done;
-  if (!p->mesh || want_rect || lz->desc.guest_hash[0] != 0xfbaaa546233fbd52ull || lz->desc.guest_hash[1] != 0xb62eddf5a86df7e7ull || !usual->msc_abi || !lz->blob[0] || execHasPackedShader(d->exec, lz->desc.guest_hash[0]) || atomic_exchange(&done, 1)) return;
+  if (!p->mesh || want_rect || lz->desc.guest_hash[0] != 0xfbaaa546233fbd52ull || lz->desc.guest_hash[1] != 0xb62eddf5a86df7e7ull || !usual->msc_abi || !lz->blob[0] || atomic_exchange(&done, 1)) return;
   D3D12_SHADER_BYTECODE ms = {lz->blob[0], lz->blob_len[0]};
   Stage c = {0};
   const HRESULT hr = stageEx(d, p, 0, SHADER_STAGE_MESH, &ms, NULL, vopt, 0, SHADER_MESH_FORM_WIRE, 0, NULL, 0, 0, &c, W);
@@ -3988,20 +4016,9 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     for (int i = 0; i < 3; i++)
       if (lz->blob[i] && lz->blob_len[i])
         lz->desc.exact_samps[i] = gfxExactSamps(lz->blob[i], lz->blob_len[i], gfxHash(lz->blob[i], lz->blob_len[i]));
-    if (d->cfg.packed_shader || missedOn()) {
-      { const void *gb[3] = {lz->blob[0], lz->blob[1], lz->blob[2]};
-        const size_t gl[3] = {lz->blob_len[0], lz->blob_len[1], lz->blob_len[2]};
-        gfxPsoSetGuestHashes(&lz->desc, gb, gl); }
-      for (int i = 0; d->cfg.packed_shader && i < 3; ++i) if (lz->blob[i] && lz->blob_len[i]) {
-        uint64_t hash = lz->desc.guest_hash[i];
-        // Warm packed stages as soon as the descriptor exists. Live eligibility
-        // still requires a raster-only guest program and an offscreen target.
-        if (!lz->prewarm && d->cfg.packed_shader(d->exec, hash)) {
-          p->async_eligible = 0;
-          lz->prewarm = 1;
-        }
-      }
-    }
+    { const void *gb[3] = {lz->blob[0], lz->blob[1], lz->blob[2]};
+      const size_t gl[3] = {lz->blob_len[0], lz->blob_len[1], lz->blob_len[2]};
+      gfxPsoSetGuestHashes(&lz->desc, gb, gl); }
     if (!compute && f->rast.ConservativeRaster) {
       static _Atomic uint32_t named;
       if (atomic_fetch_add_explicit(&named, 1, memory_order_relaxed) < 512u)
@@ -4420,10 +4437,8 @@ typedef struct {
   uint64_t t0_ns;
   _Atomic int *cancel;
   struct WlProgS *prog;
-  int packed;               // a shader pack is loaded
   int stages_only;          // XNATIVE_PRECOMPILE_STAGES_ONLY=1: populate atomic stage cache only (safe multi-process)
   _Atomic uint32_t spare_fail;   // items built without their spare for draws whose native binding is refused
-  _Atomic uint32_t pack_items;
   WlBusy *busy;                  // one a thread, under busy_mu; NULL: not watched
   uint32_t nbusy;
   _Atomic uint32_t next_busy, watch_end;
@@ -4481,10 +4496,15 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
   xnShaderFingerprintFill(&fp, XN_GPUC_BUILD_ID, tc, shaderResolveFlags(base_flags));
   uint8_t dig[32];
   gfxFingerprintDigest(&fp, dig);
+  if (xnCloudHelpOn() && execCloudSplit()) {
+    Sha s; shaInit(&s);
+    shaAdd(&s, "XN_CLOUD_HELP", 13); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
+  }
   if (constReadsOn()) {   // run the precompile again to look for the new files
     Sha s; shaInit(&s); uint32_t v = CONST_READS_VER;
     shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
   }
+  if (farSharpOn()) { Sha s; shaInit(&s); shaAdd(&s, "XN_FAR_SHARP", 12); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig); }   // the same for the files of shiftForm
   const char *g2 = gpuc2Mode();
   if (g2 && g2[0] && strcmp(g2, "0") != 0) {
     Sha s; shaInit(&s);
@@ -4833,9 +4853,7 @@ static int pcStampPath(const char *cache_dir, char *out, size_t cap) {
   return n >= 0 && (size_t)n < cap;
 }
 
-// The slot facts (which view formats each shader is really bound with) that the pack's rows were measured with. A fixed-format
-// stage (.st.classes) is built from them during the precompile, and most pack rows fit only such a stage. They are part of the
-// program, so that they cannot get lost. XNATIVE_MSC_SLOT_FACTS=<file> takes another list, =0 none.
+// Fixed-format stages use the recorded view formats unless XNATIVE_MSC_SLOT_FACTS selects another file or disables them.
 __asm__(".section __TEXT,__const\n.globl _xn_slot_facts_beg\n_xn_slot_facts_beg:\n.incbin \"src/gfx/slot_facts.tsv\"\n"
         ".globl _xn_slot_facts_end\n_xn_slot_facts_end:\n.byte 0\n.text\n");
 extern const char xn_slot_facts_beg[], xn_slot_facts_end[];
@@ -4897,12 +4915,10 @@ static FILE *slotFactsOpenEx(int with_learned) {
   return fmemopen((void *)(uintptr_t)g_facts, g_facts_n, "r");
 }
 static FILE *slotFactsOpen(void) { return slotFactsOpenEx(1); }
-// Versions with fixed formats also in a game without a pack: only with XNATIVE_HEAVY=1 or a list this computer learned.
-static int factsWithoutPack(void) { char path[1024]; return xnHeavyOn() || learnedPath(path, sizeof path); }
-// SHA-256 of the facts a precompile with this pack uses; "none" without facts.
-static void slotFactsFingerprint(const char *pack_sha, char out_hex[65]) {
+static int useSlotFacts(void) { char path[1024]; return xnHeavyOn() || learnedPath(path, sizeof path); }
+static void slotFactsFingerprint(char out_hex[65]) {
   snprintf(out_hex, 65, "none");
-  FILE *f = strcmp(pack_sha, "none") || factsWithoutPack() ? slotFactsOpenEx(0) : NULL;
+  FILE *f = useSlotFacts() ? slotFactsOpenEx(0) : NULL;
   if (!f) return;
   Sha sh; shaInit(&sh);
   uint8_t buf[16384], dig[32];
@@ -4910,39 +4926,6 @@ static void slotFactsFingerprint(const char *pack_sha, char out_hex[65]) {
   fclose(f);
   shaEnd(&sh, dig);
   hexEncode32(out_hex, dig);
-}
-
-// The manifest lists every library digest, so it can identify the pack without a Metal device.
-int gfxShaderPackFingerprint(const char *shader_pack_dir, char out_hex[65]) {
-  out_hex[0] = '\0';
-  if (!shader_pack_dir || !*shader_pack_dir) { snprintf(out_hex, 65, "none"); return 1; }
-  char path[1100];
-  int n = snprintf(path, sizeof path, "%s/%s", shader_pack_dir, xnPackFile(shader_pack_dir));
-  if (n < 0 || (size_t)n >= sizeof path) return 0;
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return 0;
-  struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (64 << 20)) { close(fd); return 0; }
-  Sha sh; shaInit(&sh);
-  uint8_t buf[16384];
-  off_t got = 0;
-  for (;;) {
-    ssize_t r = read(fd, buf, sizeof buf);
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) break;
-    shaAdd(&sh, buf, (size_t)r);
-    got += r;
-  }
-  close(fd);
-  if (got != st.st_size) return 0;
-  uint8_t dig[32]; shaEnd(&sh, dig);
-  hexEncode32(out_hex, dig);
-  return 1;
-}
-
-int gfxPrecompileWriteStamp(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
-                            uint32_t expected, uint32_t compiled, uint32_t refused, uint32_t failed) {
-  return gfxPrecompileWriteStampEx(cache_dir, worklist_path, worklist_bytes, expected, compiled, refused, failed, NULL);
 }
 
 // Try the built-in worklists in order of priority.
@@ -4958,32 +4941,13 @@ static int pcBuiltinWlRank(const char *path) {
   return -1;
 }
 
-// An absent worklist or a path too long for the buffer returns an empty string.
-static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver,
-                       char pack_sha[65], int *stock_covered, char *wl_path, size_t wl_cap, char *facts_sha);
-int gfxPrecompileWriteStampEx(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
-                              uint32_t expected, uint32_t compiled, uint32_t refused, uint32_t failed,
-                              const char *shader_pack_dir) {
+int gfxPrecompileWriteStamp(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
+                              uint32_t expected, uint32_t compiled, uint32_t refused, uint32_t failed) {
   if (!cache_dir || !*cache_dir) return 0;
-  char path[1024], tmp_path[1100], fp[65], pack_sha[65];
+  char path[1024], tmp_path[1100], fp[65];
   if (!pcStampPath(cache_dir, path, sizeof path)) return 0;
-  if (!gfxShaderPackFingerprint(shader_pack_dir, pack_sha)) return 0;
   char facts_sha[65];
-  slotFactsFingerprint(pack_sha, facts_sha);
-  const int has_pack = strcmp(pack_sha, "none") != 0;
-  // stock_covered: a pack-less precompile covers stock. A pack precompile builds a packed graphics pipeline INSTEAD of
-  // its stock one, so it inherits coverage only from a prior stamp of the same compiler identity that had it.
-  int stock_covered = !has_pack;
-  if (has_pack) {
-    char pg[65], pm[65], pf[65], pp[65], cf[65], pw[1024]; uint32_t pv = 0; int psc = 0;
-    gfxCurrentAutoPrecompileFp(cf);
-    // Carry coverage forward only for the same worklist.
-    const int new_rank = pcBuiltinWlRank(worklist_path);
-    if (pcReadStamp(path, pg, pm, pf, &pv, pp, &psc, pw, sizeof pw, NULL) && !strcmp(pg, XN_GPUC_BUILD_ID) &&
-        !strcmp(pm, XN_MSC_BUILD_ID) && pv == STAGE_CACHE_VER && !strcmp(pf, cf) &&
-        !(pcBuiltinWlRank(pw) >= 0 && new_rank >= 0 && pcBuiltinWlRank(pw) != new_rank))
-      stock_covered = psc;
-  }
+  slotFactsFingerprint(facts_sha);
   int tn = snprintf(tmp_path, sizeof tmp_path, "%s.tmp.XXXXXX", path);
   if (tn < 0 || (size_t)tn >= sizeof tmp_path) return 0;
   gfxCurrentAutoPrecompileFp(fp);
@@ -4997,10 +4961,10 @@ int gfxPrecompileWriteStampEx(const char *cache_dir, const char *worklist_path, 
   fputs("  \"msc_build_id\": ", f); jsonWriteStr(f, XN_MSC_BUILD_ID); fputs(",\n", f);
   fprintf(f, "  \"stage_cache_ver\": %u,\n", (unsigned)STAGE_CACHE_VER);
   fputs("  \"auto_fingerprint\": ", f); jsonWriteStr(f, fp); fputs(",\n", f);
-  fputs("  \"pack_sha256\": ", f); jsonWriteStr(f, pack_sha); fputs(",\n", f);
+  fputs("  \"pack_sha256\": ", f); jsonWriteStr(f, "none"); fputs(",\n", f);
   fputs("  \"facts_sha256\": ", f); jsonWriteStr(f, facts_sha); fputs(",\n", f);
-  fputs("  \"pack_dir\": ", f); jsonWriteStr(f, has_pack ? shader_pack_dir : ""); fputs(",\n", f);
-  fprintf(f, "  \"stock_covered\": %s,\n", stock_covered ? "true" : "false");
+  fputs("  \"pack_dir\": ", f); jsonWriteStr(f, ""); fputs(",\n", f);
+  fputs("  \"stock_covered\": true,\n", f);
   fputs("  \"worklist_path\": ", f); jsonWriteStr(f, worklist_path ? worklist_path : ""); fputs(",\n", f);
   fprintf(f, "  \"worklist_bytes\": %llu,\n", (unsigned long long)worklist_bytes);
   fprintf(f, "  \"expected_count\": %u,\n  \"compiled_count\": %u,\n  \"refused_count\": %u,\n  \"failed_count\": %u\n}\n",
@@ -5106,15 +5070,6 @@ static int pcValue(PcJs *j, int depth) {
   return pcNum(j, NULL);
 }
 
-int gfxPrecompileReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver) {
-  char pack_sha[65]; int sc = 0;
-  return gfxPrecompileReadStampEx(stamp_path, gpuc_id, msc_id, fp, stage_ver, pack_sha, &sc);
-}
-
-int gfxPrecompileReadStampEx(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver,
-                             char pack_sha[65], int *stock_covered) {
-  return pcReadStamp(stamp_path, gpuc_id, msc_id, fp, stage_ver, pack_sha, stock_covered, NULL, 0, NULL);
-}
 static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver,
                        char pack_sha[65], int *stock_covered, char *wl_path, size_t wl_cap, char *facts_sha) {
   if (wl_path && wl_cap) wl_path[0] = '\0';
@@ -5123,7 +5078,7 @@ static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65]
   *stage_ver = 0;
   snprintf(pack_sha, 65, "none");
   *stock_covered = 1;
-  int have_pack = 0, have_sc = 0, sc_val = 0;
+  int named_pack = 0, have_sc = 0, sc_val = 0;
   int fd = open(stamp_path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return 0;
   struct stat st;
@@ -5163,8 +5118,13 @@ static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65]
       if (dst == gpuc_id) have_g = 1; else if (dst == msc_id) have_m = 1; else have_f = 1;
     } else if (!strcmp(key, "pack_sha256")) {
       long n = pcStr(&j, pack_sha, 65);
-      if (n <= 0 || n > 64) goto out;
-      have_pack = 1;
+      if (n < 0 || n > 64) goto out;
+      if (!n) snprintf(pack_sha, 65, "none");
+    } else if (!strcmp(key, "shader_pack") || !strcmp(key, "pack_dir")) {
+      char value[5];
+      long n = pcStr(&j, value, sizeof value);
+      if (n < 0) goto out;
+      if (n && (n != 4 || strcmp(value, "none"))) named_pack = 1;
     } else if (!strcmp(key, "facts_sha256") && facts_sha) {   // optional: absent = "none"
       long n = pcStr(&j, facts_sha, 65);
       if (n <= 0 || n > 64) goto out;
@@ -5193,8 +5153,9 @@ static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65]
   }
   pcWs(&j);
   ok = j.p == j.end && have_ver && version == 1.0 && have_g && have_m && have_f && have_s;
-  if (!have_pack) snprintf(pack_sha, 65, "none");
-  *stock_covered = have_sc ? sc_val : !strcmp(pack_sha, "none");
+  if (ok && (named_pack || strcmp(pack_sha, "none")))
+    fprintf(stderr, "[PRECOMPILE] This version has no shader packs. Ignoring the pack in the cache stamp.\n");
+  *stock_covered = have_sc ? sc_val : !named_pack && !strcmp(pack_sha, "none");
 out:
   free(buf);
   if (!ok) {
@@ -5202,6 +5163,11 @@ out:
     if (wl_path && wl_cap) wl_path[0] = '\0';
   }
   return ok;
+}
+
+int gfxPrecompileReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver) {
+  char pack_sha[65]; int sc = 0;
+  return pcReadStamp(stamp_path, gpuc_id, msc_id, fp, stage_ver, pack_sha, &sc, NULL, 0, NULL);
 }
 
 static int pcUsableWorklist(const char *path, uint64_t *bytes) {
@@ -5212,10 +5178,6 @@ static int pcUsableWorklist(const char *path, uint64_t *bytes) {
   return 1;
 }
 
-int gfxPrecompileCheck(const char *cache_dir, const char *override_worklist, XnPrecompileCheck *out) {
-  return gfxPrecompileCheckEx(cache_dir, override_worklist, NULL, out);
-}
-
 static void pcWarnBadSlotFacts(void) {
   FILE *f = slotFactsOpen();
   const char *e = getenv("XNATIVE_MSC_SLOT_FACTS");
@@ -5224,17 +5186,10 @@ static void pcWarnBadSlotFacts(void) {
     fprintf(stderr, "[PRECOMPILE] WARN: XNATIVE_MSC_SLOT_FACTS=%s is unreadable (%s): the faster shader versions are NOT built\n", e, strerror(errno));
 }
 
-int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, const char *shader_pack_dir,
-                         XnPrecompileCheck *out) {
+int gfxPrecompileCheck(const char *cache_dir, const char *override_worklist, XnPrecompileCheck *out) {
   if (!out) return -1;
   memset(out, 0, sizeof *out);
   if (!cache_dir || !*cache_dir) return -1;
-  if (shader_pack_dir && *shader_pack_dir) {
-    int n = snprintf(out->shader_pack_dir, sizeof out->shader_pack_dir, "%s", shader_pack_dir);
-    if (n < 0 || (size_t)n >= sizeof out->shader_pack_dir) return -1;
-    pcWarnBadSlotFacts();
-  }
-  const int pack_ok = gfxShaderPackFingerprint(out->shader_pack_dir, out->cur_pack_sha);
   snprintf(out->cur_gpuc_id, sizeof out->cur_gpuc_id, "%s", XN_GPUC_BUILD_ID);
   snprintf(out->cur_msc_id, sizeof out->cur_msc_id, "%s", XN_MSC_BUILD_ID);
   out->cur_stage_ver = STAGE_CACHE_VER;
@@ -5271,16 +5226,10 @@ int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, c
     snprintf(out->reason, sizeof out->reason, "shader compiler changed");
     return 0;
   }
-  if (!pack_ok) {
-    out->need = XN_PC_STALE_PACK;
-    snprintf(out->reason, sizeof out->reason, "shader pack.json unreadable");
-  } else if (!strcmp(out->cur_pack_sha, "none") && !out->prev_stock_covered) {
+  if (!out->prev_stock_covered) {
     out->need = XN_PC_STALE_PACK;
     snprintf(out->reason, sizeof out->reason, "shader pack removed (stock pipelines not precompiled)");
-  } else if (strcmp(out->cur_pack_sha, "none") != 0 && strcmp(out->cur_pack_sha, out->prev_pack_sha) != 0) {
-    out->need = XN_PC_STALE_PACK;
-    snprintf(out->reason, sizeof out->reason, "shader pack changed (%.8s -> %.8s)", out->prev_pack_sha, out->cur_pack_sha);
-  } else if (slotFactsFingerprint(out->cur_pack_sha, cur_facts), strcmp(cur_facts, prev_facts) != 0) {
+  } else if (slotFactsFingerprint(cur_facts), strcmp(cur_facts, prev_facts) != 0) {
     out->need = XN_PC_STALE_PACK;
     snprintf(out->reason, sizeof out->reason, "faster shader versions changed (%.8s -> %.8s)", prev_facts, cur_facts);
   } else {
@@ -5403,8 +5352,7 @@ static void secondLater(GfxDevice *d, ExecHandle h, uint64_t guest, const void *
   dispatch_async_f(g_second_queue, j, secondRun);
 }
 
-// The menu's row "Smooth road near cars" without a shader pack: the time step of the bounced light once more, with our smoothing (SHADER_FORM_ROAD, road2.c), beside its pipeline (xn_road_form.inc). Nothing is translated
-// before the row is 1. It runs with the general form's arguments, so both must have the same table of them. The hash of the bindings differs on purpose: it counts the reads, and the form has more of the same views.
+// The road shader uses the same bindings as the general form and is translated only when the menu option is on.
 typedef struct { Exec *exec; ExecHandle h; uint32_t flags, group[3], simd, nslots, abi_bytes; size_t len; uint8_t data[]; } RoadFormJob;   // data: the table, then the code
 static void roadRun(void *arg) {
   RoadFormJob *const j = arg;
@@ -5420,7 +5368,7 @@ static void roadRun(void *arg) {
   free(j);
 }
 static void roadLater(GfxDevice *d, ExecHandle h, uint64_t guest, const void *code, size_t len, const Stage *st) {
-  if (__builtin_expect(guest != 0xaadfa55da9f766d4ull, 1) || !h || !code || !len || !st->msc_abi || execHasPackedShader(d->exec, guest)) return;
+  if (__builtin_expect(guest != 0xaadfa55da9f766d4ull, 1) || !h || !code || !len || !st->msc_abi) return;
   RoadFormJob *const j = malloc(sizeof *j + st->msc_abi_bytes + len);
   if (!j) return;
   *j = (RoadFormJob){.exec = d->exec, .h = h, .flags = st->asked_flags, .group = {st->r.group[0], st->r.group[1], st->r.group[2]}, .simd = st->r.simd_width, .nslots = st->nbind_slots, .abi_bytes = st->msc_abi_bytes, .len = len};
@@ -5534,7 +5482,7 @@ static int wlAtomicFallback(Exec *exec, const ExecPipelineDesc *base, const Shad
   }
   unsigned i = 0;
   while (i < abi->n_res_heap && !(abi->res_heap[i].kind == DX_BIND_UAV && abi->res_heap[i].atomic_u32)) ++i;
-  const int ray = gfxRtOwnFallback(gfxHash(code, len));   // our own version, for where the pack's does not fit
+  const int ray = gfxRtOwnFallback(gfxHash(code, len));
   if (i == abi->n_res_heap && !ray) return 1;
 
   opt.flags &= ~SHADER_OPT_NATIVE_BIND;
@@ -5641,7 +5589,6 @@ int gfxStageAskForTest(int place, ShaderStage want, const void *code, size_t len
   return asked->flags != 0u;
 }
 
-// Specialize only stages that the pack leaves unchanged.
 static void wlCompileClasses(Exec *exec, const ExecPipelineDesc *base, const ShaderOutput so[3],
                              const WlItem *it, const ShaderCompileOpts *geom_opt, const ShaderCompileOpts *class_opt,
                              unsigned subst) {
@@ -5893,7 +5840,6 @@ static void *wlWorker(void *arg) {
         e.npixel_bind_slots = so[1].nbind_slots;
         e.pixel_bind_plan_hash = so[1].bind_plan_hash;
       }
-      // Use the same stage layouts as the runtime for pack lookups.
       { const void *abi[3] = {so[0].msc_abi, so[1].msc_abi, so[2].msc_abi};
         const uint32_t ab[3] = {so[0].msc_abi_bytes, so[1].msc_abi_bytes, so[2].msc_abi_bytes};
         gfxPsoSetMscAbis(&e, h->kind == 2u, abi, ab); }
@@ -5968,12 +5914,9 @@ static void *wlWorker(void *arg) {
       }
       if (ph && h->kind == 2u) wlSecondForm(w->exec, &e, &so[2], it->blob[2], h->blob_len[2], &class_opt);
       if (ph) {
-        const ExecObject *po = execObject(ph);
-        if (po && (po->pack_stage[0] || po->pack_stage[1])) atomic_fetch_add(&w->pack_items, 1);
         const int is_cs = h->kind == 2u;
-        const unsigned cand = is_cs ? 1u : ((so[0].msc_abi ? 1u : 0u) | (so[1].msc_abi ? 2u : 0u));
-        const unsigned subst = cand ? xnPackClassSpecStages(execPackClassSpecKeepMask(w->exec, ph, is_cs), is_cs, cand) : 0u;
-        if (subst && (w->packed || factsWithoutPack())) wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, subst);
+        const unsigned subst = is_cs ? 1u : ((so[0].msc_abi ? 1u : 0u) | (so[1].msc_abi ? 2u : 0u));
+        if (subst && useSlotFacts()) wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, subst);
         execReleaseAfterQueued(w->exec, ph);
         it->status = WL_COMPILED;
         it->reason[0] = '\0';
@@ -6013,25 +5956,15 @@ static void *wlWorker(void *arg) {
 }
 
 static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const char *cache_dir, const char *manifest_path,
-                           const char *archive_dir, uint32_t jobs, WlProg *prog, _Atomic int *cancel_flag,
-                           const char *shader_pack_dir);
+                           const char *archive_dir, uint32_t jobs, WlProg *prog, _Atomic int *cancel_flag);
 
 int gfxWorklistPrecompile(void *mtl_device, const char *worklist_path, const char *cache_dir, uint32_t jobs) {
-  return gfxWorklistPrecompileEx(mtl_device, worklist_path, cache_dir, jobs, NULL, NULL, NULL, NULL);
+  return gfxWorklistPrecompileEx(mtl_device, worklist_path, cache_dir, jobs, NULL, NULL, NULL);
 }
 
 int gfxWorklistPrecompileEx(void *mtl_device, const char *worklist_path, const char *cache_dir, uint32_t jobs,
-                            XnPrecompileProgressFn progress_cb, void *progress_ud, _Atomic int *cancel_flag,
-                            const char *shader_pack_dir) {
+                            XnPrecompileProgressFn progress_cb, void *progress_ud, _Atomic int *cancel_flag) {
   if (!mtl_device || !worklist_path || !*worklist_path || !cache_dir || !*cache_dir) return 2;
-  if (shader_pack_dir && !*shader_pack_dir) shader_pack_dir = NULL;
-  if (shader_pack_dir) {   // fail before any device use: the stamp could never record this pack
-    char ps[65];
-    if (!gfxShaderPackFingerprint(shader_pack_dir, ps)) {
-      fprintf(stderr, "[PRECOMPILE] shader pack %s/pack.json unreadable\n", shader_pack_dir);
-      return 2;
-    }
-  }
   const char *wl_base = strrchr(worklist_path, '/');
   wl_base = wl_base ? wl_base + 1 : worklist_path;
   if (!wl_base[0] || strcmp(wl_base, ".") == 0 || strcmp(wl_base, "..") == 0) {
@@ -6054,16 +5987,14 @@ int gfxWorklistPrecompileEx(void *mtl_device, const char *worklist_path, const c
   WlProg prog = {.cb = progress_cb, .ud = progress_ud, .t0_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)};
   pthread_mutex_init(&prog.mu, NULL);
   wlReport(&prog, XN_PC_PHASE_READING);
-  int rc = wlPrecompileRun(mtl_device, worklist_path, cache_dir, manifest_path, archive_dir, jobs, &prog, cancel_flag,
-                           shader_pack_dir);
+  int rc = wlPrecompileRun(mtl_device, worklist_path, cache_dir, manifest_path, archive_dir, jobs, &prog, cancel_flag);
   wlReport(&prog, rc == 130 ? XN_PC_PHASE_CANCELLED : prog.sealed ? XN_PC_PHASE_DONE : XN_PC_PHASE_FAILED);
   pthread_mutex_destroy(&prog.mu);
   return rc;
 }
 
 static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const char *cache_dir, const char *manifest_path,
-                           const char *archive_dir, uint32_t jobs, WlProg *prog, _Atomic int *cancel_flag,
-                           const char *shader_pack_dir) {
+                           const char *archive_dir, uint32_t jobs, WlProg *prog, _Atomic int *cancel_flag) {
   FILE *f = fopen(worklist_path, "rb");
   if (!f) { fprintf(stderr, "[PRECOMPILE] cannot open %s\n", worklist_path); return 1; }
   WlItem *items = NULL;
@@ -6245,9 +6176,7 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
       wlFreeItems(items, count);
       return 1;
     }
-    // Load the same shader pack as the game so the archive includes its replacements.
-    ExecConfig ec = {.queues = 2, .view_rows = 256, .sampler_rows = 64, .archive = archive_dir,
-                     .shader_pack_dir = shader_pack_dir};
+    ExecConfig ec = {.queues = 2, .view_rows = 256, .sampler_rows = 64, .archive = archive_dir};
     ExecErr ee = EXEC_OK;
     exec = execCreate(mtl_device, mem, &ec, &ee);
     if (!exec || ee != EXEC_OK) {
@@ -6271,8 +6200,8 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
   if (jobs < 1u) jobs = 1u;
 
   pcWarnBadSlotFacts();
-  fprintf(stderr, "[PRECOMPILE] starting %u PSOs across %u threads (cache=%s shader_pack=%s stages_only=%d)\n",
-          count, jobs, cache_dir, shader_pack_dir ? shader_pack_dir : "none", stages_only);
+  fprintf(stderr, "[PRECOMPILE] starting %u PSOs across %u threads (cache=%s shader_pack=none stages_only=%d)\n",
+          count, jobs, cache_dir, stages_only);
   WlCtx ctx = {
     .exec = exec,
     .items = items,
@@ -6281,7 +6210,6 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
     .t0_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
     .cancel = cancel_flag,
     .prog = prog,
-    .packed = shader_pack_dir != NULL,
     .stages_only = stages_only,
   };
   pthread_mutex_lock(&prog->mu);   // publish counters to the reporter (serialized with any in-flight callback)
@@ -6375,14 +6303,10 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
     fprintf(stderr, "[PRECOMPILE] ERROR: failed to write manifest %s\n", manifest_path);
   }
   if (manifest_ok) {
-    if (gfxPrecompileWriteStampEx(cache_dir, worklist_path, wl_bytes, count, n_compiled, n_refused, n_failed,
-                                  shader_pack_dir)) {
+    if (gfxPrecompileWriteStamp(cache_dir, worklist_path, wl_bytes, count, n_compiled, n_refused, n_failed)) {
       prog->sealed = 1;
-      char ps[65] = "";
-      (void)gfxShaderPackFingerprint(shader_pack_dir, ps);
-      fprintf(stderr, "[PRECOMPILE] STAMP: %s/precompile_stamp.json gpuc=%.8s msc=%.8s v%u pack=%.8s pack_items=%u\n",
-              cache_dir, XN_GPUC_BUILD_ID, XN_MSC_BUILD_ID, (unsigned)STAGE_CACHE_VER, ps,
-              (unsigned)atomic_load(&ctx.pack_items));
+      fprintf(stderr, "[PRECOMPILE] STAMP: %s/precompile_stamp.json gpuc=%.8s msc=%.8s v%u pack=none pack_items=0\n",
+              cache_dir, XN_GPUC_BUILD_ID, XN_MSC_BUILD_ID, (unsigned)STAGE_CACHE_VER);
     } else {
       fprintf(stderr, "[PRECOMPILE] ERROR: failed to write %s/precompile_stamp.json: %s\n", cache_dir, strerror(errno));
     }
@@ -6410,20 +6334,13 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
 
 // ---- Rank 1 Phase 4: On-demand legacy fallback & async fact-specialized PSO builders ----
 
-// The pack's masked version was made from the one for the unmasked translation: it finds its things only if both translations look for them in the same places.
-static int sameBinds(const Stage *a, const Stage *b) {
-  return !a->msc_abi && !b->msc_abi && a->nbind_slots == b->nbind_slots && a->bind_plan_hash == b->bind_plan_hash &&
-         (!a->nbind_slots || !memcmp(a->bind_slots, b->bind_slots, a->nbind_slots * sizeof *a->bind_slots)) && a->r.attr_read_a == b->r.attr_read_a &&
-         a->r.attr_read_l == b->r.attr_read_l && a->r.attr_read_h == b->r.attr_read_h && !memcmp(&a->r.attr_width_a, &b->r.attr_width_a, sizeof a->r.attr_width_a);
-}
-
 static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
                                          const VariantProof *vp0, const VariantProof *vp1,
                                          int force_no_nb, int is_specialized) {
   if (!d || !p || !p->lazy) return 0u;
   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   GfxPsoLazy *lz = p->lazy;
-  Stage st[3] = {0}, plain = {0};
+  Stage st[3] = {0};
   Stage st_layers = {0};   // gridLayersStage: this version's vertex program once more, for exec's layered pipeline
   ExecPipelineDesc e = lz->desc;
   int want_rect = variant & VARIANT_RECT;
@@ -6459,10 +6376,6 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
       D3D12_SHADER_BYTECODE ps = {lz->blob[1], lz->blob_len[1]};
       hr = stageEx(d, p, 1, SHADER_STAGE_PIXEL, &ps, NULL, &popt, 0, lz->um, lz->sm, vp1, force_no_nb, 0, &st[1], W);
       if (hr == S_OK) {
-        if ((variant & VARIANT_STIPPLE) && !force_no_nb && ps.pShaderBytecode && execPackHasMasked(d->exec, e.guest_hash[1])) {
-          popt.flags &= ~SHADER_OPT_STIPPLE;   // built for the draws without a mask already: read from the cache
-          if (stageEx(d, p, 1, SHADER_STAGE_PIXEL, &ps, NULL, &popt, 0, lz->um, lz->sm, vp1, 0, 0, &plain, W) != S_OK || !sameBinds(&plain, &st[1])) stageFreeSlots(&plain);
-        }
         vopt.extra_attr_mask = st[1].r.attr_read_a;
         vopt.extra_attr_l_mask = st[1].r.attr_read_l;
         vopt.extra_attr_h_mask = st[1].r.attr_read_h;
@@ -6485,7 +6398,6 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
   if (hr == S_OK) {
     e.geometry_lib = st[0].lib; e.geometry_bytes = st[0].bytes;
     e.pixel_lib = st[1].lib; e.pixel_bytes = st[1].bytes;
-    e.plain_pixel_lib = plain.lib; e.plain_pixel_bytes = plain.bytes;
     e.compute_lib = st[2].lib; e.compute_bytes = st[2].bytes;
     if (!force_no_nb) attachStageBindSlots(&e, st, p->compute);
     else stagesSetLegacyLsBits(&e, st, p->compute);
@@ -6525,7 +6437,6 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
               (unsigned long long)xnProf3dFrame(), pipe_out, h, vname);
   }
   if (p->compute) secondLater(d, h, e.guest_hash[2], lz->blob[2], lz->blob_len[2], &st[2]);
-  stageFreeSlots(&plain);
   stageFreeSlots(&st_layers);
   for (int i = 0; i < 3; i++) stageFreeSlots(&st[i]);
   return h;
@@ -6552,7 +6463,7 @@ static void buildMaskFirst(GfxDevice *d, GfxPso *p, int index) {
     hr = stageEx(d, p, 0, SHADER_STAGE_MESH, &ms, NULL, &vo, 0, 0, 0, NULL, 0, 0, &c[0], W);
   }
   if (hr == S_OK) {
-    z[0] = c[0]; e.simd = c[0].r.simd_width; memcpy(e.group, c[0].r.group, 12); e.geometry_lib = c[0].lib; e.geometry_bytes = c[0].bytes; e.plain_pixel_lib = NULL; e.plain_pixel_bytes = 0;
+    z[0] = c[0]; e.simd = c[0].r.simd_width; memcpy(e.group, c[0].r.group, 12); e.geometry_lib = c[0].lib; e.geometry_bytes = c[0].bytes;
     for (int k = 0; k < 2; k++) {   // 0 depth, 1 colour
       ExecPipelineDesc x = e; Stage *s = k ? c : z; x.pixel_lib = s[1].lib; x.pixel_bytes = s[1].bytes;
       if (k) { x.depth[1] = 0; x.depth[2] = 2; x.depth[3] = 0; }   // equal; nothing written

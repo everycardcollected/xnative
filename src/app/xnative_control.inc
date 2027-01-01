@@ -83,7 +83,7 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"BOOM_DICE", &g_xn_boom_dice, 0, 1},                     // exec_boom_skip.inc: BOOM_LIST also leaves out the thread groups whose triangles win no particle by the shaders' own random rule
     {"PASS_DUMP", &g_pd_ask, 0, 1000000},                     // xnative_d3d12_bridge.inc: one frame, pass by pass, on disk
     {"RT_FIX", &g_xn_rt_fix, 0, 4294967295.0},                // exec_metal.m: which of kXnRtNative (xn_rt_shaders.h) see the scene, one bit each
-    {"RAY_OWN", &g_xn_ray_own, 0, 1023},                       // exec_metal.m: which of kXnRtOwn (xn_rt_shaders.h) run our own version instead of the pack's, one bit each
+    {"RAY_OWN", &g_xn_ray_own, 0, 1023},                       // exec_metal.m: one bit per shader in kXnRtOwn
     {"BIND_CHECK", &g_xn_bind_check, 0, 2},                   // exec_metal.m: 1 compares every reused bind with a fresh one, 2 counts what differs in the others
     {"QUICK_BIND", &g_xn_quick_bind, 0, 3},                   // exec_quick_bind.inc: 1 tables straight from the descriptors, 2 and each compared with the old way, 3 with planted faults
     {"FIXED_SHADERS", &g_xn_fixed_shaders, 0, 5},            // exec_metal.m: shaders with their formats fixed, where the cache has them

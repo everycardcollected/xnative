@@ -63,17 +63,14 @@ enum {
 static inline void xn_acc_clear(XnAcc *a) { memset(a, 0, sizeof *a); }
 static inline void xn_acc_set_all(XnAcc *a) { a->buf_r_all = a->buf_w_all = a->tex_r_all = a->tex_w_all = 1u; }
 
-// Resolve a raw/structured/typed buffer V# into a bounded guest-VA range [va, va + bytes). Returns 1 on null descriptor (*bytes = 0) or
-// provably bounded range; 0 on unbounded / invalid V# (caller must fail closed to buf_r_all / buf_w_all). Matches bd_coll_nb: rejects oob
-// == 1 (OOB_SELECT_INDEX_ONLY: offset is unchecked, shader room = ~0u) unless idxen_only != 0 && stride != 0 (proven `0 idxen` D3D12
-// typed buffer), rejects oob == 2 (OOB_SELECT_DISABLED), and rejects oob == 3 with stride != 0.
-static inline int xn_co_vsharp_range_ex(const uint32_t w[4], int idxen_only, uint64_t *va, uint64_t *bytes) {
+// Only a null or bounded buffer descriptor can give a safe range.
+static inline int xn_co_vsharp_range(const uint32_t w[4], uint64_t *va, uint64_t *bytes) {
   *va = 0ull; *bytes = 0ull;
   if ((w[0] | w[1] | w[2] | w[3]) == 0u || w[2] == 0u) return 1;
   uint64_t bva = (uint64_t)w[0] | ((uint64_t)(w[1] & 0xffffu) << 32);
   uint32_t stride = (w[1] >> 16) & 0x3fffu, num_rec = w[2], oob = (w[3] >> 28) & 3u;
   if ((w[1] >> 31) || ((w[3] >> 23) & 1u) || oob == 2u ||
-      (oob == 1u && (!idxen_only || stride == 0u)) || (oob == 3u && stride != 0u) || (bva & 3ull)) return 0;
+      oob == 1u || (oob == 3u && stride != 0u) || (bva & 3ull)) return 0;
   uint64_t m = bva & 0xffffffffffull;
   uint32_t band = (uint32_t)(m >> 30);
   if (((bva >> 40) & 0xffull) == 0xc5ull || (band - 512u) >= 508u) return 0;
@@ -81,9 +78,6 @@ static inline int xn_co_vsharp_range_ex(const uint32_t w[4], int idxen_only, uin
   if (total == 0ull || total > 0x7fffff00ull || total > 0xff00000000ull - m) return 0;
   *va = m; *bytes = (total + 3ull) & ~3ull;
   return 1;
-}
-static inline int xn_co_vsharp_range(const uint32_t w[4], uint64_t *va, uint64_t *bytes) {
-  return xn_co_vsharp_range_ex(w, 0, va, bytes);
 }
 
 // Insert [lo, hi) into a sorted, disjoint list of at most cap ranges. Touching or overlapping ranges coalesce; when

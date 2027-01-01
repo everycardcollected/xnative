@@ -11,7 +11,7 @@ OBJ        := $(BUILD)/obj
 
 MEM_OBJ  := $(OBJ)/mem.o $(OBJ)/xn_ledger.o $(OBJ)/xn_tm_guard.o
 TEX_OBJ  := $(OBJ)/tex_format.o $(OBJ)/tex_layout.o $(OBJ)/tex_store.o $(OBJ)/xn_tm_tex.o
-EXEC_OBJ := $(OBJ)/xn_alarm.o $(OBJ)/xn_tm_check.o $(OBJ)/exec.o $(OBJ)/exec_check.o $(OBJ)/exec_metal.o $(OBJ)/xn_stand_in.o $(OBJ)/xn_places.o $(OBJ)/xn_tm_direct.o $(OBJ)/xn_tm_direct_check.o $(OBJ)/exec_fsr4_stub.o $(OBJ)/exec_nss.o $(OBJ)/nss_upscaler.o $(OBJ)/exec_redstone.o $(OBJ)/xn_runtime_metal.o $(OBJ)/exec_anr_stub.o $(OBJ)/exec_native_bind.o $(OBJ)/exec_rt.o $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_prof.o $(OBJ)/xn_tm_cost.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_observer.o $(OBJ)/xn_pass_prof_obs.o $(OBJ)/xn_pass_trace.o $(OBJ)/xn_bc.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o
+EXEC_OBJ := $(OBJ)/xn_alarm.o $(OBJ)/xn_tm_check.o $(OBJ)/exec.o $(OBJ)/exec_check.o $(OBJ)/exec_metal.o $(OBJ)/xn_stand_in.o $(OBJ)/xn_places.o $(OBJ)/xn_tm_direct.o $(OBJ)/xn_tm_direct_check.o $(OBJ)/exec_fsr4_stub.o $(OBJ)/exec_nss.o $(OBJ)/nss_upscaler.o $(OBJ)/exec_redstone.o $(OBJ)/xn_runtime_metal.o $(OBJ)/exec_anr_stub.o $(OBJ)/exec_native_bind.o $(OBJ)/exec_rt.o $(OBJ)/cache.o $(OBJ)/xn_prof.o $(OBJ)/xn_tm_cost.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_observer.o $(OBJ)/xn_pass_prof_obs.o $(OBJ)/xn_pass_trace.o $(OBJ)/xn_bc.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o
 CORE_OBJ := $(MEM_OBJ) $(TEX_OBJ) $(EXEC_OBJ)
 GFX_SRCS := gfx_device gfx_queue gfx_cmdlist gfx_resource gfx_desc gfx_pso gfx_blob gfx_native_bind gfx_fence gfx_prio_lock fssm_reflect gfx_console_vtables gfx_fssm_adapter
 # xn_tm_game is reached only through g_xn_tm_ops: the tests that build GFX_SRCS themselves do without it.
@@ -42,7 +42,7 @@ GPUC_DIR   := src/gpuc
 GPUC_SRCS  := $(GPUC_DIR)/decode.c $(GPUC_DIR)/shader_bridge.c $(wildcard $(GPUC_DIR)/compile/*.c)
 GPUC_V2_SRCS := $(wildcard $(GPUC_DIR)/v2/*.c)
 GPUC_BE_SRCS := $(wildcard $(GPUC_DIR)/backend/*.c)
-GPUC_MSL_ALL := $(sort $(GPUC_SRCS) $(GPUC_V2_SRCS) $(wildcard $(GPUC_DIR)/*.h $(GPUC_DIR)/compile/*.h $(GPUC_DIR)/compile/*.inc $(GPUC_DIR)/compile/*.metal $(GPUC_DIR)/v2/*.h $(GPUC_DIR)/v2/*.metal $(GPUC_DIR)/isa/*.h) include/shader.h include/gpu_abi.h include/xn_rt.h include/xn_repo_paths.h)
+GPUC_MSL_ALL := $(sort $(GPUC_SRCS) $(GPUC_V2_SRCS) $(wildcard $(GPUC_DIR)/*.h $(GPUC_DIR)/compile/*.h $(GPUC_DIR)/compile/*.inc $(GPUC_DIR)/compile/*.metal $(GPUC_DIR)/v2/*.h $(GPUC_DIR)/v2/*.metal $(GPUC_DIR)/isa/*.h) include/shader.h include/gpu_abi.h include/xn_rt.h include/xn_repo_paths.h src/exec/exec_sampler.h)
 GPUC_MSC_ALL := $(sort $(GPUC_BE_SRCS) $(wildcard $(GPUC_DIR)/backend/*.h) include/xn_repo_paths.h)
 GPUC_ALL   := $(sort $(GPUC_MSL_ALL) $(GPUC_MSC_ALL))
 GPUC_OBJ   := $(patsubst %.c,$(OBJ)/gpuc_%.o,$(notdir $(GPUC_SRCS))) $(patsubst %.c,$(OBJ)/gpuc2_%.o,$(notdir $(GPUC_V2_SRCS))) $(patsubst %.c,$(OBJ)/gpuc_be_%.o,$(notdir $(GPUC_BE_SRCS))) $(OBJ)/gpuc_text.o
@@ -68,12 +68,12 @@ $(BUILD)/test_rt_keep: tests/unit/test_rt_keep.c src/exec/exec_rt_prebuild.h src
 test_rt_keep: $(BUILD)/test_rt_keep
 	$<
 .PHONY: all clean abi ra core shader gfx app os cpu host defined j1 j2 j3 j4 unit_p3 unit_p4 unit_p5 \
-        phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits run launcher \
-        test_kid_mode test_exec_cull_overlap test_rp_keep_open test_exec_bar_defer test_exec_bd_tex test_exec_bar_war test_bar_defer_cull test_exec_ind_1d test_rt_batch test_rt_copy_batch test_rt_inst_diag test_exec_msc_typeview test_msc_fmtview test_msc_atom64_sink test_pack_spec_pref test_exec_mtl4_recover test_cache_repack test_rt_bvh test_exec_async_compute test_map_busy_deadlock test_conv_merge test_bc_exact_rect test_linear_binding test_mem_decouple test_gfx_raw_export test_prof_detail test_p2_sched test_pso_gate test_xn_ledger test_xn_observer
+        phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits run launcher \
+        test_kid_mode test_exec_cull_overlap test_rp_keep_open test_exec_bar_defer test_exec_bd_tex test_exec_bar_war test_bar_defer_cull test_exec_ind_1d test_rt_batch test_rt_copy_batch test_rt_inst_diag test_exec_msc_typeview test_msc_fmtview test_msc_atom64_sink test_exec_mtl4_recover test_cache_repack test_rt_bvh test_exec_async_compute test_map_busy_deadlock test_conv_merge test_bc_exact_rect test_linear_binding test_mem_decouple test_gfx_raw_export test_prof_detail test_p2_sched test_pso_gate test_xn_ledger test_xn_observer
 
 # `all` builds runtime, launcher, and self-contained test binaries.
 all: abi ra core shader gfx app os cpu host defined j1 j2 j3 j4 unit_p3 unit_p4 unit_p5 \
-     phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits \
+     phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits \
      fcap replay $(BUILD)/test_capture_tsan storm scan_descwords cache_isolation shader_determinism shader_gate slot_manifest \
      $(BUILD)/test_slot_manifest_tsan run launcher
 
@@ -97,7 +97,7 @@ $(OBJ)/gpuc_decode.o: $(GPUC_DIR)/decode.c $(GPUC_DIR)/decode.h $(GPUC_DIR)/gpu.
 $(OBJ)/gpuc_shader_bridge.o: $(GPUC_DIR)/shader_bridge.c include/shader.h include/gpu_abi.h $(GPUC_DIR)/gpu.h | $(OBJ)
 	$(CC) $(GPUC_FLAGS) -c $< -o $@
 
-$(OBJ)/gpuc_metal.o: $(GPUC_DIR)/compile/metal.c $(GPUC_DIR)/compile/cut.h $(GPUC_DIR)/compile/constmem.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airconst.h $(GPUC_DIR)/compile/airfence.h $(GPUC_DIR)/compile/airlib.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/airreads.h $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_repo_paths.h $(BUILD)/gpuc_build_id.h | $(OBJ)
+$(OBJ)/gpuc_metal.o: $(GPUC_DIR)/compile/metal.c $(GPUC_DIR)/compile/cut.h $(GPUC_DIR)/compile/constmem.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airconst.h $(GPUC_DIR)/compile/airhelp.h $(GPUC_DIR)/compile/airfence.h $(GPUC_DIR)/compile/airlib.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/airreads.h $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_repo_paths.h $(BUILD)/gpuc_build_id.h | $(OBJ)
 	$(CC) $(GPUC_FLAGS) -I$(BUILD) -c $< -o $@
 
 $(OBJ)/gpuc_%.o: $(GPUC_DIR)/compile/%.c $(GPUC_DIR)/compile/gpuc.h $(GPUC_DIR)/gpu.h include/shader.h include/xn_rt.h | $(OBJ)
@@ -255,7 +255,7 @@ $(BUILD)/test_fsr4_gpu: tests/unit/test_fsr4_gpu.m src/exec/exec_fsr4.h $(OBJ)/e
 $(BUILD)/test_fsr4_lamp_gpu: tests/unit/test_fsr4_lamp_gpu.m src/exec/exec_fsr4.h $(OBJ)/exec_fsr4.o | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec $< $(OBJ)/exec_fsr4.o $(FRAMEWORKS) -lc++ -o $@
 
-$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/shader_pack.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_pack_pref.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
+$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -I$(GPUC_DIR) -c $< -o $@
 
 $(OBJ)/exec_native_bind.o: src/exec/exec_native_bind.c src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
@@ -275,9 +275,6 @@ $(OBJ)/xn_tm_direct_check.o: src/exec/xn_tm_direct_check.m include/xn_tm_direct.
 
 $(OBJ)/exec_rt.o: src/exec/exec_rt.m src/exec/exec_rt.h src/exec/exec_rt_bvh.h src/exec/exec_rt_prebuild.h src/exec/exec_rt_direct.h src/exec/exec_rt_direct.inc src/exec/exec_rt_instances.h src/exec/exec_rt_instances.inc src/exec/exec_rt_places.h src/mem/xn_ledger.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -c $< -o $@
-
-$(OBJ)/shader_pack.o: src/exec/shader_pack.m src/exec/shader_pack.h src/exec/cache.h $(GPUC_DIR)/backend/dxil_abi.h | $(OBJ)
-	$(CC) $(OBJC_ARC) -c $< -o $@
 
 $(OBJ)/cache.o: src/exec/cache.m src/exec/cache.h src/exec/cache_repack.h src/exec/cache_heavy.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -c $< -o $@
@@ -519,7 +516,7 @@ $(BUILD)/test_xn_config: tests/unit/test_xn_config.c src/app/xn_config.c src/app
 
 # The launch path shared by the launcher window and `xnative_launcher --run` (play and benchmarks).
 LAUNCH_SRC  := src/app/xn_launch.m src/app/xn_launch_cli.m src/app/xn_version_file.m src/app/xn_slot.m
-LAUNCH_DEPS := src/app/xn_launch.h src/app/xn_slot.h src/app/xn_version_file.h include/xn_player_file.h include/xn_pack_file.h include/xn_repo_paths.h $(OBJ)/app_xnative_scale.o include/xnative_scale.h include/xn_prod_defaults.h $(BUILD)/gpuc_build_id.h $(BUILD)/xn_env_names.h | $(BUILD)
+LAUNCH_DEPS := src/app/xn_launch.h src/app/xn_slot.h src/app/xn_version_file.h include/xn_player_file.h include/xn_repo_paths.h $(OBJ)/app_xnative_scale.o include/xnative_scale.h include/xn_prod_defaults.h $(BUILD)/gpuc_build_id.h $(BUILD)/xn_env_names.h | $(BUILD)
 
 $(BUILD)/fake_xnative_run: tests/unit/fake_xnative_run.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
@@ -1636,7 +1633,7 @@ $(BUILD)/test_put_direct_gpu: tests/unit/test_put_direct_gpu.m $(GPUC_DIR)/compi
 $(BUILD)/test_ray_shadow_bit_gpu: tests/unit/test_ray_shadow_bit_gpu.m $(GPUC_DIR)/gpu.h include/shader.h $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -I$(GPUC_DIR) $< $(SHADER_LIB) -framework Foundation -framework Metal -lz -lpthread -o $@
 
-# Our own version of a ray shader where the pack's does not fit. Run under the GPU lock with XN_GPU_LEASE_HELD=1.
+# Run the ray fallback test under the GPU lock with XN_GPU_LEASE_HELD=1.
 $(BUILD)/ray_fallback%.metallib: tests/unit/ray_fallback.metal | $(BUILD)
 	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -DVERSION=$* -c $< -o $(BUILD)/ray_fallback$*.air
 	xcrun --sdk macosx metallib $(BUILD)/ray_fallback$*.air -o $@
@@ -1989,15 +1986,6 @@ $(BUILD)/test_p2_sched: tests/unit/test_p2_sched.c src/exec/exec_p2_sched.h src/
 test_p2_sched: $(BUILD)/test_p2_sched
 	@$(BUILD)/test_p2_sched
 
-# The mark in image descriptors: our writers, our shader texts and the pack's rows must agree. Reads a few rows of the pack with metal-objdump.
-.PHONY: test_pack_marks
-test_pack_marks:
-	@python3 -B tests/unit/test_pack_marks.py
-
-# Refused pack shaders by name and reason. --limits compiles every compute row (minutes of CPU): run it under the build lock.
-$(BUILD)/test_pack_refused: tests/unit/test_pack_refused.m src/exec/shader_pack.h src/exec/cache.h $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o | $(BUILD)
-	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_pack_refused.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
-
 # proof / routing model (src/exec/exec_cull_ovl.h) against a brute-force oracle.
 $(BUILD)/test_exec_cull_overlap: tests/unit/test_exec_cull_overlap.c src/exec/exec_access.h src/exec/exec_cull_ovl.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_cull_overlap.c -o $@
@@ -2162,15 +2150,6 @@ msc_atom64_sink: $(BUILD)/test_msc_atom64_sink
 
 test_msc_atom64_sink: $(BUILD)/test_msc_atom64_sink
 	@$(BUILD)/test_msc_atom64_sink
-
-# Check when a specialized pipeline can use stages from the shader pack.
-$(BUILD)/test_pack_spec_pref: tests/unit/test_pack_spec_pref.c src/exec/exec_pack_pref.h | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_pack_spec_pref.c -o $@
-
-pack_spec_pref: $(BUILD)/test_pack_spec_pref
-
-test_pack_spec_pref: $(BUILD)/test_pack_spec_pref
-	@$(BUILD)/test_pack_spec_pref
 
 # Who may begin a big compile (src/exec/cache_heavy.h). CPU only.
 $(BUILD)/test_cache_heavy: tests/unit/test_cache_heavy.c src/exec/cache_heavy.h | $(BUILD)
@@ -2877,8 +2856,8 @@ test_fg_pace: $(BUILD)/test_fg_pace
 	@$(BUILD)/test_fg_pace
 
 # Pure-CPU shader validation cache isolation test.
-$(BUILD)/test_cache_isolation: tests/shaders/test_cache_isolation.m src/exec/cache.h $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o | $(BUILD)
-	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/shaders/test_cache_isolation.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
+$(BUILD)/test_cache_isolation: tests/shaders/test_cache_isolation.m src/exec/cache.h $(OBJ)/cache.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o | $(BUILD)
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/shaders/test_cache_isolation.m $(OBJ)/cache.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
 
 cache_isolation: $(BUILD)/test_cache_isolation
 
@@ -2981,6 +2960,14 @@ test_text_facts: $(BUILD)/test_text_facts
 .PHONY: test_airconst
 test_airconst:
 	@python3 -B tests/unit/test_airconst.py
+
+.PHONY: test_airhelp
+test_airhelp: $(BUILD)/test_airhelp
+	@$(BUILD)/test_airhelp "$(AIRHELP_INPUTS)"
+	@if [ -n "$(AIRHELP_INPUTS)" ]; then $(BUILD)/test_airhelp --neg "$(AIRHELP_INPUTS)"; fi
+
+$(BUILD)/test_airhelp: tests/unit/test_airhelp.c tests/unit/test_airhelp_run.h $(GPUC_DIR)/compile/airhelp.h $(GPUC_DIR)/compile/airmesh.h $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airlib.h | $(BUILD)
+	$(CC) $(GPUC_FLAGS) -Wno-unused-function -I$(GPUC_DIR)/compile $< -o $@
 
 # The barrier within the group (airfence.h) on a library of this test; then the same with planted faults, each must be noticed. CPU only.
 .PHONY: test_airfence

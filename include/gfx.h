@@ -31,7 +31,6 @@ typedef struct {
   uint64_t timestamp_hz;                                // 0 => GetTimestampFrequency is E_NOTIMPL
   int lazy_pso;                                         // 1 => validate FSSM & state eagerly, defer Metal PSO compile to first draw/dispatch
   int async_pso;                                        // allow omission of proven raster-only cold draws
-  int (*packed_shader)(Exec *, uint64_t guest_hash);     // 0 for every shader without a shader pack
 } GfxConfig;
 
 // `iid` may be any of IUnknown, ID3D12Object, ID3D12Device..Device2.
