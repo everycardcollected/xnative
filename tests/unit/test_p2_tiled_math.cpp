@@ -505,18 +505,16 @@ static void test_gates() {
 
   // Without C2 (flags & 2 == 0) and with fg_out in UNORM8, whose 256 levels are all finite, fg_guard_px returns its RGB bit
   // for bit, so fg_guard and its barrier can be left out and fg_out bound itself.
-  const XnP2SkipGuardIn sg_ok = {1, 1, 0, 0, 0, 0};
+  const XnP2SkipGuardIn sg_ok = {1, 1, 0, 0};
   CHECK(xn_p2_skip_guard_ok(&sg_ok), "UNORM8 + C2 off + same_fmt skips identity fg_guard");
   CHECK(!xn_p2_skip_guard_ok(nullptr), "NULL rejected");
-  for (int k = 2; k < 8; ++k) {
+  for (int k = 2; k < 6; ++k) {
     XnP2SkipGuardIn b = sg_ok;
     switch (k) {
       case 2: b.is_unorm8 = 0; break;
       case 3: b.same_fmt = 0; break;
       case 4: b.title = 1; break;
       case 5: b.spatial = 1; break;
-      case 6: b.check = 1; break;
-      default: b.dump = 1; break;
     }
     CHECK(!xn_p2_skip_guard_ok(&b), "xn_p2_skip_guard_ok case %d must refuse", k);
   }

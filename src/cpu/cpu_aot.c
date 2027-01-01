@@ -528,7 +528,8 @@ static bool emit_thunk_at(cpu_aot *a, const thunk *th) {
     if (t.full) return false;
     sys_icache_invalidate(t.start, (size_t)(t.p - t.start) * 4);
     pend_ent pm = { rip, t.start };
-    if (!map_add(a, sl, t.start, (uint32_t)(t.p - t.start), &pm, 1) || !ht_put(a, rip, t.start, 0, 0x003f)) return false;
+    if (!map_add(a, sl, t.start, (uint32_t)(t.p - t.start), &pm, 1) ||
+        !ht_put(a, rip, t.start, a->cfg.no_abi ? FL_ALL : 0, a->cfg.no_abi ? 0xffff : 0x003f)) return false;
     sl->cur = t.p;
     return true;
 }

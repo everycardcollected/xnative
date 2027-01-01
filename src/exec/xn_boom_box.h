@@ -149,24 +149,27 @@ static inline int bb_build(const uint8_t *ib, uint64_t ibn, const uint8_t *vb, u
   out->nc = na; out->nf = nf; out->b = b; out->t = tr;
   return 1;
 }
-// 1: a sphere is, or may be, within reach of these groups. bones: 3x4 rows of the bones in the order of BbPiece.raw; c: sphere centres in the piece's space and radii; size: margin
+static inline int bb_extend(const BbBox *b, const float *bones, int fresh, float lo[3], float hi[3]) {
+  float m[3], h[3];
+  if (b->bone == BB_NO_BONE) { memcpy(m, b->c, 12); memcpy(h, b->h, 12); }
+  else {
+    const float *M = bones + 12u * b->bone;
+    for (int k = 0; k < 3; k++, M += 4) {
+      m[k] = M[0] * b->c[0] + M[1] * b->c[1] + M[2] * b->c[2] + M[3];
+      h[k] = fabsf(M[0]) * b->h[0] + fabsf(M[1]) * b->h[1] + fabsf(M[2]) * b->h[2] + 1e-5f * (fabsf(M[0] * b->c[0]) + fabsf(M[1] * b->c[1]) + fabsf(M[2] * b->c[2]) + fabsf(M[3]));
+    }
+  }
+  for (int k = 0; k < 3; k++) {
+    const float l = m[k] - h[k], u = m[k] + h[k];
+    if (!(l <= u)) return 0;
+    lo[k] = fresh || l < lo[k] ? l : lo[k]; hi[k] = fresh || u > hi[k] ? u : hi[k];
+  }
+  return 1;
+}
 static inline int bb_near(const BbBox *b, uint32_t n, const float *bones, const float (*c)[4], uint32_t ns, float size) {
   float lo[3], hi[3]; int fresh = 1;
   for (uint32_t i = 0; i < n; i++) {
-    float m[3], h[3];
-    if (b[i].bone == BB_NO_BONE) { memcpy(m, b[i].c, 12); memcpy(h, b[i].h, 12); }
-    else {
-      const float *M = bones + 12u * b[i].bone;
-      for (int k = 0; k < 3; k++, M += 4) {
-        m[k] = M[0] * b[i].c[0] + M[1] * b[i].c[1] + M[2] * b[i].c[2] + M[3];
-        h[k] = fabsf(M[0]) * b[i].h[0] + fabsf(M[1]) * b[i].h[1] + fabsf(M[2]) * b[i].h[2] + 1e-5f * (fabsf(M[0] * b[i].c[0]) + fabsf(M[1] * b[i].c[1]) + fabsf(M[2] * b[i].c[2]) + fabsf(M[3]));
-      }
-    }
-    for (int k = 0; k < 3; k++) {
-      const float l = m[k] - h[k], u = m[k] + h[k];
-      if (!(l <= u)) return 1;   // not a number
-      lo[k] = fresh || l < lo[k] ? l : lo[k]; hi[k] = fresh || u > hi[k] ? u : hi[k];
-    }
+    if (!bb_extend(&b[i], bones, fresh, lo, hi)) return 1;
     fresh = b[i].last;
     if (!fresh) continue;
     for (uint32_t s = 0; s < ns; s++) {
@@ -298,20 +301,7 @@ static inline int bb_dice(const BbPiece *p, const BbDice *d, uint32_t g, const f
 static inline uint32_t bb_mask(const BbBox *b, uint32_t n, const float *bones, const float c[16][4], uint32_t mask, float size) {   // bb_near for each sphere of mask, the boxes moved once
   float lo[3], hi[3]; int fresh = 1; uint32_t got = 0;
   for (uint32_t i = 0; i < n; i++) {
-    float m[3], h[3];
-    if (b[i].bone == BB_NO_BONE) { memcpy(m, b[i].c, 12); memcpy(h, b[i].h, 12); }
-    else {
-      const float *M = bones + 12u * b[i].bone;
-      for (int k = 0; k < 3; k++, M += 4) {
-        m[k] = M[0] * b[i].c[0] + M[1] * b[i].c[1] + M[2] * b[i].c[2] + M[3];
-        h[k] = fabsf(M[0]) * b[i].h[0] + fabsf(M[1]) * b[i].h[1] + fabsf(M[2]) * b[i].h[2] + 1e-5f * (fabsf(M[0] * b[i].c[0]) + fabsf(M[1] * b[i].c[1]) + fabsf(M[2] * b[i].c[2]) + fabsf(M[3]));
-      }
-    }
-    for (int k = 0; k < 3; k++) {
-      const float l = m[k] - h[k], u = m[k] + h[k];
-      if (!(l <= u)) return mask;   // not a number
-      lo[k] = fresh || l < lo[k] ? l : lo[k]; hi[k] = fresh || u > hi[k] ? u : hi[k];
-    }
+    if (!bb_extend(&b[i], bones, fresh, lo, hi)) return mask;
     fresh = b[i].last;
     if (!fresh) continue;
     for (uint32_t q = mask & ~got; q; q &= q - 1u) {

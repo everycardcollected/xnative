@@ -22,15 +22,6 @@ static void nss_log(NSString *fmt, ...) {
     h(s);
 }
 
-static const char *nssEnv(const char *name) {
-    char buf[96];
-    snprintf(buf, sizeof buf, "NSS_%s", name);
-    const char *v = getenv(buf);
-    if (v) return v;
-    snprintf(buf, sizeof buf, "LSFG_NSS_%s", name);
-    return getenv(buf);
-}
-
 #pragma mark - Engine
 
 typedef struct { __unsafe_unretained id<MTLBuffer> b; int H, W, C, wpad; } NssT;   // channels-last half, zero border
@@ -62,11 +53,11 @@ static int nss_gcd(int a, int b) { while (b) { int t = a % b; a = b; b = t; } re
     float lutWgt[36];
     NSMutableArray<id<MTLBuffer>> *tensors;   // keeps the NssT buffers alive
     NssT IN, A0, CAT10, A2, CAT8, A4, A5, A6, A8, KPN, A10, A11, TEMP[2];
-    id<MTLTexture> tempView[2];
-    id<MTLTexture> derivTex[2];   // linear textures over deriv[], so the derivative reads filter in hardware   // RGBA16F views over TEMP, so the temporal/feedback reads filter in hardware
+    id<MTLTexture> tempView[2];   // These views let the hardware filter the temporal inputs.
+    id<MTLTexture> derivTex[2];   // These views let the hardware filter the derivatives.
     NssLayer layers[14];
-    int layerPX[14];
-    int layerSplit[14];                   // output-channel groups (threadgroup z), picked with layerPX                      // pixel tiles per simdgroup, picked by timing at setup
+    int layerPX[14];      // Setup measures how many pixels each SIMD group should process.
+    int layerSplit[14];   // The third grid dimension splits the output channels into groups.
     id<MTLComputePipelineState> layerPSO[14];   // that variant compiled with the layer's shape as function constants
     id<MTLLibrary> lib;
     id<MTLTexture> history[2], dummy;
@@ -75,18 +66,9 @@ static int nss_gcd(int a, int b) { while (b) { int t = a % b; a = b; b = t; } re
     id<MTL4ArgumentTable> table;
     id<MTLBuffer> upload[8];   // xnative: 8, was 3; more pictures can be on their way to the GPU here
     int uploadSlot;
-    id<MTLResidencySet> residency, gameResidency;
-    id profHeap;                          // id<MTL4CounterHeap>
-    NSArray<NSString *> *profPending;     // names of the profiled frame not read back yet
-    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *profAcc;
-    int profFrames;
+    id<MTLResidencySet> residency;
 }
 @end
-
-// Profiling (NSS_PROFILE=N, Metal 4 only): every Nth frame, a precise GPU timestamp after each dispatch; the
-// breakdown by pass is logged once that frame is done. Pipelines are named by their kernel.
-static NSMapTable<id, NSString *> *psoNames;   // does not keep the pipelines
-static NSString *psoName(id pso) { @synchronized(NSNull.null) { return [psoNames objectForKey:pso] ?: @"?"; } }
 
 // Encodes the pass list into a Metal 3 compute encoder, or into a Metal 4 one through an argument table
 // (constants go through an upload buffer; a barrier before each dispatch keeps the passes in order, like a
@@ -100,22 +82,11 @@ static NSString *psoName(id pso) { @synchronized(NSNull.null) { return [psoNames
     NSUInteger uploadOff;
     BOOL dispatched;
     BOOL overlapNext;   // next dispatch doesn't depend on the previous one: no barrier (Metal 4)
-    id profHeap;                          // id<MTL4CounterHeap>, set on profiled frames
-    NSMutableArray<NSString *> *profNames;
-    id<MTLComputePipelineState> current;
 }
 @end
 @implementation NssEnc
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)s {
-    current = s;
     if (m4) [m4 setComputePipelineState:s]; else [m3 setComputePipelineState:s];
-}
-- (void)stamp:(NSString *)name {
-    if (!profHeap || profNames.count >= 63) return;
-    if (@available(macOS 26.0, *)) {
-        [m4 writeTimestampWithGranularity:MTL4TimestampGranularityPrecise intoHeap:profHeap atIndex:profNames.count];
-        [profNames addObject:name];
-    }
 }
 - (void)setBytes:(const void *)bytes length:(NSUInteger)n atIndex:(NSUInteger)i {
     if (!m4) { [m3 setBytes:bytes length:n atIndex:i]; return; }
@@ -144,12 +115,10 @@ static NSString *psoName(id pso) { @synchronized(NSNull.null) { return [psoNames
 - (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
     [self order];
     if (m4) [m4 dispatchThreads:g threadsPerThreadgroup:t]; else [m3 dispatchThreads:g threadsPerThreadgroup:t];
-    [self stamp:psoName(current)];
 }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
     [self order];
     if (m4) [m4 dispatchThreadgroups:g threadsPerThreadgroup:t]; else [m3 dispatchThreadgroups:g threadsPerThreadgroup:t];
-    [self stamp:psoName(current)];
 }
 @end
 @implementation NssEngine
@@ -186,10 +155,6 @@ static NssEngine *nssCreate(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibr
         id<MTLFunction> f = [lib newFunctionWithName:n constantValues:[MTLFunctionConstantValues new] error:&pe];
         id<MTLComputePipelineState> s = f ? [dev newComputePipelineStateWithFunction:f error:&pe] : nil;
         if (!s) nss_log(@"nss: pipeline %@: %@", n, pe.localizedDescription ?: @"missing");
-        @synchronized(NSNull.null) {
-            if (!psoNames) psoNames = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
-            if (s) [psoNames setObject:[n stringByReplacingOccurrencesOfString:@"nss_" withString:@""] forKey:s];
-        }
         return s;
     };
     e->gprep = pso(@"nss_game_prep"), e->gprepD = pso(@"nss_game_prep_d");
@@ -338,7 +303,6 @@ static NssEngine *nssCreate(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibr
         MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
         rd.initialCapacity = 64;
         e->residency = [dev newResidencySetWithDescriptor:rd error:nil];
-        e->gameResidency = [dev newResidencySetWithDescriptor:rd error:nil];
         NSMutableArray *all = [NSMutableArray arrayWithArray:e->tensors];
         [all addObjectsFromArray:@[e->weights, e->biases, e->depth, e->motion, e->depthTm1, e->dis, e->disLqB, e->nearest, e->kBuf, e->dilMotion,
                                    (id)e->depthTm1Alt ?: (id)e->dummy, (id)e->blockStats ?: (id)e->dummy,
@@ -402,14 +366,12 @@ static NssEngine *nssCreate(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibr
             id<MTLComputePipelineState> hp = hf ? [dev newComputePipelineStateWithFunction:hf error:&herr] : nil;
             if (hp) {
                 e->preHalf = hp;
-                @synchronized(NSNull.null) { [psoNames setObject:@"pre_half" forKey:hp]; }
             } else nss_log(@"nss: specializing pre-process: %@", herr.localizedDescription);
         }
         id<MTLFunction> f = [e->lib newFunctionWithName:@"nss_post" constantValues:fc error:&ferr];
         id<MTLComputePipelineState> ps = f ? [dev newComputePipelineStateWithFunction:f error:&ferr] : nil;
         if (ps) {
             e->post = ps;
-            @synchronized(NSNull.null) { [psoNames setObject:@"post" forKey:ps]; }
         } else nss_log(@"nss: specializing post-process: %@", ferr.localizedDescription);
     }
     nss_log(@"nss: pipeline limits (max threads per group / SIMD width): post %lu/%lu, pre_half %lu, conv32p4 %lu",
@@ -430,53 +392,6 @@ typedef struct {
 static BOOL isDepthFormat(MTLPixelFormat f) {
     return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 ||
            f == MTLPixelFormatDepth24Unorm_Stencil8 || f == MTLPixelFormatX32_Stencil8;
-}
-
-// Reads back the previous profiled frame (done by now) and sets this frame up to be profiled.
-static void nssProfileFrame(NssEngine *e, NssEnc *c) {
-    if (@available(macOS 26.0, *)) {
-        if (!e->profHeap) {
-            MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new];
-            hd.type = MTL4CounterHeapTypeTimestamp, hd.count = 64;
-            e->profHeap = [e->dev newCounterHeapWithDescriptor:hd error:nil];
-            e->profAcc = [NSMutableDictionary dictionary];
-        }
-        if (e->profPending.count > 1) {
-            NSData *d = [(id<MTL4CounterHeap>)e->profHeap resolveCounterRange:NSMakeRange(0, e->profPending.count)];
-            const MTL4TimestampHeapEntry *t = d.bytes;
-            const double tpm = (double)[e->dev queryTimestampFrequency] / 1000.0;
-            // entry 0 marks the start (after the first dispatch's wait); each later entry closes one dispatch
-            BOOL ok = d.length >= e->profPending.count * sizeof(MTL4TimestampHeapEntry);
-            for (NSUInteger i = 1; ok && i < e->profPending.count; i++) if (t[i].timestamp < t[i - 1].timestamp) ok = NO;
-            if (ok) {
-                for (NSUInteger i = 1; i < e->profPending.count; i++) {
-                    NSString *n = e->profPending[i];
-                    if (!e->profAcc[n]) e->profAcc[n] = [NSMutableArray array];
-                    [e->profAcc[n] addObject:@((double)(t[i].timestamp - t[i - 1].timestamp) / tpm)];
-                }
-                if (++e->profFrames % 10 == 0) {   // every 10 profiled frames: median per pass, sorted by cost
-                    NSMutableArray *rows = [NSMutableArray array];
-                    double total = 0;
-                    for (NSString *n in e->profAcc) {
-                        NSArray *v = [e->profAcc[n] sortedArrayUsingSelector:@selector(compare:)];
-                        // a pass name can repeat within a frame (e.g. several convs): per-frame sum = median * count/frames
-                        const double med = [v[v.count / 2] doubleValue] * (double)v.count / 10.0;
-                        [rows addObject:@[n, @(med)]];
-                        total += med;
-                    }
-                    [rows sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [b[1] compare:a[1]]; }];
-                    NSMutableString *line = [NSMutableString stringWithFormat:@"nss: profile %dx%d -> %dx%d q%d, %.3f ms:", e->Wr, e->Hr, e->Wo, e->Ho, e->quality, total];
-                    for (NSArray *r in rows) [line appendFormat:@" %@ %.3f", r[0], [r[1] doubleValue]];
-                    nss_log(@"%@", line);
-                    [e->profAcc removeAllObjects];
-                }
-            }
-            [(id<MTL4CounterHeap>)e->profHeap invalidateCounterRange:NSMakeRange(0, 64)];
-        }
-        c->profHeap = e->profHeap;
-        c->profNames = [NSMutableArray array];
-        e->profPending = nil;
-    }
 }
 
 // The network as 14 conv dispatches: input, output, and where in the concat buffers they read and write.
@@ -585,7 +500,6 @@ static void nssTune(NssEngine *e, id<MTLCommandQueue> q) {
                 }
             }
         e->layerPX[i] = bestPx, e->layerPSO[i] = bestPso, e->layerSplit[i] = bestPso ? bestSplit : 1;
-        if (bestPso) @synchronized(NSNull.null) { [psoNames setObject:[NSString stringWithFormat:@"conv%d", i] forKey:bestPso]; }
         [picked appendFormat:e->layerSplit[i] > 1 ? @" %dx%d" : @" %d", bestPx, e->layerSplit[i]];
     }
     nss_log(@"nss: tuned conv layers (pixel tiles:%@), %s, compiled in %.0f ms, total %.0f ms", picked,
@@ -637,13 +551,9 @@ static void nssEncode(NssEngine *e, id cbObj, id<MTLFence> fence, const NssFrame
         c->upload = e->upload[e->uploadSlot];
         e->uploadSlot = (e->uploadSlot + 1) % 8;
         [c->m4 setArgumentTable:e->table];
-        static int profileEvery = -1;
-        if (profileEvery < 0) profileEvery = nssEnv("PROFILE") ? atoi(nssEnv("PROFILE")) : 0;
-        if (profileEvery > 0 && e->frame % profileEvery == 0) nssProfileFrame(e, c);
         // after the game's work on the inputs (MetalFX's own contract: the scaler's fence, if the game set one)
         [c->m4 barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
         if (fence) [c->m4 waitForFence:fence beforeEncoderStages:MTLStageDispatch | MTLStageBlit];
-        [c stamp:@"start"];
         if (cut) {
             [c->m4 fillBuffer:e->deriv[p] range:NSMakeRange(0, e->deriv[p].length) value:0];
             [c->m4 fillBuffer:e->TEMP[p].b range:NSMakeRange(0, e->TEMP[p].b.length) value:0];
@@ -806,7 +716,6 @@ static void nssEncode(NssEngine *e, id cbObj, id<MTLFence> fence, const NssFrame
     [c setTexture:e->historyLite[1 - p] atIndex:4 + 1];
     grid(e->post, Wo, Ho);   // also writes the game's output
     if (c->m4) {
-        if (c->profHeap) e->profPending = c->profNames;
         if (fence) [c->m4 updateFence:fence afterEncoderStages:MTLStageDispatch];
         // xnative: what comes after on this queue sees the output
         [c->m4 barrierAfterStages:MTLStageDispatch | MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];

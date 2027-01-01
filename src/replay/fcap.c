@@ -1087,7 +1087,8 @@ static void putConvertJob(FcapEnc *e, const GpuConvertJob *x) {
   putU32(e, x->texture);
   putU16(e, x->level);
   putU16(e, x->slice);
-  putU32(e, x->to_title);
+  putU16(e, x->to_title);
+  putU16(e, x->src_kind);
   putU64(e, x->va);
   putU64(e, x->bytes);
   for (int i = 0; i < 8; i++) putU32(e, x->param[i]);
@@ -1097,7 +1098,8 @@ static void getConvertJob(FcapDec *d, GpuConvertJob *x) {
   x->texture  = getU32(d);
   x->level    = getU16(d);
   x->slice    = getU16(d);
-  x->to_title = getU32(d);
+  x->to_title = getU16(d);
+  x->src_kind = getU16(d);
   x->va       = getU64(d);
   x->bytes    = getU64(d);
   for (int i = 0; i < 8; i++) x->param[i] = getU32(d);
@@ -1789,7 +1791,8 @@ static FcapStatus twinCheck(const FcapTwinRec *r, FcapErr *err) {
     return setErr(err, FCAP_E_SYNTAX, "FCAP_REC_TWIN: invalid twin (handle=%u va=0x%llx bytes=%llu planes=%u nmeta=%u)",
                   r->handle, (unsigned long long)r->va, (unsigned long long)r->bytes, r->planes, r->nmeta);
   for (uint32_t i = 0; i < 2; i++) {
-    if (r->plane_at[i] + r->plane_bytes[i] > r->bytes || r->meta_at[i] + r->meta_bytes[i] > r->bytes)
+    if (r->plane_at[i] > r->bytes || r->plane_bytes[i] > r->bytes - r->plane_at[i] ||
+        r->meta_at[i] > r->bytes || r->meta_bytes[i] > r->bytes - r->meta_at[i])
       return setErr(err, FCAP_E_SYNTAX, "FCAP_REC_TWIN: plane/meta range %u outside twin %u", i, r->handle);
   }
   return FCAP_OK;

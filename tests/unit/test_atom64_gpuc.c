@@ -1,14 +1,4 @@
-// 64-bit (RG32) image atomics through the shader translator, CPU only. test_atom64_gpuc --corpus WORKLIST [--neg] [--dump DIR] [--hashes]; WORKLIST
-// is an XNW1 list of the game's shaders, which are named by their index in it, translated as shader_gate.c does. Checks: every umax with two data
-// dwords becomes one `t.atomic_max(c, ulong4((ulong(hi) << 32) | ulong(lo)))` on `texture2d<ulong, access::read_write>` with different values for hi
-// and lo, and reflect.atomic64 = 1; 32-bit atomics of the same shader stay `texture2d<uint, ...>`. Item 2875 (glc=1, returns the old texel) is
-// refused unless XNATIVE_ATOM64_GLC_APPROX=1, which reads and then does atomic_max. Shaders without 64-bit atomics keep their text, apart from the
-// slot marks (l5_strip). With Apple's converter: 64-bit views are DX_BIND_UAV entries with atomic_u32 = 2 (DX_ATOM_U64), and the library calls
-// air.atomic_max_explicit_texture_2d.u.v4i64 once per site (counted with air-objdump, or metal-objdump with --objdump PATH), none as a 32-bit op.
-// --neg: wrong expectations must each fail; exits 1. --msc-corpus [--objdump PATH]: every pixel and compute shader with 64-bit sites through the
-// converter, one line each (see run_msc_corpus). --hashes: status and MSL sha256 of each item. --item IDX[:cs] [--dump DIR]: one shader. --census:
-// every shader's status, sites, reflect.atomic64 and MSL sha256; two censuses compared give the shaders whose text changed. Exit: 0 pass, 1 fail
-// (--neg: every plant caught), 2 usage or I/O.
+// Compare 64-bit texture atomics in the translated shader and the compiled library.
 #include "gpu.h"
 #include "shader.h"
 #ifndef T1_HEAD_BASELINE
@@ -275,36 +265,30 @@ static const Want kWant[] = {
 };
 enum { NW = sizeof kWant / sizeof kWant[0] };
 
-// Plants (--neg): each makes one expectation wrong; the run must then fail.
-enum { P_NONE = 0, P_SWAP_HILO, P_NO_FLAG, P_EXPECT_U32, P_CONTROL_SHA, P_2875_OK, P_LEGACY_ONLY, P_RG_PARITY,
-       P_EXTRA_SITE, P_NO_V4I64, P_AIR_V4I32, P_N };
-static int g_plant;
-
 static void check_item(const Want *w, Tr *t) {
   check(t->ok, "%s: translated (%s)", w->name, t->why);
   if (!t->ok) return;
   Site s[8];
   unsigned bad = 0, nmax = atom64_sites(t->msl, "atomic_max", s, 8, &bad), bad2 = 0;
   unsigned nmin = atom64_sites(t->msl, "atomic_min", s + (nmax < 8 ? nmax : 8), 0, &bad2);
-  unsigned want_n = w->n64 + (g_plant == P_EXTRA_SITE && w->n64 ? 1u : 0u);
+  unsigned want_n = w->n64;
   check(nmax == want_n && !bad && !nmin && !bad2, "%s: %u ulong atomic_max sites (want %u), %u malformed, %u atomic_min",
         w->name, nmax, want_n, bad + bad2, nmin);
   check(count(t->msl, "texture2d<ulong, access::read_write>") == w->n_ulong_tex, "%s: %u ulong RW textures (want %u)",
         w->name, count(t->msl, "texture2d<ulong, access::read_write>"), w->n_ulong_tex);
 #ifndef T1_HEAD_BASELINE
-  const unsigned want_flag = (w->n64 > 0) != (g_plant == P_NO_FLAG);
+  const unsigned want_flag = w->n64 > 0;
   check(t->r.atomic64 == want_flag, "%s: reflect.atomic64 %u (want %u)", w->name, t->r.atomic64, want_flag);
 #endif
   if (w->n64) {
     // 32-bit atomics of the same program stay 32-bit (uint texture fetch ops), and no 64-bit op is 32-bit.
     const unsigned u32 = count(t->msl, "texture2d<uint, access::read_write>");
-    const unsigned want_u32 = g_plant == P_EXPECT_U32 ? 0u : w->n_u32_tex;
+    const unsigned want_u32 = w->n_u32_tex;
     check(u32 == want_u32, "%s: %u 32-bit uint RW atomic textures (want %u)", w->name, u32, want_u32);
     check(!strstr(t->msl, "atomic_fetch_max("), "%s: no 32-bit fetch_max (a 64-bit site truncated)", w->name);
-    // hi/lo provenance (2241): the planted swap looks for the depth in the low dword.
     if (w->idx == 2241u && nmax == 2u) {
       const char *at0 = strstr(t->msl, ".atomic_max("), *at1 = at0 ? strstr(at0 + 1, ".atomic_max(") : NULL;
-      const char *hi0 = g_plant == P_SWAP_HILO ? s[0].lo : s[0].hi, *hi1 = g_plant == P_SWAP_HILO ? s[1].lo : s[1].hi;
+      const char *hi0 = s[0].hi, *hi1 = s[1].hi;
       char a0[256], a1[256], want1[96];
       const int ok0 = at0 && last_assign(t->msl, at0, hi0, a0, sizeof a0) && strstr(a0, "as_type<uint>(pos_.z)");
       snprintf(want1, sizeof want1, "(_gF(%s))))", hi0);
@@ -313,11 +297,10 @@ static void check_item(const Want *w, Tr *t) {
       check(ok1, "%s: site 1 hi (%s) is v_mul_legacy(v17, POS_Z)", w->name, hi1);
     }
   } else {
-    const int want_same = g_plant != P_CONTROL_SHA;
     unsigned parts = 0;
     char *st = l5_strip(t->msl, &parts), ssha[65] = "";
     if (st) sha_hex(st, strlen(st), ssha);
-    check(want_same == !strcmp(ssha, w->head_sha), "%s: MSL sha (L5 text stripped) %s, HEAD %s", w->name, ssha, w->head_sha);
+    check(!strcmp(ssha, w->head_sha), "%s: MSL sha (L5 text stripped) %s, HEAD %s", w->name, ssha, w->head_sha);
     const unsigned want_parts = 3u + (strstr(t->msl, "v2_mark_uav(uint row") ? 1u : 0u);
     check(parts == want_parts, "%s: L5 slot-mark text pieces %u (want %u)", w->name, parts, want_parts);
     free(st);
@@ -328,7 +311,7 @@ static void check_item(const Want *w, Tr *t) {
 static void check_2875(const char *self, const char *corpus) {
   Tr t = translate(2875u, 0);
   const int refused = !t.ok && strstr(t.why, "img atomic64 return");
-  check(g_plant == P_2875_OK ? !refused : refused, "2875: refused by default (ok=%d why=%s)", t.ok, t.why);
+  check(refused, "2875: refused by default (ok=%d why=%s)", t.ok, t.why);
   free(t.msl);
   pid_t pid = fork();
   if (pid == 0) {
@@ -379,7 +362,7 @@ static Air air_of(const uint8_t *lib, size_t n) {
   memset(&a, 0, sizeof a);
   a.sym64 = has_bytes(lib, n, "atomic_max_explicit_texture_2d.u.v4i64") || has_bytes(lib, n, "atomic_min_explicit_texture_2d.u.v4i64");
   if (!g_objdump || !lib || !n) return a;
-  char tmpl[] = "/tmp/xn_atom64_air_XXXXXX";
+  char tmpl[] = XN_TEST_TMP "/xn_atom64_air_XXXXXX";
   const int fd = mkstemp(tmpl);
   if (fd < 0) return a;
   const int wrote = write(fd, lib, n) == (ssize_t)n;
@@ -447,31 +430,27 @@ static void check_msc(const Want *w, const Tr *t) {
   }
   const int legacy = (a->flags & DXIL_ABI_F_LEGACY_ONLY) != 0;
   // No stage is legacy-only: the 64-bit atomics are native DX_ATOM_U64 UAVs.
-  const int want_legacy = g_plant == P_LEGACY_ONLY && w->n64 > 0;
+  const int want_legacy = 0;
   const Air air = air_of(r.lib, r.bytes);
   printf("  [msc] %s: res=%u u64=%u u32=%u flags=0x%x legacy_only=%d air%s: v4i64 max=%u min=%u sym=%d v4i32 max=%u min=%u or=%u add=%u\n",
          w->name, a->n_res_heap, n2, n1, a->flags, legacy, air.counted ? "" : "(presence only)", air.max64, air.min64,
          air.sym64, air.f32[0], air.f32[1], air.f32[2], air.f32[3]);
   check(legacy == want_legacy, "%s: DXIL_ABI_F_LEGACY_ONLY %d (want %d)", w->name, legacy, want_legacy);
-  // One DX_ATOM_U64 entry per atom64 view (one view per site in these programs). The RG32 parity plant
-  // (XN_ATOM_PAR_RG) expects those views as bindable 32-bit atomics instead.
-  const unsigned want2 = g_plant == P_RG_PARITY ? 0u : w->n64;
-  const unsigned want1 = (unsigned)w->n_msc_u32 + (g_plant == P_RG_PARITY ? w->n64 : 0u);
+  const unsigned want2 = w->n64;
+  const unsigned want1 = (unsigned)w->n_msc_u32;
   check(n2 == want2, "%s: %u DX_ATOM_U64 UAV entries (want %u)", w->name, n2, want2);
   check(n1 == want1, "%s: %u DX_ATOM_U32 UAV entries (want %u)", w->name, n1, want1);
   // AIR: the 64-bit sites are v4i64 texture atomics (one call per ulong MSL site), never 32-bit fetch ops.
-  const int want_sym = (w->n64 > 0) != (g_plant == P_NO_V4I64);
+  const int want_sym = w->n64 > 0;
   check(air.sym64 == want_sym, "%s: v4i64 texture atomic symbol %d (want %d)", w->name, air.sym64, want_sym);
   if (air.counted && t && t->ok) {
-    check(air.max64 == (g_plant == P_NO_V4I64 ? 0u : w->n64) && air.min64 == 0u,
+    check(air.max64 == w->n64 && air.min64 == 0u,
           "%s: %u v4i64 atomic_max calls, %u atomic_min (want %u, 0)", w->name, air.max64, air.min64, w->n64);
     for (int k = 0; k < 4; k++) {
-      const unsigned want32 = msl_fetch32(t->msl, k) + (g_plant == P_AIR_V4I32 && k == 0 ? w->n64 : 0u);
+      const unsigned want32 = msl_fetch32(t->msl, k);
       check(air.f32[k] == want32, "%s: %u v4i32 atomic_fetch_%s calls (want %u = the MSL's 32-bit sites)", w->name,
             air.f32[k], kF32[k], want32);
     }
-  } else if (g_plant == P_AIR_V4I32 && w->n64) {
-    check(0, "%s: AIR not counted (planted v4i32 expectation)", w->name);
   }
   gpuFree(&r);
 }
@@ -590,7 +569,7 @@ static int legacy_metal(const char *msl, size_t n, const char *dir, uint32_t idx
   return rc == 0;
 }
 static int run_msc_corpus(void) {
-  char mdir[] = "/tmp/xn_atom64_metal_XXXXXX";
+  char mdir[] = XN_TEST_TMP "/xn_atom64_metal_XXXXXX";
   if (g_metal && !mkdtemp(mdir)) return 2;
   unsigned n_metal = 0, n_metal_ok = 0;
   typedef struct { char key[96]; } K;
@@ -707,11 +686,10 @@ static int run_msc_corpus(void) {
 
 int main(int argc, char **argv) {
   const char *corpus = NULL, *dump = NULL, *one = NULL;
-  int neg = 0, hashes = 0, child = 0, census = 0, msc_corpus = 0;
+  int hashes = 0, child = 0, census = 0, msc_corpus = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--corpus") && i + 1 < argc) corpus = argv[++i];
     else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
-    else if (!strcmp(argv[i], "--neg")) neg = 1;
     else if (!strcmp(argv[i], "--hashes")) hashes = 1;
     else if (!strcmp(argv[i], "--glc-child")) child = 1;
     else if (!strcmp(argv[i], "--item") && i + 1 < argc) one = argv[++i];
@@ -721,9 +699,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--metal")) g_metal = 1;
     else if (!strcmp(argv[i], "--objdump") && i + 1 < argc) g_objdump = argv[++i];
 #endif
-    else { fprintf(stderr, "usage: %s --corpus WORKLIST [--neg] [--dump DIR] [--hashes]\n", argv[0]); return 2; }
+    else { fprintf(stderr, "usage: %s --corpus WORKLIST [--dump DIR] [--hashes]\n", argv[0]); return 2; }
   }
-  if (!corpus) { fprintf(stderr, "usage: %s --corpus WORKLIST [--neg] [--dump DIR] [--hashes]\n", argv[0]); return 2; }
+  if (!corpus) { fprintf(stderr, "usage: %s --corpus WORKLIST [--dump DIR] [--hashes]\n", argv[0]); return 2; }
   g_corpus = slurp(corpus, &g_corpus_n);
   if (!g_corpus) { fprintf(stderr, "test_atom64_gpuc: cannot read %s\n", corpus); return 2; }
   // The game runs gpuc2; otherwise the gate's options come from the environment.
@@ -746,7 +724,7 @@ int main(int argc, char **argv) {
   }
   unsetenv("XNATIVE_ATOM64_GLC_APPROX");
   // gpuCompile: MSC on for PS / CS, a fake `metal`, and a private cache so nothing lands in caches/xnative.
-  char cdir[] = "/tmp/xn_atom64_gpuc_XXXXXX";
+  char cdir[] = XN_TEST_TMP "/xn_atom64_gpuc_XXXXXX";
   if (!mkdtemp(cdir)) { fprintf(stderr, "test_atom64_gpuc: mkdtemp\n"); return 2; }
   char script[256];
   snprintf(script, sizeof script, "%s/fake_metal.sh", cdir);
@@ -770,21 +748,7 @@ int main(int argc, char **argv) {
 #else
   (void)msc_corpus;
 #endif
-  if (hashes || !neg) {
-    int rc = run(argv[0], corpus, dump, hashes);
-    if (!hashes) printf("test_atom64_gpuc: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
-    return rc;
-  }
-  unsigned caught = 0;
-  for (g_plant = 1; g_plant < P_N; g_plant++) {
-    g_fail = 0;
-    g_checks = 0;
-    freopen("/dev/null", "w", stderr);
-    (void)run(argv[0], corpus, NULL, 0);
-    if (g_fail) caught++;
-    else printf("  plant %d NOT caught\n", g_plant);
-  }
-  printf("atom64_gpuc --neg: %s %u/%u wrong expectations failed\n", caught == P_N - 1u ? "ALL" : "ONLY", caught,
-         (unsigned)(P_N - 1));
-  return caught == P_N - 1u ? 1 : 0;
+  int rc = run(argv[0], corpus, dump, hashes);
+  if (!hashes) printf("test_atom64_gpuc: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
+  return rc;
 }

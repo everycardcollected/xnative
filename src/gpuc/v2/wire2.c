@@ -8,12 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
-static int wRow(const char *nm) { for (uint32_t r = 0; r < (uint32_t)V2_NVECTOR_ROWS; r++) if (!strcmp(v2VectorRows[r].name, nm)) return (int)r; return -1; }
-static V2Inst *wDef(V2Func *fn, V2Val v) { return v < fn->nval && fn->def_inst[v] < fn->ninst ? &fn->insts[fn->def_inst[v]] : NULL; }
-static V2Val wArg(const V2Func *fn, const V2Inst *in, uint32_t k) { return in && k < in->nargs ? fn->args[in->arg_off + k] : V2_VAL_NONE; }
-static V2Inst *wOp(V2Func *fn, V2Val v, V2Kind kind, int row) { V2Inst *in = wDef(fn, v); return in && in->kind == (uint8_t)kind && (row < 0 || in->aux0 == (uint32_t)row) ? in : NULL; }
-static V2Inst *wConst(V2Func *fn, V2Val v, uint32_t bits) { V2Inst *in = wOp(fn, v, V2_OP_CONST, -1); return in && (uint32_t)in->imm64 == bits ? in : NULL; }
-static V2Val wBehindSel(V2Func *fn, V2Val v) { V2Inst *in = wOp(fn, v, V2_OP_PSEL, -1); return in ? wArg(fn, in, 1u) : v; }   // the value the lanes with a wire take
+static V2Inst *wConst(V2Func *fn, V2Val v, uint32_t bits) { V2Inst *in = v2MatchOp(fn, v, V2_OP_CONST, -1); return in && (uint32_t)in->imm64 == bits ? in : NULL; }
+static V2Val wBehindSel(V2Func *fn, V2Val v) { V2Inst *in = v2MatchOp(fn, v, V2_OP_PSEL, -1); return in ? v2Arg(fn, in, 1u) : v; }   // the value the lanes with a wire take
 static V2Val wNew(V2Func *fn, uint32_t blk, V2Kind kind, int row, uint32_t mods, uint16_t flags, uint16_t reg, V2Val a, V2Val b, V2Val c) {
   const V2Val v[3] = {a, b, c};
   const uint32_t id = v2EmitInst(fn, blk, UINT32_MAX, kind, V2_T_U32, flags, reg, v, (uint8_t)(c != V2_VAL_NONE ? 3 : b != V2_VAL_NONE ? 2 : 1));
@@ -30,7 +26,7 @@ static uint32_t wJoinSlot(const V2Func *fn, const V2Inst *phi, uint32_t blk) {
 
 // 1: done. 0: the program is not the one described above, `why` says where.
 int v2WireForm(V2Func *fn, char why[160]) {
-  const int fma = wRow("v_fma_f32"), fmac = wRow("v_fmac_f32"), max = wRow("v_max_f32"), rcp = wRow("v_rcp_f32"), mul = wRow("v_mul_legacy_f32");
+  const int fma = v2FindVectorRow("v_fma_f32"), fmac = v2FindVectorRow("v_fmac_f32"), max = v2FindVectorRow("v_max_f32"), rcp = v2FindVectorRow("v_rcp_f32"), mul = v2FindVectorRow("v_mul_legacy_f32");
   if (fma < 0 || fmac < 0 || max < 0 || rcp < 0 || mul < 0) NO("an operation has no row");
   const uint32_t plain = v2PackMod(0, 0, 0, 6) | (v2PackMod(0, 0, 0, 6) << 6) | (v2PackMod(0, 0, 0, 6) << 12);
   // width = half * scale with scale = pixels a metre; (width + 0.5 * max(width, width)) / max(1e-8, scale) * side
@@ -39,16 +35,16 @@ int v2WireForm(V2Func *fn, char why[160]) {
   for (uint32_t i = 0; i < fn->ninst; i++) {
     V2Inst *in = &fn->insts[i];
     if (in->kind != V2_OP_MUL_LEGACY || (in->flags & V2_F_DEAD) || !fn->blocks[in->block].reachable) continue;
-    const V2Inst *sum = wOp(fn, wArg(fn, in, 0), V2_OP_VALU, fmac), *inv = wOp(fn, wArg(fn, in, 1), V2_OP_VALU, rcp);
-    if (!sum || !inv || !wConst(fn, wArg(fn, sum, 0), 0x3f000000u)) continue;
-    const V2Inst *floor_ = wOp(fn, wArg(fn, inv, 0), V2_OP_VALU, max), *w = wOp(fn, wArg(fn, sum, 2), V2_OP_MUL_LEGACY, -1);
-    if (!floor_ || !w || wArg(fn, floor_, 1) != wArg(fn, w, 1)) continue;
+    const V2Inst *sum = v2MatchOp(fn, v2Arg(fn, in, 0), V2_OP_VALU, fmac), *inv = v2MatchOp(fn, v2Arg(fn, in, 1), V2_OP_VALU, rcp);
+    if (!sum || !inv || !wConst(fn, v2Arg(fn, sum, 0), 0x3f000000u)) continue;
+    const V2Inst *floor_ = v2MatchOp(fn, v2Arg(fn, inv, 0), V2_OP_VALU, max), *w = v2MatchOp(fn, v2Arg(fn, sum, 2), V2_OP_MUL_LEGACY, -1);
+    if (!floor_ || !w || v2Arg(fn, floor_, 1) != v2Arg(fn, w, 1)) continue;
     // Twice in the program: once for this picture and once for the last one's place (motion). The first gives the position: its block comes before the join.
     found++;
-    if (!wide || in->block < wblk) { wide = in; wblk = in->block; half = wArg(fn, w, 0); metres = wArg(fn, in, 1); }
+    if (!wide || in->block < wblk) { wide = in; wblk = in->block; half = v2Arg(fn, w, 0); metres = v2Arg(fn, in, 1); }
   }
   if (found != 2u) NO("%u widths, two expected", found);
-  for (uint32_t i = 0; i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_MUL_LEGACY && !(in->flags & V2_F_DEAD) && wArg(fn, in, 0) == wide->dst) { if (dist != V2_VAL_NONE) NO("the width is used twice"); dist = in->dst; } }
+  for (uint32_t i = 0; i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_MUL_LEGACY && !(in->flags & V2_F_DEAD) && v2Arg(fn, in, 0) == wide->dst) { if (dist != V2_VAL_NONE) NO("the width is used twice"); dist = in->dst; } }
   if (dist == V2_VAL_NONE) NO("no use of the width");
   // The exports of position 0 and attribute 0.
   V2Inst *pos = NULL, *att = NULL;
@@ -61,7 +57,7 @@ int v2WireForm(V2Func *fn, char why[160]) {
   if (!pos || !att || (pos->aux0 & 0xf00u) != 0xf00u || (att->aux0 & 0xf00u) != 0xf00u) NO("no whole position or attribute 0");
   uint32_t ps[4], as[4], blk = UINT32_MAX;
   for (uint32_t k = 0; k < 4; k++) {
-    const V2Inst *p = wOp(fn, wArg(fn, pos, k), V2_OP_PHI, -1), *a = wOp(fn, wArg(fn, att, k), V2_OP_PHI, -1);
+    const V2Inst *p = v2MatchOp(fn, v2Arg(fn, pos, k), V2_OP_PHI, -1), *a = v2MatchOp(fn, v2Arg(fn, att, k), V2_OP_PHI, -1);
     if (!p || !a || p->nargs != 2u || a->nargs != 2u) NO("an output is no join of two");
     if (!k) blk = fn->phi_blks[p->arg_off] > fn->phi_blks[p->arg_off + 1u] ? fn->phi_blks[p->arg_off] : fn->phi_blks[p->arg_off + 1u];
     ps[k] = wJoinSlot(fn, p, blk); as[k] = wJoinSlot(fn, a, blk);
@@ -70,18 +66,18 @@ int v2WireForm(V2Func *fn, char why[160]) {
   // x = m[3].x + (m[2].x * z + ...): the matrix is one load of 16 words, columns of four.
   V2Val m2[4], load = V2_VAL_NONE;
   for (uint32_t k = 0; k < 4; k++) {
-    const V2Inst *add = wDef(fn, wBehindSel(fn, fn->args[ps[k]]));
+    const V2Inst *add = v2Def(fn, wBehindSel(fn, fn->args[ps[k]]));
     if (!add || add->kind != V2_OP_VALU || add->nargs != 2u) NO("position %u is no sum", k);
-    const V2Inst *dot = wOp(fn, wArg(fn, add, 1), V2_OP_VALU, fmac);
-    if (!dot) dot = wOp(fn, wArg(fn, add, 0), V2_OP_VALU, fmac);
-    const V2Inst *part = dot ? wOp(fn, wArg(fn, dot, 0), V2_OP_RESULT_PART, -1) : NULL;
-    if (!part || part->aux0 != 8u + k || (load != V2_VAL_NONE && wArg(fn, part, 0) != load)) NO("position %u has no matrix column", k);
-    m2[k] = part->dst; load = wArg(fn, part, 0);
+    const V2Inst *dot = v2MatchOp(fn, v2Arg(fn, add, 1), V2_OP_VALU, fmac);
+    if (!dot) dot = v2MatchOp(fn, v2Arg(fn, add, 0), V2_OP_VALU, fmac);
+    const V2Inst *part = dot ? v2MatchOp(fn, v2Arg(fn, dot, 0), V2_OP_RESULT_PART, -1) : NULL;
+    if (!part || part->aux0 != 8u + k || (load != V2_VAL_NONE && v2Arg(fn, part, 0) != load)) NO("position %u has no matrix column", k);
+    m2[k] = part->dst; load = v2Arg(fn, part, 0);
   }
   // The fade: attribute 0's w is max(0.5 * fade, ...).
-  const V2Inst *mx = wOp(fn, wBehindSel(fn, fn->args[as[3]]), V2_OP_VALU, max), *h = mx ? wOp(fn, wArg(fn, mx, 0), V2_OP_MUL_LEGACY, -1) : NULL;
-  if (!h || !wConst(fn, wArg(fn, h, 0), 0x3f000000u) || !wOp(fn, wArg(fn, h, 1), V2_OP_VALU, fma)) NO("no fade in attribute 0");
-  const V2Val fade = wArg(fn, h, 1);
+  const V2Inst *mx = v2MatchOp(fn, wBehindSel(fn, fn->args[as[3]]), V2_OP_VALU, max), *h = mx ? v2MatchOp(fn, v2Arg(fn, mx, 0), V2_OP_MUL_LEGACY, -1) : NULL;
+  if (!h || !wConst(fn, v2Arg(fn, h, 0), 0x3f000000u) || !v2MatchOp(fn, v2Arg(fn, h, 1), V2_OP_VALU, fma)) NO("no fade in attribute 0");
+  const V2Val fade = v2Arg(fn, h, 1);
 
   // Nothing is changed before this line.
   const uint32_t wid = wide->id;

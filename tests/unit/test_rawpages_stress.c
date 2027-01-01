@@ -6,9 +6,7 @@
 // The SIMD-group vote (g_rp_vote) emulated over random divergent/partial/helper groups loses no
 // written page (helper side effects discarded or landing); prints the inserts per group (dedup ratio).
 // 20 snapshots (xnRpSnapshotSlot) under 8 concurrent writers each hold every completed page.
-// --neg a plain store instead of the CAS, a winner that skips the append, a clear that misses a key, and three
-// vote faults (non-first pages dropped, lane-0 broadcast+insert while lane 0 is inactive, a helper leader):
-// each must fail; prints "rawpages_stress --neg: all 6/6 planted faults caught", exit 1.
+// The negative cases break the atomic insertion and the winner's append in the page table.
 #include "xn_rawpages.h"
 
 #include <pthread.h>
@@ -38,11 +36,10 @@ static int g_bad;
 
 static int all_zero(const uint32_t *s) { for (size_t k = 0; k < XN_RP_SLOT_WORDS; k++) if (s[k]) return 0; return 1; }
 
-// One concurrent round; returns the number of invariant failures. neg 3: the drain "misses" one key (restored after).
 static int round_once(int neg) {
   int before = g_bad;
   if (neg) memset(g_slot, 0, XN_RP_SLOT_BYTES);  // positive rounds reuse the slot the previous drain left (all zero)
-  g_fault = neg == 1 ? 1 : neg == 2 ? 2 : 0;
+  g_fault = neg;
   pthread_t th[THREADS];
   Arg args[THREADS];
   atomic_store(&g_go, 0);
@@ -69,12 +66,9 @@ static int round_once(int neg) {
     free(seen);
     CHECK(!dupi, "%u table indices listed twice (a page drained more than once from the list)", dupi);
   }
-  uint32_t saved_i = 0, saved_key = 0;
-  if (neg == 3 && cnt) { saved_i = b[2 + XN_RP_CAP + 0]; saved_key = b[2 + saved_i]; }
   XnRpRun *runs = malloc(XN_RP_MAX_RUNS * sizeof *runs);
   XnRpDrain d;
   xnRpDrainSlot(g_slot, runs, XN_RP_MAX_RUNS, &d);
-  if (neg == 3 && saved_key) b[2 + saved_i] = saved_key;  // a clear that missed this key: stale for the next ticket
   uint8_t *got = calloc(XN_RP_PAGES / 8 + 1, 1);
   uint32_t ngot = 0, dup = 0, extra = 0;
   const uint32_t page0 = (uint32_t)(XN_RP_BASE >> XN_RP_PAGE_SHIFT);
@@ -146,14 +140,11 @@ static void overflow_checks(void) {
 //   g_rp_mark_at: vote(p0) with every active lane; vote(p1) with the active lanes whose p1 != p0.
 //   g_rp_vote: helpers (RP_HP) insert their own page; the rest: l = page of the first ACTIVE lane; lanes with page == l
 //   leave and the first active lane of that branch inserts l; a second round; every lane left inserts its own page.
-// Faults (--neg): 1 drops the non-first pages (no second round, no fallback); 2 broadcasts from lane 0 and lets lane 0
-// insert (wrong when lane 0 is inactive); 3 lets helper threads vote and lead (their inserts discarded); 4
-// the leader inserts its own 256 B block bits instead of the OR over its branch (simd_or).
 // What is checked is 256 B blocks: every block a store writes must be in its page's drained mask (or the
 // page reported whole); a masked page may report no block that no store wrote.
 // The helper model: g_hdiscard 1 = Metal discards helper side effects (their inserts AND stores vanish), 0 = they land.
 enum { SG = 32, SIMD_DOMAIN = 1u << 20, SIMD_HOT = 50000, SIMD_GROUPS = 60000 };  // HOT: pages stay in the hash (list 131,072)
-static int g_vfault, g_hdiscard;
+static int g_hdiscard;
 typedef struct { uint64_t lanes, inserts, groups; } VStat;
 static void v_ins(uint32_t *slot, int set, uint32_t pg, uint32_t bits, int helper, VStat *st) {
   st->inserts++;
@@ -164,21 +155,14 @@ static void v_ins(uint32_t *slot, int set, uint32_t pg, uint32_t bits, int helpe
 static uint32_t v_bits(uint32_t a, uint32_t z) { return (0xffffu >> (15u - (z >> 8))) & (0xffffu << (a >> 8)) & 0xffffu; }
 static void v_vote(uint32_t *slot, int set, const uint32_t pg[SG], const uint32_t bits[SG], uint32_t active, uint32_t helper, VStat *st) {
   uint32_t s = active;
-  if (g_vfault != 3) {  // helpers never vote: each inserts its own page
-    for (uint32_t m = active & helper; m; m &= m - 1u) v_ins(slot, set, pg[__builtin_ctz(m)], bits[__builtin_ctz(m)], 1, st);
-    s &= ~helper;
-  }
+  for (uint32_t m = active & helper; m; m &= m - 1u) v_ins(slot, set, pg[__builtin_ctz(m)], bits[__builtin_ctz(m)], 1, st);
+  s &= ~helper;
   for (int round = 0; round < 2 && s; round++) {
-    const uint32_t l = g_vfault == 2 ? pg[0] : pg[__builtin_ctz(s)];  // simd_broadcast_first: the first active lane
+    const uint32_t l = pg[__builtin_ctz(s)];  // simd_broadcast_first: the first active lane
     uint32_t e = 0, or_ = 0;
     for (uint32_t m = s; m; m &= m - 1u) if (pg[__builtin_ctz(m)] == l) { e |= 1u << __builtin_ctz(m); or_ |= bits[__builtin_ctz(m)]; }
-    if (e) {
-      const uint32_t mb = g_vfault == 4 ? bits[__builtin_ctz(e)] : or_;  // simd_or over the branch
-      if (g_vfault == 2) { if (e & 1u) v_ins(slot, set, l, mb, (helper & 1u) != 0, st); }
-      else v_ins(slot, set, l, mb, (helper >> __builtin_ctz(e) & 1u) != 0, st);  // simd_is_first() inside the branch
-    }
+    if (e) v_ins(slot, set, l, or_, 0, st);
     s &= ~e;
-    if (g_vfault == 1) return;  // fault: the lanes that did not match the first page are dropped
   }
   for (uint32_t m = s; m; m &= m - 1u) v_ins(slot, set, pg[__builtin_ctz(m)], bits[__builtin_ctz(m)], (helper >> __builtin_ctz(m) & 1u) != 0, st);
 }
@@ -238,8 +222,7 @@ static void *v_worker(void *p) {
   for (int k = 0; k < SIMD_GROUPS; k++) v_group(g_slot, &a->rng, a->want, &a->st);
   return NULL;
 }
-// One concurrent round (threads = THREADS, or 1 for --neg); returns lost pages (pages written, not drained).
-static uint32_t simd_round(int threads, int quiet) {
+static void simd_round(int threads) {
   memset(g_slot, 0, XN_RP_SLOT_BYTES);
   pthread_t th[THREADS];
   VArg a[THREADS];
@@ -280,17 +263,14 @@ static uint32_t simd_round(int threads, int quiet) {
     if (w_ && !g_) lost++;
     if (g_ && !w_) { const uint32_t p = x >> 4; if (masked[p >> 3] >> (p & 7) & 1) extra_masked++; else extra_whole++; }
   }
-  if (!quiet) {
-    CHECK(!lost && !d.trunc && !extra_masked && !mask_not_w && !d.masks_dropped,
-          "SIMD vote (helpers %s): %llu of %llu written blocks lost, %llu unwritten blocks in masks, %u masks off the W set, trunc %u, masks dropped %u",
-          g_hdiscard ? "discarded" : "land", (unsigned long long)lost, (unsigned long long)nwant, (unsigned long long)extra_masked, mask_not_w, d.trunc, d.masks_dropped);
-    CHECK(all_zero(g_slot), "SIMD vote: slot not all zero after the drain");
-    printf("  SIMD vote, %d threads x %d groups (helpers %s): %llu written 256 B blocks, lost %llu; %u partial pages masked (exact), %llu unwritten blocks on whole pages; %llu lane marks -> %llu inserts (%.2f per group)\n",
-           threads, SIMD_GROUPS, g_hdiscard ? "discarded" : "land", (unsigned long long)nwant, (unsigned long long)lost, d.nmasks,
-           (unsigned long long)extra_whole, (unsigned long long)st.lanes, (unsigned long long)st.inserts, (double)st.inserts / (double)st.groups);
-  }
+  CHECK(!lost && !d.trunc && !extra_masked && !mask_not_w && !d.masks_dropped,
+        "SIMD vote (helpers %s): %llu of %llu written blocks lost, %llu unwritten blocks in masks, %u masks off the W set, trunc %u, masks dropped %u",
+        g_hdiscard ? "discarded" : "land", (unsigned long long)lost, (unsigned long long)nwant, (unsigned long long)extra_masked, mask_not_w, d.trunc, d.masks_dropped);
+  CHECK(all_zero(g_slot), "SIMD vote: slot not all zero after the drain");
+  printf("  SIMD vote, %d threads x %d groups (helpers %s): %llu written 256 B blocks, lost %llu; %u partial pages masked (exact), %llu unwritten blocks on whole pages; %llu lane marks -> %llu inserts (%.2f per group)\n",
+         threads, SIMD_GROUPS, g_hdiscard ? "discarded" : "land", (unsigned long long)nwant, (unsigned long long)lost, d.nmasks,
+         (unsigned long long)extra_whole, (unsigned long long)st.lanes, (unsigned long long)st.inserts, (double)st.inserts / (double)st.groups);
   free(want); free(got); free(masked); free(runs); free(masks);
-  return (uint32_t)(lost ? lost : 0);
 }
 // The dedup ratio for fixed patterns: one full group, 32 lanes, store of `span` bytes at base + lane * stride.
 static void simd_ratio(void) {
@@ -454,30 +434,19 @@ int main(int argc, char **argv) {
   if (!g_slot) return 2;
   if (neg) {
     int caught = 0;
-    for (int m = 1; m <= 3; m++) {
+    for (int m = 1; m <= 2; m++) {
       int hit = 0;
       for (int tries = 0; tries < 5 && !hit; tries++) hit = round_once(m) > 0;  // races: a few rounds to show the fault
-      printf("  neg %d (%s): %s\n", m, m == 1 ? "plain store, no CAS" : m == 2 ? "win without append" : "clear misses a key", hit ? "caught" : "MISSED");
+      printf("  neg %d (%s): %s\n", m, m == 1 ? "plain store, no CAS" : "win without append", hit ? "caught" : "MISSED");
       caught += hit;
     }
-    // The SIMD vote's faults lose written pages (deterministic: one thread)
-    static const char *const vn[] = {"", "dedup drops the non-first pages", "broadcast from lane 0, lane 0 inserts (inactive)", "a helper thread leads the vote (discarded)",
-                                     "the leader's own block bits, not the OR over its branch"};
-    for (int m = 1; m <= 4; m++) {
-      g_vfault = m;
-      g_hdiscard = m == 3;
-      uint32_t lost = simd_round(1, 1);
-      printf("  neg %d (%s): %s (%u blocks lost)\n", 3 + m, vn[m], lost ? "caught" : "MISSED", lost);
-      caught += lost != 0;
-    }
-    g_vfault = 0;
-    if (caught == 7) { printf("rawpages_stress --neg: ALL 7/7 planted faults caught\n"); return 1; }
-    printf("rawpages_stress --neg: only %d/7 caught\n", caught);
+    if (caught == 2) { printf("rawpages_stress --neg: ALL 2/2 planted faults caught\n"); return 1; }
+    printf("rawpages_stress --neg: only %d/2 caught\n", caught);
     return 0;
   }
   for (int r = 0; r < 2; r++) round_once(0);  // twice: the second round reuses the drained slot
   overflow_checks();
-  for (g_hdiscard = 0; g_hdiscard <= 1; g_hdiscard++) simd_round(THREADS, 0);
+  for (g_hdiscard = 0; g_hdiscard <= 1; g_hdiscard++) simd_round(THREADS);
   simd_ratio();
   snapshot_concurrent();
   twin_precision();

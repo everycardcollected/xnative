@@ -107,7 +107,6 @@ static MscMemoEnt *store(MscMemoTab *t, const MscMemoKey *k, int *evict) {
   memset(e, 0, sizeof *e);
   e->key = *k;
   e->serial = t->serial;
-  e->stamp = ++t->stamp;
   return e;
 }
 

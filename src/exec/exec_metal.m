@@ -41,14 +41,14 @@ static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_s
 #include "exec_ind_plan.h"
 #include "exec_bar_defer.h"
 #include "exec_bd_tex.h"
-#include "exec_bd_co.h"   // R86-53: BAR_DEFER x CULL_OVERLAP composition
-#include "exec_rb_slots.h"   // R86-6 (RB-1b)
-#include "exec_msc_typeview.h"  // R86-16d (F1 type views; R86-24b env-tag slot)
-#include "exec_msc_fmtview.h"   // R86-48 (MSC UAV class pixel-format views)
-#include "xn_prod_defaults.h"    // R86-31
-#include "exec_pack_pref.h"     // R86-28 (shader pack vs optional class / native-bind specializations)
+#include "exec_bd_co.h"   // BAR_DEFER x CULL_OVERLAP composition
+#include "exec_rb_slots.h"
+#include "exec_msc_typeview.h"
+#include "exec_msc_fmtview.h"
+#include "xn_prod_defaults.h"
+#include "exec_pack_pref.h"     // (shader pack vs optional class / native-bind specializations)
 #include "exec_mtl4_recover.h"
-#include "exec_chunk_pool.h"    // R86-43 (ring pool caps sized to the in-flight working set)
+#include "exec_chunk_pool.h"
 #include "exec_prof_detail.h"   // [MSC_PS_MISS]
 #include "exec_pass_prof_bisect.h" // Phase 1-B (300-frame heartbeats)
 #include "exec_hw_contig.h"
@@ -58,43 +58,39 @@ static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_s
 #include "exec_rt_batch.h"
 #include "exec_rt_copy_batch.h"
 #include "xn_prof.h"
+#include "exec_gpu_span.h"
 #include "xn_waketrace.h"
 #include "xn_skip.h"
 #include "xn_look_marks.h"
 #include "xn_group_list.h"
-#include "xn_gap_diag.h"   // R86-56
+#include "xn_gap_diag.h"
 #include "xn_match.h"
 #include "xn_hdr.h"
 #include "xn_repo_paths.h"
-#include "xn_audit.h"          // R86-45 (--audit / XNATIVE_AUDIT)
+#include "xn_audit.h"
 #include "xn_observer_hub.h"
 #include "xn_plan_digest.h"
 #include "exec_kernels.inc"
 #include "exec_sampler.h"
 #include "exec_fg.inc"
-#include "exec_p2_fuse.h"   // R86-56
-#include "exec_p2_tiled.h"  // R86-58
+#include "exec_p2_fuse.h"
+#include "exec_p2_tiled.h"
 #include "xn_pass_trace.h"   // XNATIVE_PASS_TRACE
-#include "exec_p2_sched.h"  // R86-60D (XNATIVE_P2_TIMELINE)
+#include "exec_p2_sched.h"
 #include "exec_fg_math.h"
 #include "exec_fg_dump.h"
 #include "exec_dark_watch.h"
 #include "exec_flash_watch.h"
-#include "exec_fg_motion_gate.h"   // R86-66B
-#include "exec_fg_cam.h"           // R86-67A
-#include "exec_tex_upg_peer.h"     // R86-67B Rank #6 (XNATIVE_TEX_UPGRADE_PEER_TRACK)
-#include "exec_rt_alias.h"         // Wave W10-2 (XNATIVE_RT_ALIAS_SHARE)
+#include "exec_fg_motion_gate.h"
+#include "exec_fg_cam.h"
+#include "exec_tex_upg_peer.h"
 #include "gpu_abi.h"
 #include "mem.h"
 #include "xn_ledger.h"
 #include "xn_bc.h"
 #include "xn_rawpages.h"
-#include "xn_rt.h"       // MC2-RT-GPU
-#include "xn_rt_retire.h" // MC2-RTTAB
-#include "xn_rt_exec.h"
 #include "xn_rt_shaders.h"
 #include "xn_heavy_on.h"
-#include "tex_rt.h"
 #include "tex.h"
 #include "xn_mc2rec.h"
 #include "xn_places.h"
@@ -251,28 +247,26 @@ typedef struct {
   uint64_t gpu, capacity;
 } @end
 @implementation ExecChunks @end
-typedef struct { XnAsHomeJob j; const void *before, *after; int bad; } AsCheckRec;   // exec_as_check.inc
-typedef struct { uint32_t key, known, wd[4], tab[4], user, step, recs, sstep, srecs; uint8_t dirty, copied, read; uint64_t corners; const uint32_t *obj, *desc; const uint8_t *table, *sets; } MarkRec;   // exec_mark_look.inc
 // Frozen at the scale op, submitted only after the normal ticket gate. Feedback on the two queues may arrive out of order.
 
 
 
 
-// R86-11 (S4): per pass_prof ticket RT sub-op counts and timed RT ops (cat: RT_SUB_*; t0 / t1: counter heap slots,
+// per pass_prof ticket RT sub-op counts and timed RT ops (cat: RT_SUB_*; t0 / t1: counter heap slots
 // t0 written by the first RT callback that reaches the encoder, t1 after the op; ok: both written).
 enum { RT_SUB_TLAS_BUILD = 0, RT_SUB_TLAS_REFIT, RT_SUB_BLAS, RT_SUB_COMPACT, RT_SUB_N };
 typedef struct { uint32_t tlas_build, tlas_refit, tlas_inst, blas_batch, blas_build, blas_refit, pairs, compact, compacted, queries, copies, untimed; } RtSubCnt;
 typedef struct { uint32_t t0, t1; uint8_t cat, ok; } RtSubRec;
 @interface ExecFrame : NSObject { @public // what one ticket writes
   uint64_t ticket, submit_ns, allocatorBytes, idleNs; BOOL allocatorNew; uint32_t heap_hw; id<MTL4CommandAllocator> allocator; id<MTL4CommandBuffer> commands; ExecChunks *upload, *scratch; id<MTL4ArgumentTable> tables[5];
-  ExecChunks *retired;   // MC2-LIVEEXEC export step: lane image chunks retired while this ticket was encoded (freed at its end)
+  ExecChunks *retired;   // export step: lane image chunks retired while this ticket was encoded (freed at its end)
   id<MTLBuffer> status; NSMutableData *slots; ExecTime *times; uint32_t ntimes, room;
   PassProfRec *passRecs; uint32_t nPassRecs, passRecsRoom;
   uint32_t ppDroppedSegs, ppDroppedSplits;
   uint32_t recGen;   // generation of hw[heap_hw]'s MTL4CommandQueue this ticket was committed on
   uint64_t pass_prof_frame, pass_prof_gen; uint32_t pass_prof_tidx; uint8_t pass_prof_hw; BOOL pass_prof;
-  uint32_t bdOpps, bdDeferred, bdFlushed, bdSaved;   // R86-13 (BAR_DEFER): this ticket's deferral decisions
-  RtSubCnt rtSub; RtSubRec rtSubRecs[64]; uint32_t nRtSub;   // R86-11 (S4): [RT_SUBOP] (pass_prof tickets only)
+  uint32_t bdOpps, bdDeferred, bdFlushed, bdSaved;   // this ticket's deferral decisions
+  RtSubCnt rtSub; RtSubRec rtSubRecs[64]; uint32_t nRtSub;   // [RT_SUBOP] (pass_prof tickets only)
   XnObsTicketToken obsTok;
   BOOL obsAdmitted, obsWantTs, encodeFailed, encodeFinalized;
   const char *encodeFailWhat;
@@ -280,54 +274,51 @@ typedef struct { uint32_t t0, t1; uint8_t cat, ok; } RtSubRec;
   uint32_t obsHw, obsNpasses, obsDroppedTs, obsDroppedPasses;
   ObsTsRec *obsTs; uint32_t nObsTs, obsTsRoom;
   struct { uint32_t item, seq; const uint32_t *cpu; } waveInd[256]; uint32_t nWaveInd;   // exec_waves.inc
-  AsCheckRec *asCheck; uint32_t nAsCheck;   // exec_as_check.inc
-  MarkRec *marks; uint32_t nMarks;          // exec_mark_look.inc
-  struct MarkSave *save;                    // exec_mark_save.inc
-  // R85-3 (P0e): the wait vector this ticket began with, its exec sources, and which were new at begin.
+  // the wait vector this ticket began with, its exec sources, and which were new at begin.
   uint64_t ppWait[EXEC_HW_QUEUES]; uint16_t ppWaitSrc[EXEC_HW_QUEUES]; uint8_t ppWaitNew;
-  uint8_t ppAllSite, ppAllSub;   // R86-2 (L0): the ticket's all-HW join site / sub-reason (execOpenAllSite)
-  // R86-49 ([PASS_PROF_TJ], diagnostic only): what this ticket's t_jobs calls did (upload / writeback jobs, upload
+  uint8_t ppAllSite, ppAllSub;   // the ticket's all-HW join site / sub-reason (execOpenAllSite)
+  // what this ticket's t_jobs calls did (upload / writeback jobs, upload
   // source bytes, direct blits, partial-rect preserves, entry VIS points) and the global syncs
   // (staged view patches: bit 0, texture upgrades: bit 1) that raised its queue waits to every HW queue's signaled
   // value at commit (need_ev; PASS_PROF_T's waits= is the vector at begin and does not show them).
   struct { uint32_t calls, up_jobs, wb_jobs, direct, preserves, entry_points; uint64_t up_bytes;
            uint8_t gsync; uint64_t gsync_ev[EXEC_HW_QUEUES]; } tj;
   uint32_t *mscUavRows; uint32_t nMscUavRows, capMscUavRows;
-  uint32_t dirtySlot;   // R86-6 (RB-1b): this ticket's UAV-dirty slot (EXEC_RB_NOSLOT: the global d->uavDirty)
-  uint8_t slotTried;    // R86-63F: a writer op of this ticket asked for a slot (lazy acquisition; NOSLOT then = overflow)
+  uint32_t dirtySlot;   // this ticket's UAV-dirty slot (EXEC_RB_NOSLOT: the global d->uavDirty)
+  uint8_t slotTried;    // a writer op of this ticket asked for a slot (lazy acquisition; NOSLOT then = overflow)
   NSMutableArray<id<MTLTexture>> *mscTempKeep;
-  NSMutableArray<id<MTLTexture>> *nonbcTempViews; // R86-80A: per-ticket fallback views for direct non-BC texture writes
-  uint16_t fsr4InlineCount; // R86-83A: count of native inline Metal 4 FSR 4.1.2 encodes on hw0 in this ticket
+  NSMutableArray<id<MTLTexture>> *nonbcTempViews; // per-ticket fallback views for direct non-BC texture writes
+  uint16_t fsr4InlineCount; // count of native inline Metal 4 FSR 4.1.2 encodes on hw0 in this ticket
   id<MTL4CommandBuffer> prefix;
   id<MTL4RenderCommandEncoder> tailEncoder;
   const ExecStream *tailStream;
-  const ExecStream *lastUploadStream; // R86-90B: avoid duplicating s->upload across sliced dev_ops in same ticket
+  const ExecStream *lastUploadStream; // avoid duplicating s->upload across sliced dev_ops in same ticket
   uint64_t lastUploadGpu;
   uint32_t tailOp, tailWidth, tailHeight;
   uint64_t tailArgs;
   BOOL tailDirect;
   NSError *prefixError;
   double prefixStart, prefixEnd;
-  uint64_t starveSubmitNs, starveEncStartNs, starveOpenIdleNs, starveCommitNs, starveSeq, starveFrame;   // R85-10 + W19-B + W20-A: hw0 CPU-starvation probe & 5-way attribution (CLOCK_UPTIME_RAW ns)
-  uint8_t starveHasHwDep;                                                                               // W21-A: 1 if this hw0 ticket emitted a cross-HW wait (hw1/hw2)
+  uint64_t starveSubmitNs, starveEncStartNs, starveOpenIdleNs, starveCommitNs, starveSeq, starveFrame;   // + : hw0 CPU-starvation probe & 5-way attribution (CLOCK_UPTIME_RAW ns)
+  uint8_t starveHasHwDep;                                                                               // 1 if this hw0 ticket emitted a cross-HW wait (hw1/hw2)
   uint8_t starveEdits;   // [START_SPLIT]: page-table edits this hw0 ticket queued on hw0 (EXEC_EDIT_*)
-  uint64_t starveWaitHw[EXEC_HW_QUEUES];                                                                // W26-C (A0): the newest peer ticket each of those waits named (0: none)
+  uint64_t starveWaitHw[EXEC_HW_QUEUES];                                                                // the newest peer ticket each of those waits named (0: none)
   uint64_t needP2DoneEv;
   uint64_t rowsNeed[EXEC_HW_QUEUES];   // XNATIVE_MEMGATE=1: what its row changes asked for, also when exec had asked for as much
   XnPassTraceHand hand;       // XNATIVE_PASS_TRACE: when this ticket was handed over, for its row S; not touched without it
   uint8_t lvWait; double lvCommit;   // it waits for other queues because of a texture made anew; when it was committed on queue 0
-  uint64_t needHw2Ev;         // R86-80A: max HW2 ds_early upload value touched by non-HW2 consumers in this ticket
+  uint64_t needHw2Ev;         // max HW2 ds_early upload value touched by non-HW2 consumers in this ticket
 } @end
 typedef struct { uint64_t ticket; void *alloc; } RtRetireEntry;
 @implementation ExecFrame
-- (void)dealloc { free(times); free(passRecs); free(obsTs); free(asCheck); free(marks); free(mscUavRows); }
+- (void)dealloc { free(times); free(passRecs); free(obsTs); free(mscUavRows); }
 @end
 typedef struct { uint64_t at, dst; uint32_t kind, op; } Record;
 typedef struct { void *cpu; uint64_t gpu, offset; __unsafe_unretained id<MTLBuffer> buffer; } Piece;
-// MC2-LIVEEXEC step 3 (D-LEAD-I1-BLIT): a lane image, the copy of guest [va, va + bytes) an item's lane blit made in the
+// a lane image, the copy of guest [va, va + bytes) an item's lane blit made in the
 // ticket's scratch (taken before t_jobs saves its rewind point, so its runs never reuse it).
-typedef struct { uint64_t arrival, va, bytes; Piece p; } LaneImg;   // MC2-LIVEEXEC: op `arrival`'s copy of guest [va, +bytes)
-// MC2-LIVEEXEC export step: a diff export job's after scratch (the job's bytes, keyed by the job's value) and the
+typedef struct { uint64_t arrival, va, bytes; Piece p; } LaneImg;   // op `arrival`'s copy of guest [va, +bytes)
+// export step: a diff export job's after scratch (the job's bytes, keyed by the job's value) and the
 // before of each part of its span (the op's lane image, or guest now for LANE_PARTIAL's gaps).
 typedef struct { uint64_t lo, hi, before, guest; } ExpSeg;   // guest: a gap's guest address (its before is a snapshot)
 typedef struct { ExecConvert job; Piece after; uint64_t guest; ExpSeg *seg; uint32_t nseg; } ExpJob;
@@ -351,7 +342,7 @@ typedef struct {
 // RowMeta.retiring. ROW_RELEASED: the release waits for the work queued before it. That work still reads the row, so changes that wait
 // (its levels are filled, its texture is made anew) are made as for any other. ROW_LEAVING: nothing reads it any more; no change goes into a ticket.
 enum { ROW_RELEASED = 1, ROW_LEAVING };
-// R86-86A (Wave V4 Rank 3): Exec-thread-only lock-free pack-guard texture metadata cache, invalidated by atomic rowGuardGen bumps under d->lock.
+// Exec-thread-only lock-free pack-guard texture metadata cache, invalidated by atomic rowGuardGen bumps under d->lock.
 enum { kRowPackCacheSize = 256u };
 typedef struct {
   uint64_t res_id;
@@ -378,16 +369,16 @@ enum { UPGRADE_PFV_COPY = 0u, UPGRADE_DEMAT = 1u, UPGRADE_REMAT = 2u };
 typedef struct {
   ExecHandle base_h;
   uint8_t kind;
-  uint8_t peer_sync_all;     // R86-67B Rank #6: force all-peer wait (demat)
-  uint8_t old_writable_uav;  // R86-67B Rank #6: pre-upgrade usage had ShaderWrite / ShaderAtomic
-  uint8_t row_published;     // R86-67B Rank #6: bo->row_pub_arrival != 0
-  uint8_t was_shared_lin;    // R86-67B Rank #6: pre-upgrade storage was SharedLinear
+  uint8_t peer_sync_all;     // force all-peer wait (demat)
+  uint8_t old_writable_uav;  // pre-upgrade usage had ShaderWrite / ShaderAtomic
+  uint8_t row_published;     // bo->row_pub_arrival != 0
+  uint8_t was_shared_lin;    // pre-upgrade storage was SharedLinear
   uint8_t rows;              // base_h is by_level: its patches are made when this is encoded (rows_build_locked)
   uint8_t force;             // rows, with defer_after_jobs: also if they get nothing new, once no conversion is queued
   uint8_t level_change;      // level_fit made it
   uint8_t asleep;            // rows that keep what they show until the next 3D frame or part (row_change_sleeps): not in pendingUpgradeCount
   uint8_t held;              // how often a flush found that it still had to wait (up to 255)
-  uint8_t defer_after_jobs;  // R86-87A (Wave W1): pre-materialized upload REMAT; flush in t_encode_failed/t_ops after t_jobs_live
+  uint8_t defer_after_jobs;  // pre-materialized upload REMAT; flush in t_encode_failed/t_ops after t_jobs_live
   void *oldTex;      // CFBridgingRetain(id<MTLTexture>)
   void *newTex;      // CFBridgingRetain(id<MTLTexture>)
   void *newM2;       // CFBridgingRetain(id<MTLTexture>) — height=1 2D mirror for upgraded 1D/1DArray base
@@ -396,19 +387,9 @@ typedef struct {
   uint64_t extraBytes; // base texture bytes carried in retireRes from any cancelled prior pending upgrade
   ViewRowPatch *patches;
   uint32_t npatches;
-  void *rtAliasLease; // Wave W10-2: ExecRtAliasLease* detached by usage upgrade; released after oldTex copy retires
-  uint32_t rtAliasRefs;
 } PendingTexUpgrade;
-// Wave W10-2 / W12-B (XNATIVE_RT_ALIAS_SHARE): refcounted placement-heap slot lease shared by parent & child views.
-typedef struct {
-  uint64_t heap_id;
-  uint32_t slot_id;
-  XnRtAliasHeapRef *href; // Wave W12-B: retained lock-free shared-heap slot counter (>1 => shared)
-  _Atomic uint32_t refs;
-} ExecRtAliasLease;
-typedef struct { uint64_t heap_id; uint32_t slot_id; } RtaIdPair;
 @class ExecMetal;
-#define SL_INC(d, k) __atomic_add_fetch(&(d)->slStat[(k)], 1ull, __ATOMIC_RELAXED)   // R86-63D/F
+#define SL_INC(d, k) __atomic_add_fetch(&(d)->slStat[(k)], 1ull, __ATOMIC_RELAXED)
 @interface ExecPresent2Slot : NSObject { @public __weak ExecMetal *owner; uint32_t index; } @end
 @implementation ExecPresent2Slot @end
 typedef struct { uint32_t tag, row, aux0, aux1; } GpuTripwireRec;
@@ -429,9 +410,7 @@ typedef struct {
   MTLStages slPrevDirtyForDisp, slPrevDirtyForBlit, slPrevDirtyForGeom, slPrevDirtyForFrag;
   MTLStages pendingForGeom, pendingForFrag, pendingForDisp, pendingForBlit;
   uint32_t rtWritten[64], nRtWritten;
-  uint64_t rtaSeenShareGen;
-  XnRtAliasTracker rtaTrack;
-  // R85-9 Stage A: the queue's unwaited render passes, carried to its next ticket like the dirty masks (coValid: saved
+  // the queue's unwaited render passes, carried to its next ticket like the dirty masks (coValid: saved
   // by hw_save_state under a non-zero XNATIVE_CULL_OVERLAP and not reset since).
   XnCoU coU; XnCoOwed coOwed; BOOL coValid;
 } ExecQueueState;
@@ -445,9 +424,9 @@ typedef struct {
   uint64_t need_ev[EXEC_HW_QUEUES];
   uint64_t marked_ev[EXEC_HW_QUEUES];   // up to here `state` has the peers' work as unwaited (xnBarPeerMarks); waited_ev is only the order
   uint64_t waited_p2_ev;
-  uint64_t rtAsGen;                // Wave W14-B: monotonic counter of AS builds/copies encoded on this HW queue
-  uint64_t synced_peer_ev[EXEC_HW_QUEUES];     // Wave W14-B: last peer signaled_ev synced by this HW queue (G-T1)
-  uint64_t synced_peer_as_gen[EXEC_HW_QUEUES]; // Wave W14-B: last peer rtAsGen synced by this HW queue
+  uint64_t rtAsGen;                // monotonic counter of AS builds/copies encoded on this HW queue
+  uint64_t synced_peer_ev[EXEC_HW_QUEUES];     // last peer signaled_ev synced by this HW queue (G-T1)
+  uint64_t synced_peer_as_gen[EXEC_HW_QUEUES]; // last peer rtAsGen synced by this HW queue
   ExecQueueState state;
 } @end
 @implementation ExecHwQueue @end
@@ -471,7 +450,7 @@ typedef struct {
   uint8_t ty[2];      // MTLTextureType of the view
   uint8_t next;       // way to replace next
 } MscTvRow;
-// R86-48: per view row, up to two cached same-storage pixel-format views of the row's bound
+// per view row, up to two cached same-storage pixel-format views of the row's bound
 // write texture in an MSC UAV's declared integer class (exec_msc_fmtview.h has the rules). Owned exactly like
 // MscTvRow: ledger entry per view, released by msc_tv_clear_row_locked (row rewrite / demat / destroy) and on dealloc.
 typedef struct {
@@ -505,18 +484,16 @@ typedef struct {
   uint32_t w[4];
   uint8_t  cmp, exact;
   uint64_t res_id;
-  uint32_t bias_bits;
 } MscConstSampEntry;
 enum { kMscConstSampCacheSize = 64 };
 
 _Static_assert(XN_HW0_CONTIG_CAP == EXEC_FLIGHT, "exec_hw_contig.h ring capacity must match EXEC_FLIGHT");
 
-struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind_stage)
+struct MscMemoRec;   // msc_bind_stage's recorder (defined with msc_bind_stage)
 @interface ExecMetal : NSObject { @public
   XNShaderPack *shaderPack;
-  BOOL packPreferSpec;   // R86-28: XNATIVE_PACK_PREFER_SPEC=1 lets optional specs shadow packed stages (pre-R86-28)
-  _Atomic uint64_t packKeptOverSpecCs, packKeptOverSpecGfx, packSkippedSpecReq;   // R86-28 (logged only if non-zero)
-  _Atomic uint64_t packHybridSpecReq;   // R86-55: optional specs that kept a packed stage and specialised the other
+  _Atomic uint64_t packKeptOverSpecCs, packKeptOverSpecGfx, packSkippedSpecReq;
+  _Atomic uint64_t packHybridSpecReq;   // optional specs that kept a packed stage and specialised the other
   Exec *e; Mem *mem; ExecConfig c; id<MTLDevice> device; id<MTL4CommandQueue> queue, shows; id<MTLSharedEvent> showEvent; uint64_t showSignaled; ExecHwQueue *hw[EXEC_HW_QUEUES]; uint32_t nHw, curHw; Cache *cache; XnLedger *ledger; dispatch_queue_t ends, finishQ, display; XnMetalLock *lock; pthread_mutex_t pool_lock, scaler_lock;
   id<MTLTexture> fxFinite[8];
   XnFsr4 *fsr4;
@@ -529,17 +506,17 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   id<MTLTexture> fsr4Output;
   id<MTLBuffer> colourBad;            // two counters the repair kernels add to
   uint32_t colourBadSeen[2];
-  id<MTLTexture> fsr4Finite;           // W19-F1: sanitized HDR color input for FSR4 (finite_hdr_fsr4)
+  id<MTLTexture> fsr4Finite;           // sanitized HDR color input for FSR4 (finite_hdr_fsr4)
   BOOL fsr4Used, fsr4ShapeLogged;
   XnScaler scalers[8]; int nscalers; XnScaler *lastScaler; uint64_t scalerResetGen;
   XnSpatialScaler spatialScalers[8]; int nspatialScalers;
   XnSpatialScaler p2SpatialScalers[4]; int nP2SpatialScalers;
   id<MTL4Compiler> fxCompiler; id<MTLFence> fxFence;
   id<MTL4CommandQueue> p2Queue;
-  id<MTLCommandQueue> p2KickQueue;        // R86-78A: dedicated Metal 3 kick queue for raising GPU-private P2 events on error/abandon/recovery/exit
-  id<MTLEvent> p2StartEvent, p2DoneEvent; // R86-78A: GPU-private MTLEvent
-  _Atomic uint64_t p2DoneCompleted;       // R86-78A: strictly conservative contiguous P2 completion watermark
-  XnP2DoneTracker p2DoneTracker;          // R86-78A: contiguous completion + deferred raise tracker (guarded by p2DoneMu)
+  id<MTLCommandQueue> p2KickQueue;        // dedicated Metal 3 kick queue for raising GPU-private P2 events on error/abandon/recovery/exit
+  id<MTLEvent> p2StartEvent, p2DoneEvent; // GPU-private MTLEvent
+  _Atomic uint64_t p2DoneCompleted;       // strictly conservative contiguous P2 completion watermark
+  XnP2DoneTracker p2DoneTracker;          // contiguous completion + deferred raise tracker (guarded by p2DoneMu)
   // Storage a dematerialize took off a texture that a P2 still reads (a P2 is no ticket, so execDeferAfterQueued does not
   // cover it): DematRetireCtx list, linked by ctx->next, guarded by d->lock. Drained on finishQ when a P2 completes.
   void *p2RetireHead;
@@ -564,13 +541,12 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   RowPackCacheEnt rowPackCache[kRowPackCacheSize];
   GpuViewRow *viewShadow;
   ExecNbDirtyTracker nbDirty;
-  uint64_t nbEpoch;
-  // Wave W22-A1/A2 (exec_bind_memo.h): msc_bind_stage stage memoization. rowVer: per view row seqlock version
+  // msc_bind_stage stage memoization. rowVer: per view row seqlock version
   // (viewShadow, rowMeta view_h / write_h, the row's type / format view caches): bumped by every writer, sampled by
   // the binder before it reads. samplerEpoch / usageEpoch / memoPipeEpoch: bumped after sampler-row, texture-usage and
   // pipeline-drop writes. mscRingLap: global MSC static ring wraps (exec thread). bindMemo / memoRec: exec thread.
   _Atomic uint32_t *rowVer;
-  // Wave W26-A (exec thread): rowNote[row] = noteGen << 32 | rowVer, the version nb_on_view_row last noted the row at.
+  // rowNote[row] = noteGen << 32 | rowVer, the version nb_on_view_row last noted the row at.
   // noteGen moves with every reset of ExecFrame.needHw2Ev (t_begin_body), so a tag never outlives its ticket.
   uint64_t *rowNote;
   uint32_t noteGen;
@@ -582,11 +558,11 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint8_t *memoScratch;              // VERIFY: the memo's predicted image
   int bindMemoMode;  // XNATIVE_BIND_MEMO (0 off, 1 on, 2 strict)
   uint32_t memoVerifyPrinted, memoTick;   // memoTick: 1-in-1024 lookup timing sample
-  // W22-A3: the per-ticket descriptor decode cache. Exec thread.
+  // the per-ticket descriptor decode cache. Exec thread.
   uint32_t memoFamPrinted;           // [BIND_MEMO_FAM] lines printed (XNATIVE_MSC_STATS)
   ExecNbDescCache *descCache;
-  _Atomic uint64_t crumbHwDone[EXEC_HW_QUEUES], crumbHwDoneNs[EXEC_HW_QUEUES];   // R86-14 (P0): per-queue newest completed
-  // R86-76A (Item 5): contiguous non-failed HW0 completion watermark (never advances on failed / SubmissionsIgnored tickets).
+  _Atomic uint64_t crumbHwDone[EXEC_HW_QUEUES], crumbHwDoneNs[EXEC_HW_QUEUES];   // per-queue newest completed
+  // contiguous non-failed HW0 completion watermark (never advances on failed / SubmissionsIgnored tickets).
   XnHw0ContigTracker hw0Contig;
   os_unfair_lock hw0ContigLock;
   _Atomic uint64_t hw0ContigOk;
@@ -601,7 +577,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint32_t nMscConstSamps;
   id<MTLTexture> mscNullUav[8][3];
   id<MTLBuffer> mscNullBuf;
-  // Wave W26-A: gpuResourceID / gpuAddress of the device-lifetime objects a bind names (0: not created yet). Written
+  // gpuResourceID / gpuAddress of the device-lifetime objects a bind names (0: not created yet). Written
   // where the object is created, cleared where it is dropped (teardown).
   uint64_t dummyTexId[8][4], mscNullUavId[8][3], mscNullBufGpu, envViewsGpu, envSamplersGpu, envFaultGpu;
   id<MTLBuffer> mscViews, mscSamplers;
@@ -624,8 +600,8 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint32_t mscStaticResBase, mscStaticSampBase;
   uint32_t mscResRingCur, mscSampRingCur;
   uint64_t classCsHits, classCsMisses, classPsHits, classPsMisses, classVsHits, classVsMisses;
-  uint64_t mscHits, mscFallbacks, mscFbReason[XN_MSC_FB_N], msc1dSyncs, msc1dCopies;  // [12]: R86-20b-1 atom64 static
-  uint64_t msc2d1dSyncs;   // R86-13c: msc_sync_2d_to_1d write-backs that copied (n > 0): [MSC_CS] 2d1d=
+  uint64_t mscHits, mscFallbacks, mscFbReason[XN_MSC_FB_N], msc1dSyncs, msc1dCopies;  // [12]: atom64 static
+  uint64_t msc2d1dSyncs;   // msc_sync_2d_to_1d write-backs that copied (n > 0): [MSC_CS] 2d1d=
   // mscRowTv: per view row (see MscTvRow); [MSC_TYPEVIEW] counters.
   BOOL mscTypeView;
   XnRowId *rowIds;   // [XN_ROW_IDS], exec thread only: view ids that need no lock to look up (exec_bind_memo.h)
@@ -634,24 +610,23 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint64_t tvPart, tvPartBinds, tvPartUnfilled;
   uint64_t tvHits, tvCreated, tvFail, tvDummy, tvStale, tvEvict, tvLive;
   uint64_t tvFailWhy[6];
-  // R86-48: mscRowFv: per view row (see MscFvRow); [MSC_FMTVIEW] counters.
+  // mscRowFv: per view row (see MscFvRow); [MSC_FMTVIEW] counters.
   BOOL mscFmtView;
   MscFvRow **mscRowFv;
   uint64_t fvHits, fvCreated, fvFail, fvStale, fvEvict, fvLive, fvFailWhy[XN_FV_WHY_N];
   uint64_t mscMeshHits, mscMeshFallbacks;
   uint64_t mscVsHits, mscVsFallbacks;
   uint64_t mscPsHits, mscPsFallbacks, mscPsFbReason[XN_MSC_FB_N];
-  XnPsMissTab psMiss;   // R86-59B: [MSC_PS_MISS] (key32, pipe, reason) of every MSC PS fallback (fixed, no allocation)
+  XnPsMissTab psMiss;   // [MSC_PS_MISS] (key32, pipe, reason) of every MSC PS fallback (fixed, no allocation)
   BOOL mscStats, mscVerbose;
-  BOOL atomic64Ok; // R86-20b-1: [device supportsFamily:MTLGPUFamilyApple9] (ulong texture atomics on RG32Uint)
-  BOOL atom64BadFaulted, atom64NonUintLogged; uint64_t atom64BadSkips, atom64NonUintSlots; // R86-20b-1: legacy atom64 diagnostics (exec thread)
-  // R86-10 ([PASS_PROF_QOP], exec thread): set only while enqueue_ticket_dependencies runs for a PASS_PROF ticket.
+  BOOL atomic64Ok; // [device supportsFamily:MTLGPUFamilyApple9] (ulong texture atomics on RG32Uint)
+  BOOL atom64BadFaulted, atom64NonUintLogged; uint64_t atom64BadSkips, atom64NonUintSlots; // legacy atom64 diagnostics (exec thread)
+  // set only while enqueue_ticket_dependencies runs for a PASS_PROF ticket.
   BOOL qopOn; uint8_t qopHw; uint64_t qopFrame, qopGen, qopTicket;
   uint64_t mscPartial, mscBaseOnly, msc1dBlits, msc1dDirtyCalls;
   NSMutableArray<ExecFrame *> *idle; ExecFrame *f; dispatch_semaphore_t freed; uint32_t framesInFlight;
   NSMutableArray<id<MTLBuffer>> *poolShared, *poolPrivate;
   uint64_t poolSharedBytes, poolPrivateBytes, flightSharedBytes, flightPrivateBytes;
-  uint64_t poolSharedCap, poolPrivateCap;   // R86-43: exec_chunk_pool.h (XNATIVE_RING_POOL_MIB)
   uint64_t chunksAlloc, chunksReused, chunksEvicted, chunksEvictedBytes;
   NSHashTable<id<MTLBuffer>> *chunksGone;   // the thrown-out ones that still live, by weak references. nil without XNATIVE_MEMGATE
   NSHashTable<id<MTL4CommandAllocator>> *commandsGone;   // the same for the allocators that were given back
@@ -660,29 +635,21 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   ExecCommandStats cmdStat;                 // under pool_lock
   uint64_t statLiveTex, statLiveViews, statLivePipes, statLazyTex;
   uint64_t statLiveTexBytes, statDematCount, statDematBytes, statRematCount, statRematBytes;
-  // R86-63D SharedLinear (execTextureShared; relaxed atomics): see ExecSharedLinStats. slFlip/slDone: the host's
+  // SharedLinear (execTextureShared; relaxed atomics): see ExecSharedLinStats. slFlip/slDone: the host's
   // coherence hooks for a usage upgrade that leaves the SharedLinear envelope (execSetSharedLinHooks).
   uint64_t slStat[EXEC_SL_NSTATS], slRejMem[8];
   ExecSlFlipFn slFlip; ExecSlDoneFn slDone; void *slCtx;
-  // Wave W10-2 / W12-B (XNATIVE_RT_ALIAS_SHARE): generic RT/DS placement-heap aliasing pool.
-  XnRtAliasPool *rtAliasPool;
-  os_unfair_lock rtAliasLock;
-  _Atomic uint64_t rtAliasHeapBytes;
-  _Atomic uint32_t rtAliasLiveHeaps;
-  _Atomic uint32_t rtAliasSharedHeaps;
-  _Atomic uint64_t rtAliasShareGen;
-  double rtAliasLastLogSec;
   void *convScratch;
-  ExecTjChain *tjChain; // R86-79B: inter-t_jobs_live pure-upload VIS barrier chaining state
-  uint64_t encOpSeq;    // R86-79B: monotonic encoder-op sequence invalidated by any need_stage/work/shut/inside
-  // MC2-LIVEEXEC: the lane image pool (encode thread only). Every op's images (t_lane_blits), each op's chunks
+  ExecTjChain *tjChain; // inter-t_jobs_live pure-upload VIS barrier chaining state
+  uint64_t encOpSeq;    // monotonic encoder-op sequence invalidated by any need_stage/work/shut/inside
+  // the lane image pool (encode thread only). Every op's images (t_lane_blits), each op's chunks
   // (laneArena: arrival -> ExecChunks, private, resident); laneCur: the op whose lane is being encoded (its imports
   // read its images); expImg: the op whose images the export convert being encoded diffs against (t_lane_images).
   LaneImg *laneImg; uint32_t nLaneImg, capLaneImg;
   NSMutableDictionary<NSNumber *, ExecChunks *> *laneArena; uint64_t laneCur, expImg;
   ExpJob *expJob; uint32_t nExpJob; id<MTLComputePipelineState> diffUnits;
-  const ExecBefore *expBef; uint32_t nExpBef; // WP4 step 4: the befores of the export convert being encoded (t_export_befores)
-  id<MTLBuffer> hRing; const ExecHDst *hDst; uint32_t nHDst; // MC2-H-MIN: the H ring; the H probe being encoded's offsets
+  const ExecBefore *expBef; uint32_t nExpBef; // Snapshots taken before the export (t_export_befores)
+  id<MTLBuffer> hRing; const ExecHDst *hDst; uint32_t nHDst; // the H ring; the H probe being encoded's offsets
   PendingTexUpgrade *pendingUpgrades; uint32_t nPendingUpgrades, capPendingUpgrades;
   _Atomic uint32_t pendingUpgradeCount;   // without those asleep
   uint32_t nAsleep, sleepFrame;           // lock: how many of pendingUpgrades are asleep, and the 3D frame in which all were last looked at
@@ -696,9 +663,9 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   id<MTL4ComputeCommandEncoder> w; BOOL dirty, want, ticket_has_encoder, ticketHasMemBarrier, ticketDidGlobalSync; const void *boundComputePipe; uint64_t edit_gen, synced_gen, ticket_edit_gen, pendingMemEditTicket; uint64_t upload; uint32_t op; BOOL timed; uint32_t timeQueue; uint64_t timeSubmission; uint32_t workTimes[2], workOp;
   BOOL passProf, ppSplitsAllowed, ppWorkActive, ppInJobs, ppInRt, ppInPresent;
   uint32_t ppWorkStart, ppWorkEnd, ppEncSplits, ppRtKey;
-  uint32_t rtSubT0p1;   // R86-11 (S4): armed RT sub-op start slot + 1 (0: none); pass_prof tickets only
+  uint32_t rtSubT0p1;   // armed RT sub-op start slot + 1 (0: none); pass_prof tickets only
   BOOL rtSubT0Done;
-  // R86-13 (exec_bar_defer.h; exec thread only). bd: the open compute
+  // bd: the open compute
   // encoder's deferral epoch; bdSeen: bd.stats already folded into the frame / run totals; bdOn: this works() run may
   // defer; bdTitle: need_stage serves a title dispatch (1 direct, 2 indirect; 0 every other caller); bdReq: that call
   // left the deferral decision to dispatch(); bdHeld: it did not emit the Dispatch -> Dispatch encoder barrier (modes
@@ -709,7 +676,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint8_t fwWhy;        // FREE_WAITS: 1 + the reason (FW_*) this title dispatch gets its barrier without a look at the sets, 0: none
   XnBdAcc fwPre;        // and what stood before that barrier
   XnBdAcc *bdColl;
-  // R86-13c (13c-2b): the BUF_BIG cache (exec_bar_defer.h XnBdBigCache: > 64-page buffer ranges' physical runs by
+  // the BUF_BIG cache (exec_bar_defer.h XnBdBigCache: > 64-page buffer ranges' physical runs by
   // (lo, hi, memGpuTableGen)). Exec thread only, like bd; allocated at the first ticket with BAR_DEFER != 0 (NULL
   // otherwise, or if calloc failed: those ranges widen as BUF_BIG), freed at teardown.
   XnBdBigCache *bdBig;
@@ -728,10 +695,10 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   MTLStages renderBufDirtyForDisp, renderBufDirtyForBlit, renderBufDirtyForGeom, renderBufDirtyForFrag;
   MTLStages encDispBufDirtyForDisp, encDispBufDirtyForBlit, encDispBufDirtyForRender;
   MTLStages prevDispBufDirtyForDisp, prevDispBufDirtyForBlit, dispBufDirtyForGeom, dispBufDirtyForFrag;
-  uint64_t rtAsTotalGen; // Wave W14-B: total AS builds/copies encoded on this device
+  uint64_t rtAsTotalGen; // total AS builds/copies encoded on this device
   MTLStages pendingForGeom, pendingForFrag, pendingForDisp, pendingForBlit;
   MTLStages scopedGeom, scopedFrag, scopedDisp;
-  // R85-4: scopedDispX: the part of scopedDisp proven only by mode 1 (COPY consumer relaxed); prevAliasDirty: an
+  // scopedDispX: the part of scopedDisp proven only by mode 1 (COPY consumer relaxed); prevAliasDirty: an
   // earlier encoder did alias-dirty work not yet flushed by a VIS barrier; xaMask: consumer classes (XA_*) with an
   // explicit alias request pending (modes 2 / 3 keep the baseline VIS for them while it is).
   MTLStages scopedDispX;
@@ -747,12 +714,6 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   BOOL slEncDispUntracked;
   uint8_t xaMask;
   uint32_t rtWritten[64], nRtWritten;
-  uint64_t rtaSeenShareGen;
-  XnRtAliasTracker rtaTrack;
-  MTLStages rtaDispConflictEnc, rtaDispConflictPrev;
-  RtaIdPair rtaDispWrote[16];
-  uint32_t nRtaDispWrote;
-  BOOL rtaDispWroteOvf;
   PendingClear pendingClears[kMaxPendingClears]; uint32_t nPendingClears;
   BOOL pendingClearBarrierForDisp;
   id<MTLTexture> shown[EXEC_PRESENTS]; uint64_t token[EXEC_PRESENTS]; uint32_t interval[EXEC_PRESENTS]; int32_t size[EXEC_PRESENTS][2]; id<MTLBuffer> readBuffer; ExecTime *times; uint32_t ntimes, timesRoom;
@@ -766,15 +727,15 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   uint64_t fgGuideSeq, fgConsumedGuideSeq, fgLastPresentNs, fgGuideBusyVal[2];
   uint64_t fgScaleNo, fgGuidesFor;   // the upscales so far; the one the guides were taken for (xn_fg_guides_first)
   BOOL fgStoodIn;   // Apple's upscaler made the last picture because FSR 4 or Arm's refused
-  uint64_t fgSkipResets;  // R86-15 C4: history resets because the previous guides were never presented
+  uint64_t fgSkipResets;  // history resets because the previous guides were never presented
   float fgMvScale[2][2];
   float fgNear[2], fgFar[2], fgFov[2];
-  // R86-67A: per guide slot (fgGuideWriteIdx & 1, like fgDepth / fgMotion), the FFX frameTimeDelta
+  // per guide slot (fgGuideWriteIdx & 1, like fgDepth / fgMotion), the FFX frameTimeDelta
   // in seconds from EXEC_COPY_SCALE to_va >> 32 (0: not supplied / out of range -> the CPU present interval); how many
   // interpolations used each source.
   float fgDeltaSec[2];
   _Atomic uint64_t fgDtFfxN, fgDtCpuN;
-  // R86-67A camera matrices: exec-thread gCameraCB capture
+  // camera matrices: exec-thread gCameraCB capture
   // from passes touching fgLastDepthRoot / fgLastMotionRoot, O(1) per-pipeline hint fast path, Criteria 1..5
   // validation + FP64 re-anchoring at scale_guides into double-buffered fgCam[widx] (matching fgDepth / fgMotion).
   ExecHandle fgLastDepthRoot, fgLastMotionRoot;
@@ -790,7 +751,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   XnFgCamState fgCamState;
   _Atomic uint64_t fgCamMatOkN, fgCamMatFallbackN;
   uint64_t fgCamCarried;   // moved anchors that did not cost the history
-  // R86-67B Rank #6: peer-queue sync stats for flush_pending_tex_upgrades
+  // peer-queue sync stats for flush_pending_tex_upgrades
   uint64_t texUpgPeerWaits, texUpgPeerSkipped;
   id<MTLTexture> fgDepth[2], fgMotion[2], fgScene[2], fgOut, fgGuarded;
   id<MTLComputePipelineState> fgGuideDepth, fgGuideFloat, fgGuard;
@@ -800,9 +761,9 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   id<MTLTexture> p2InterpScene[EXEC_PRESENTS2];
   uint64_t fgTitlePrepSeq, fgTitleSeq;
   _Atomic uint64_t p2Dropped;
-  // R86-56: fused present2 FG pass (fg_guard_comp).
+  // fused present2 FG pass (fg_guard_comp).
   id<MTLComputePipelineState> fgGuardComp;
-  // R86-58: the paired present2 composite.
+  // the paired present2 composite.
   id<MTLComputePipelineState> comp2dPair;
   id<MTLComputePipelineState> comp2dPairFast;
   uint32_t comp2dPairFastTg;                    // its threadgroup edge: 16 (16x16) or 8 (8x8)
@@ -811,7 +772,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   id<MTL4CounterHeap> p2SubHeap;   // [PASS_PROF_P2_SUB]: kP2SubTs timestamps per present2 slot (XNATIVE_PASS_PROF only)
   // Per slot, written when the slot's P2 is submitted, read by its completion handler (the slot is not reused before).
   struct { uint64_t wait_hw0, ev_start, ev_done; } p2sRel[EXEC_PRESENTS2];
-  // R86-66B (exec_fg_motion_gate.h): fg_motion_stats; the gate (guarded by fgGateMu; packed
+  // fg_motion_stats; the gate (guarded by fgGateMu; packed
   // (suppressed, streak) mirrored to fgGateStateAtom for lock-free exec-thread skip-encode checks); per slot, what
   // the P2 carries (written at encode, consumed by t_show2).
   id<MTLComputePipelineState> fgMotionStats;
@@ -827,7 +788,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   struct { uint32_t live, seq, reset; uint64_t texels, frame_no; } p2Gate[EXEC_PRESENTS2];
   XnP2Tl *p2tl; pthread_mutex_t p2tlMu;   // XNATIVE_P2_TIMELINE=1 only (allocated at device creation)
   uint64_t p2tlLastSum, p2tlLastF3;       // under p2tlMu / exec thread
-  // R86-56 [P2_WAIT]: exec-thread present2 waits (counts / ns) and fused-pass counts, summarized every kP2WaitEvery.
+  // [P2_WAIT]: exec-thread present2 waits (counts / ns) and fused-pass counts, summarized every kP2WaitEvery.
   _Atomic uint64_t p2Commits, p2Fused, p2Unfused, p2CondWaitN, p2CondWaitNs, p2SlotWaitN, p2SlotWaitNs,
                    p2ReuseWaitN, p2ReuseWaitNs, p2SyncFbN, p2SyncFbWaitN, p2SyncFbWaitNs,
                    p2HwWaitN;
@@ -858,11 +819,11 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   os_unfair_lock recLock;
   _Atomic uint32_t recPending, recEver;
   _Atomic int32_t hwOutstanding[EXEC_HW_QUEUES];
-  _Atomic int hwQueueFailedClosed[EXEC_HW_QUEUES]; // R86-71C: set when recover_swap_queue fails closed for hw[q]
-  uint64_t starveCpuLastFrame, starveCpuLastNs;    // W20-A (Item 0c, exec thread only): per-frame CLOCK_THREAD_CPUTIME_ID sampling
-  uint8_t pendingStarveHw0Dep;                     // W21-A (exec thread only): 1 if t_sync_hw emitted a cross-HW wait on hw0 ahead of next ticket
-  uint64_t pendingStarveWaitHw[EXEC_HW_QUEUES];    // W26-C (A0): and the peer tickets it named (ExecFrame.starveWaitHw)
-  // W26-C (A1): completed-peer wait elision (hw_wait_landed). peerContig[q - 1] / peerContigOk[q]: hw1 / hw2's twin of
+  _Atomic int hwQueueFailedClosed[EXEC_HW_QUEUES]; // set when recover_swap_queue fails closed for hw[q]
+  uint64_t starveCpuLastFrame, starveCpuLastNs;    // per-frame CLOCK_THREAD_CPUTIME_ID sampling
+  uint8_t pendingStarveHw0Dep;                     // 1 if t_sync_hw emitted a cross-HW wait on hw0 ahead of next ticket
+  uint64_t pendingStarveWaitHw[EXEC_HW_QUEUES];    // the peer tickets it named (ExecFrame.starveWaitHw)
+  // completed-peer wait elision (hw_wait_landed). peerContig[q - 1] / peerContigOk[q]: hw1 / hw2's twin of
   // hw0Contig / hw0ContigOk (same lock).
   XnHw0ContigTracker peerContig[EXEC_HW_QUEUES - 1];
   _Atomic uint64_t peerContigOk[EXEC_HW_QUEUES];
@@ -891,47 +852,40 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
   _Atomic uint64_t placesRowsAlone;   // rows that hold a place through their Metal view after the texture went
   _Atomic uint32_t placesFresh; uint32_t placesSeen[EXEC_HW_QUEUES];   // textures made in one; how many of them each queue has had its barrier for
   BOOL tmDirectOn; NSString *tmDirectText; dispatch_group_t tmDirectWork; id<MTLComputePipelineState> tmDirect;   // tmd_start; tmDirect counts once xnTmDirectState says ON
-  // R86-6 (RB-1b): EXEC_RB_SLOTS per-ticket UAV-dirty bitsets (one buffer, slot k at k * EXEC_RB_SLOT_BYTES; MSC
+  // EXEC_RB_SLOTS per-ticket UAV-dirty bitsets (one buffer, slot k at k * EXEC_RB_SLOT_BYTES; MSC
   // descriptor mscViewRows * 2 + 1056 + k), their owners (rbSlots) under rbSlotLock.
   id<MTLBuffer> uavDirtySlots; ExecRbSlots rbSlots; os_unfair_lock rbSlotLock;
-  // R86-19b-1: atomic_u32 UAVs bound on MSC by parity ([0] RG32Uint/Sint: retired by R86-20b-1, stays 0; [1] R8Uint);
+  // atomic_u32 UAVs bound on MSC by parity;
   // [MSC_ATOM_PARITY].
   uint64_t mscAtomParity[2];
-  uint64_t mscAtom64Binds, mscAtom64Refused; // R86-26: DX_ATOM_U64 UAVs bound on MSC / refused to legacy (exec thread)
-  // R86-60B (XNATIVE_MSC_ATOM64_SINK): DX_ATOM_U64 entries the legacy guard skips, bound to mscAtom64Sink (a private 1x1
+  uint64_t mscAtom64Binds, mscAtom64Refused; // DX_ATOM_U64 UAVs bound on MSC / refused to legacy (exec thread)
+  // DX_ATOM_U64 entries the legacy guard skips, bound to mscAtom64Sink (a private 1x1
   // RG32Uint + ShaderAtomic texture nothing reads; exec_msc_typeview.h xnMscAtom64Route) instead of failing reason 8.
   uint64_t mscAtom64Sinks; id<MTLTexture> mscAtom64Sink;
-  // R86-60B: reason-7 exits per stage ([0] cs, [1] ps, [2] geometry) and site (XN_R7_*): [MSC_R7]; first 24 logged.
+  // reason-7 exits per stage ([0] cs, [1] ps, [2] geometry) and site (XN_R7_*): [MSC_R7]; first 24 logged.
   uint64_t mscR7[3][XN_R7_N]; uint32_t mscR7Logged;
-  // MC2-RAWPAGES (XNATIVE_RAWPAGES=1): the open ticket's page-set slot (0: none) and the lazily made slot buffers.
+  // the open ticket's page-set slot (0: none) and the lazily made slot buffers.
   BOOL rpOn, rpEnv; uint64_t rpCur; id<MTLBuffer> rpBufs[XN_RP_SLOTS];
-  // R85-9 Stage A (XNATIVE_CULL_OVERLAP, exec_cull_ovl.h; exec thread only). coTicketOk: the static gates of this
+  // coTicketOk: the static gates of this
   // ticket hold. coNextP: the access set render() built for the pass its own first_render opens.
   uint64_t peerMark[EXEC_HW_QUEUES];   // marked_ev of the queue at work; goes back with its state (hw_save_state)
   XnChain chn[EXEC_HW_QUEUES];   // exec_bar_chain.h
   const ExecStream *chnStream;   // what works() walks, d->op its place; for the report of WAIT_CHAIN 1
   uint32_t chnLook;              // the next of its barriers for chain_look
   XnCo co; BOOL coInit, coTicketOk, coInOps, coNextPValid; XnCoPass coNextP;
-  // R86-51 (XNATIVE_RP_KEEP_OPEN, exec_rp_keep.h; exec thread only). rkEnc: the render encoder render() left open (nil:
+  // rkEnc: the render encoder render() left open (nil
   // none), in ticket rkTicket, rkW x rkH, its attachments' resource IDs, and its last depth-bounds state (render_draws
   // resumes from rdBounded). rkOn: the env, read once at create.
   id<MTL4RenderCommandEncoder> rkEnc; XnRk rk; uint64_t rkTicket, rkTexId[10]; uint32_t rkW, rkH; BOOL rkOn, rdBounded;
   id<MTLTexture> gridLayerTex[17]; id<MTLDepthStencilState> gridLayerState; __unsafe_unretained id gridLayerEnc; uint32_t gridLayerN; BOOL gridLayerDepth;   // xn_grid_layers.inc: a depth image for each number of layers, never freed; the open pass that is drawn in layers
  
   uint8_t rkOpenStores;    // what the next first_render's work may store outside its attachments (render() sets it; else 1)
-  uint8_t rkOpenBufWrites; // Wave W14-B: 1 if next first_render may write guest buffer / SL memory (else 0)
-  uint8_t dispOpenBufWrites; // Wave W15-B: 1 if next need_stage(Dispatch) may write guest buffer memory (default 1)
-  ExecLabel rkDeferLabels[XN_RK_MAX_DEFER_LABELS]; uint32_t rkNDeferLabels; // Wave W14-B: deferred non-clock labels
+  uint8_t rkOpenBufWrites; // 1 if next first_render may write guest buffer / SL memory (else 0)
+  uint8_t dispOpenBufWrites; // 1 if next need_stage(Dispatch) may write guest buffer memory (default 1)
+  ExecLabel rkDeferLabels[XN_RK_MAX_DEFER_LABELS]; uint32_t rkNDeferLabels; // deferred non-clock labels
   struct { uint64_t ticket, submission, cl_gpu; const ExecStream *stream; uint32_t pass_op, pass_end, count; } xsubClamps[XN_XSUB_LA_MAX];
-  uint32_t nXsubClamps; // Wave W18-D: cross-SUBMIT pre-clamped `d->over` scratch entries for this ticket
-  // MC2-RT-GPU (XNATIVE_READTHROUGH=1): the read-through buffer (env word 14), its CPU state and the views of each
-  // published version (retired, and dropped from residency, 14 versions later: the ring keeps old slices intact).
-  BOOL rtEnv; id<MTLBuffer> rtBuf; uint64_t rtGpu; XnRtState rtState; pthread_mutex_t rtLock;
-  NSMutableDictionary<NSNumber *, id<MTLTexture>> *rtViews; NSMutableArray *rtRetire; uint32_t rtSampleShown; uint64_t rtLast[14];
-  // MC2-CUTOVER R2 detect-and-seal: an entry's view resource ID -> its texture handle (ExecObject.rt_live counts the live
-  // entries per texture); texture swaps under a live entry (faulted, rt-swap-live) and demats refused for one.
-  NSMutableDictionary<NSNumber *, NSNumber *> *rtHandles; _Atomic uint64_t rtSwapLive, rtDematRefused;
-  uint64_t rpTicket, rpSub; uint32_t rpOrd1, rpQ;   // MC2-WP3b: the open ticket, its current op's ordinal + 1 (env rp[1]), and that op's item
+  uint32_t nXsubClamps; // cross-SUBMIT pre-clamped `d->over` scratch entries for this ticket
+  uint64_t rpTicket, rpSub; uint32_t rpOrd1, rpQ;   // The open ticket, its current op's ordinal + 1 (env rp[1]), and that op's item
 } @end
 @implementation ExecMetal
 - (void)dealloc {
@@ -962,7 +916,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
     free(mscRow1dSrc);
   }
   free(rowIds);
-  if (mscRowTv) {   // R86-17 (F1)
+  if (mscRowTv) {
     uint32_t nr = MAX(c.view_rows, 1u);
     for (uint32_t i = 0; i < nr; i++) {
       MscTvRow *tr = mscRowTv[i];
@@ -972,7 +926,7 @@ struct MscMemoRec;   // W22-A1: msc_bind_stage's recorder (defined with msc_bind
     }
     free(mscRowTv);
   }
-  if (mscRowFv) {   // R86-48
+  if (mscRowFv) {
     uint32_t nr = MAX(c.view_rows, 1u);
     for (uint32_t i = 0; i < nr; i++) {
       MscFvRow *fr = mscRowFv[i];
@@ -1002,8 +956,7 @@ static ExecMetal *of(Exec *e) { return (__bridge ExecMetal *)execDevOf(e); }
 static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, BOOL defer_remat);
 static BOOL materialize_lazy(__unsafe_unretained ExecMetal *d, ExecHandle h);
 static void ledger_add_tex(__unsafe_unretained ExecMetal *d, id<MTLTexture> t);
-static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL flush_deferred);
-static void flush_pending_tex_upgrades(__unsafe_unretained ExecMetal *d);
+static void flush_pending_tex_upgrades(__unsafe_unretained ExecMetal *d, BOOL flush_deferred);
 static BOOL rows_only_pending(__unsafe_unretained ExecMetal *d, ExecHandle p0, ExecHandle p1);
 static BOOL level_need(__unsafe_unretained ExecMetal *d, ExecHandle h, uint32_t level);
 static uint32_t levels_need(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n, BOOL fit);
@@ -1089,7 +1042,7 @@ static inline void note_obj_hw2_upload(__unsafe_unretained ExecMetal *d, const E
     if (ev > execEnded(d->e)) d->f->needHw2Ev = ev;
   }
 }
-// Wave W26-A: a row is noted once per ticket and row version. A repeat could only recompute the same maximum:
+// a row is noted once per ticket and row version. A repeat could only recompute the same maximum
 //  - last_upload_hw2_ev (own and parent) is stamped only by exec.c flush_batch, on the exec thread, after the ticket it
 //    committed closed and before the next begin: it cannot move while this ticket is open;
 //  - view_h / write_h change only inside the row's rowVer bracket (link_row_locked), and handles are never reused;
@@ -1118,14 +1071,7 @@ static ExecBindResult nb_resolve(__unsafe_unretained ExecMetal *d, const ExecObj
                       const ExecBindSlot *slots, uint32_t n, uint64_t *root, VariantProof *facts) {
   d->leftKey = o->key32; d->leftStage = stage;
   if (g_xn_levels_check) d->leftNative[stage]++;
-  return execNbResolve(ctx, b, sb, s, slots, n, root, facts);
-}
-static __attribute__((noinline, cold)) void row_note(__unsafe_unretained ExecMetal *d, uint32_t row) {   // XNATIVE_TM_BEHIND=1
-  const RowMeta *m = &d->rowMeta[row];
-  const ExecObject *v = m->view_h ? execObject(m->view_h) : NULL;
-  if (!v) return;
-  const uint32_t from = v->view ? v->base_level : 0, n = v->levels ? v->levels : 1;
-  g_exec_row_note(row, m->gen, from > 31 ? 0 : (n > 31 ? ~0u : (1u << n) - 1) << from, d->leftKey, d->leftStage, execDrawArrival(d->e));
+  return execNbResolveEx(ctx, b, sb, s, slots, n, root, NULL, facts);
 }
 // A shader names h, whose row shows a stand-in. Every binding is counted: the row is not remembered as noted (tag = 0).
 static __attribute__((noinline, cold)) void no_storage_bound(__unsafe_unretained ExecMetal *d, ExecHandle h) {
@@ -1160,7 +1106,6 @@ static void hunt_shown_write(__unsafe_unretained ExecMetal *d, ExecHandle wh) {
 static void nb_on_view_row(void *ud, uint32_t row) {
   __unsafe_unretained ExecMetal *d = (__bridge ExecMetal *)ud;   // the caller's own d, alive across the bind
   if (!d || !d->f || d->curHw == 2u || d->nHw <= 2u || !d->rowMeta || row == 0u || row >= d->c.view_rows) return;
-  if (__builtin_expect(g_exec_row_note != NULL, 0)) row_note(d, row);
   uint64_t tag = 0ull;
   if (d->rowNote) {
     const uint32_t ver = execNbRowVerRead(&d->rowVer[row]);
@@ -1180,7 +1125,7 @@ static void nb_on_view_row(void *ud, uint32_t row) {
   }
   if (tag) d->rowNote[row] = tag;
 }
-// ---- Wave W22-A1/A2: bind-memo invalidation hooks (exec_bind_memo.h). Every writer of what msc_bind_stage reads per
+// bind-memo invalidation hooks (exec_bind_memo.h). Every writer of what msc_bind_stage reads per
 // row brackets the write with execNbRowVerBegin / End on row_ver(d, row) (nesting-safe; NULL is a no-op). Global inputs
 // bump an epoch AFTER the write (a binder samples it before it reads, so a store made across the write never matches).
 static inline _Atomic uint32_t *row_ver(__unsafe_unretained ExecMetal *d, uint32_t row) {
@@ -1191,8 +1136,6 @@ static inline void memo_sampler_bump(__unsafe_unretained ExecMetal *d) { atomic_
 // XNATIVE_FIXED_SHADERS=0 switches the class specs (.st.classes) off, and a control script may do so in a running game ("set
 // FIXED_SHADERS 0"), to compare both in one run: every draw and dispatch looks. Off, the base is bound first and the spec stays its class repair.
 uint32_t g_xn_fixed_shaders = 1u;
-uint32_t g_xn_fixed_check, g_xn_fixed_wrong;   // exec_fixed_check.inc
-static inline int fcOn(void) { return __builtin_expect(__atomic_load_n(&g_xn_fixed_check, __ATOMIC_RELAXED) != 0u, 0); }
 // READY_AT_FRAME (exec_ready_at_frame.h): 1 a further version of a pipeline counts from the start of a picture, 0 from the moment it is ready. XNATIVE_READY_AT_FRAME is the start value.
 uint32_t g_xn_ready_at_frame = 1u;
 __attribute__((constructor)) static void ready_env(void) { const char *v = getenv("XNATIVE_READY_AT_FRAME"); if (v && (*v == '0' || *v == '1') && !v[1]) g_xn_ready_at_frame = (uint32_t)(*v - '0'); }
@@ -1209,8 +1152,6 @@ static void ready_summary(void) {
                             (unsigned long long)g_ready_pics, (unsigned long long)g_ready_held[0], (unsigned long long)g_ready_held[1], (unsigned long long)g_ready_held[2]);
 }
 static XnDrawLog *g_draw_log;                         // encoding thread: xn_wait_check.inc wants to know what each draw is drawn with
-static void fcRetired(uint64_t ticket);
-uint32_t g_xn_fixed_lo = 0u, g_xn_fixed_hi = UINT32_MAX;   // control scripts only: just the shaders whose binding plan's hash starts in this range
 // 1: all, 0: none, 2: compute only, 3: graphics only, 4: all but the two distant sun shadow shaders (src/gfx/slot_facts.tsv), 5: only the first list there.
 __attribute__((weak)) const char xn_slot_facts_beg[] = "";   // gfx_pso.c has the real one; tests link without it
 static uint64_t g_fixed_second[1024];   // the plans of the second list, in the file's order: rising
@@ -1228,13 +1169,12 @@ static int fixedInSecond(uint64_t plan) {
   while (a < b) { const uint32_t m = (a + b) / 2u; if (g_fixed_second[m] < plan) a = m + 1u; else b = m; }
   return a < g_fixed_nsecond && g_fixed_second[a] == plan;
 }
-static inline int xnFixedShadersOn(uint64_t plan0, uint64_t plan1, int graphics) {
-  const uint32_t v = __atomic_load_n(&g_xn_fixed_shaders, __ATOMIC_RELAXED), lo = __atomic_load_n(&g_xn_fixed_lo, __ATOMIC_RELAXED),
-                 hi = __atomic_load_n(&g_xn_fixed_hi, __ATOMIC_RELAXED), a = (uint32_t)(plan0 >> 32), b = (uint32_t)(plan1 >> 32);
+static inline int xnFixedShadersOn(uint64_t plan0, int graphics) {
+  const uint32_t v = __atomic_load_n(&g_xn_fixed_shaders, __ATOMIC_RELAXED), a = (uint32_t)(plan0 >> 32);
   if (v == 0u || (v == 2u && graphics) || (v == 3u && !graphics)) return 0;
   if (v == 5u && !graphics && fixedInSecond(plan0)) return 0;
   if (v == 4u && (a == 0xec7ee2b0u || a == 0xdadfc17du)) return 0;
-  return (plan0 && a >= lo && a <= hi) || (plan1 && b >= lo && b <= hi) || (lo == 0u && hi == UINT32_MAX);
+  return 1;
 }
 // XNATIVE_TEXT_FACTS=0 leaves out the versions of our own Metal text made with facts (src/gfx/text_facts.tsv); a control script may switch
 // them in a running game ("set TEXT_FACTS 0"). 2 = plant: act as if every bind failed the check.
@@ -1329,7 +1269,7 @@ static void msc_memo_switched(void) {
   }
   last = v;
 }
-// W22-A3: [DESC_CACHE] counters (every ExecMetal's cache points its stats here) and the report's settings.
+// [DESC_CACHE] counters (every ExecMetal's cache points its stats here) and the report's settings.
 static ExecNbDcStats g_desc_cache_stats;
 static _Atomic int g_desc_cache_mode;
 static inline void touch_obj(__unsafe_unretained ExecMetal *d, const ExecObject *o) {
@@ -1396,7 +1336,7 @@ static void resident(__unsafe_unretained ExecMetal *d, id<MTLAllocation> a, XnLe
 static void resident_ensure(__unsafe_unretained ExecMetal *d, id<MTLAllocation> a, XnLedgerClass cls) {
   xnLedgerEnsureMtl(d->ledger, a, cls, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
 }
-// MC2-RAWPAGES: make page-set slot `index` (zero-filled shared buffer, resident like uavDirty; the ledger commits it
+// make page-set slot `index` (zero-filled shared buffer, resident like uavDirty; the ledger commits it
 // with the ticket). Called from t_begin through xnRpAcquire, once per slot per process.
 static int rp_alloc(void *ctx, uint32_t index, XnRpMem *out) {
   ExecMetal *d = (__bridge ExecMetal *)ctx;
@@ -1446,7 +1386,7 @@ static id<MTLBuffer> acquire_chunk(__unsafe_unretained ExecMetal *d, MTLResource
       if (priv) { d->poolPrivateBytes -= b.length; d->flightPrivateBytes += b.length; }
       else      { d->poolSharedBytes  -= b.length; d->flightSharedBytes  += b.length; }
       d->chunksReused++;
-      xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);   // R86-45
+      xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);
     }
     pthread_mutex_unlock(&d->pool_lock);
   }
@@ -1454,8 +1394,8 @@ static id<MTLBuffer> acquire_chunk(__unsafe_unretained ExecMetal *d, MTLResource
     NSMutableArray<id<MTLBuffer>> *evict = nil;
     pthread_mutex_lock(&d->pool_lock);
     for (int p = 0; p < 2; p++)   // idle ones that a kind keeps above its own cap make room; nobody waits
-      while (execChunkPoolMakeRoom(d->poolSharedBytes + d->poolPrivateBytes + d->flightSharedBytes + d->flightPrivateBytes, need_bytes, execChunkPoolLimit(d->poolSharedCap, d->poolPrivateCap),
-                                   p ? d->poolPrivateBytes : d->poolSharedBytes, p ? d->poolPrivateCap : d->poolSharedCap)) pool_out_locked(d, p != 0, &evict);
+      while (execChunkPoolMakeRoom(d->poolSharedBytes + d->poolPrivateBytes + d->flightSharedBytes + d->flightPrivateBytes, need_bytes, execChunkPoolLimit(EXEC_CHUNK_POOL_SHARED_DEFAULT, EXEC_CHUNK_POOL_PRIVATE_DEFAULT),
+                                   p ? d->poolPrivateBytes : d->poolSharedBytes, p ? EXEC_CHUNK_POOL_PRIVATE_DEFAULT : EXEC_CHUNK_POOL_SHARED_DEFAULT)) pool_out_locked(d, p != 0, &evict);
     pthread_mutex_unlock(&d->pool_lock);
     for (id<MTLBuffer> x in evict) xnLedgerRemoveMtl(d->ledger, x);
     evict = nil;
@@ -1476,7 +1416,7 @@ static id<MTLBuffer> acquire_chunk(__unsafe_unretained ExecMetal *d, MTLResource
     if (priv) d->flightPrivateBytes += b.length;
     else      d->flightSharedBytes  += b.length;
     d->chunksAlloc++;
-    xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);   // R86-45
+    xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);
     pthread_mutex_unlock(&d->pool_lock);
     resident(d, b, XN_LEDGER_UPLOAD_RING);
   }
@@ -1487,7 +1427,7 @@ static void recycle_chunks(__unsafe_unretained ExecMetal *d, ExecChunks *c) {
   const BOOL priv = (c->options & MTLResourceStorageModePrivate) == MTLResourceStorageModePrivate;
   NSMutableArray<id<MTLBuffer>> *pool = priv ? d->poolPrivate : d->poolShared, *evict = nil;
   uint64_t *const own = priv ? &d->poolPrivateBytes : &d->poolSharedBytes, *const other = priv ? &d->poolSharedBytes : &d->poolPrivateBytes;
-  const uint64_t own_cap = priv ? d->poolPrivateCap : d->poolSharedCap, other_cap = priv ? d->poolSharedCap : d->poolPrivateCap;
+  const uint64_t own_cap = priv ? EXEC_CHUNK_POOL_PRIVATE_DEFAULT : EXEC_CHUNK_POOL_SHARED_DEFAULT, other_cap = priv ? EXEC_CHUNK_POOL_SHARED_DEFAULT : EXEC_CHUNK_POOL_PRIVATE_DEFAULT;
   const uint64_t max_bytes = execChunkPoolLimit(own_cap, other_cap);
   pthread_mutex_lock(&d->pool_lock);
   for (id<MTLBuffer> b in c->list) {
@@ -1501,7 +1441,7 @@ static void recycle_chunks(__unsafe_unretained ExecMetal *d, ExecChunks *c) {
       *own += len;
     } else chunk_out_locked(d, b, &evict);
   }
-  xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);   // R86-45
+  xnAuditRing(d->chunksAlloc, d->chunksReused, d->chunksEvicted, d->flightSharedBytes + d->flightPrivateBytes);
   pthread_mutex_unlock(&d->pool_lock);
   for (id<MTLBuffer> b in evict) xnLedgerRemoveMtl(d->ledger, b);
   c->current = nil; c->capacity = 0; c->cpu = NULL; c->gpu = 0;
@@ -1555,7 +1495,7 @@ static Piece take_aligned(__unsafe_unretained ExecMetal *d, __unsafe_unretained 
   return p;
 }
 static Piece take(__unsafe_unretained ExecMetal *d, ExecChunks *c, uint64_t n) { return take_aligned(d, c, n, 256ull); } // 256-aligned; backed by device-wide chunk pool
-// Wave W26-A: take_aligned(d, d->f->upload, n, align) for a caller that needs no MTLBuffer: the same bytes and the same
+// take_aligned(d, d->f->upload, n, align) for a caller that needs no MTLBuffer: the same bytes and the same
 // chunk state. Lifetime without retains: d->f is the open ticket's frame (replaced only by the next begin), its upload is
 // set once with the frame, and the chunk list owns every buffer through the ticket's feedback.
 // The bind / draw path's device and argument-table parameters are __unsafe_unretained for the same reason (ARC otherwise
@@ -1617,7 +1557,7 @@ static ExecFrame *frame(__unsafe_unretained ExecMetal *d) {
     __atomic_fetch_add(&d->framesMade, 1ull, __ATOMIC_RELAXED);
     f = [ExecFrame new]; f->slots = [NSMutableData new]; f->upload = chunks(MTLResourceStorageModeShared); f->scratch = chunks(MTLResourceStorageModePrivate); f->retired = chunks(MTLResourceStorageModePrivate);
     MTL4ArgumentTableDescriptor *t = [MTL4ArgumentTableDescriptor new]; t.maxBufferBindCount = 8; for (int i = 0; i < 5; i++) {
-      t.maxTextureBindCount = i == 2 ? 5 : 3;  // tables[2]: fg_guard binds 5 (R86-15 C1 motion at texture 4)
+      t.maxTextureBindCount = i == 2 ? 5 : 3;  // tables[2]: fg_guard binds 5
       f->tables[i] = [d->device newArgumentTableWithDescriptor:t error:nil];
     }
     f->status = [d->device newBufferWithLength:256 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
@@ -1628,7 +1568,7 @@ static ExecFrame *frame(__unsafe_unretained ExecMetal *d) {
     f->allocator = [d->device newCommandAllocator]; f->commands = [d->device newCommandBuffer]; f->allocatorNew = YES;
     if (!f->allocator || !f->commands) { execFault(d->e, "device-lost", "no command memory"); abort(); }
   }
-  [f->allocator reset]; f->upload->at = f->scratch->at = 0; f->upload->used = f->scratch->used = 0; f->ntimes = 0; f->nWaveInd = 0; f->nPassRecs = 0; f->ppDroppedSegs = 0; f->ppDroppedSplits = 0; f->pass_prof = NO; f->bdOpps = f->bdDeferred = f->bdFlushed = f->bdSaved = 0; memset(&f->tj, 0, sizeof f->tj); memset(&f->rtSub, 0, sizeof f->rtSub); f->nRtSub = 0; f->nAsCheck = 0; f->nMarks = 0; f->slots.length = 0;
+  [f->allocator reset]; f->upload->at = f->scratch->at = 0; f->upload->used = f->scratch->used = 0; f->ntimes = 0; f->nWaveInd = 0; f->nPassRecs = 0; f->ppDroppedSegs = 0; f->ppDroppedSplits = 0; f->pass_prof = NO; f->bdOpps = f->bdDeferred = f->bdFlushed = f->bdSaved = 0; memset(&f->tj, 0, sizeof f->tj); memset(&f->rtSub, 0, sizeof f->rtSub); f->nRtSub = 0; f->slots.length = 0;
   memset(&f->obsTok, 0, sizeof f->obsTok);
   f->obsAdmitted = NO; f->obsWantTs = NO; f->obsFrame3d = 0ull;
   f->obsHw = 0u; f->obsNpasses = 0u; f->obsDroppedTs = 0u; f->obsDroppedPasses = 0u; f->nObsTs = 0u;
@@ -1710,7 +1650,7 @@ static inline int pass_prof_mode(void) {
   pthread_once(&g_pp_cfg_once, pass_prof_cfg_init);
   return g_pp_cfg_mode;
 }
-// R86-53 ([PASS_PROF_P2]): the 3D frame an async present2 launched in, when XNATIVE_PASS_PROF=<pf> is set and that frame
+// the 3D frame an async present2 launched in, when XNATIVE_PASS_PROF=<pf> is set and that frame
 // is within [pf - 1, pf + 1] (catches the P2 launched right at the start / end of the profiled frame); 0 otherwise.
 static inline uint64_t pass_prof_p2_frame(void) {
   const int64_t pf = pass_prof_target_frame();
@@ -1983,14 +1923,13 @@ static void pp_fmt_rt_str(const PassProfRec *rec, char *out, size_t max) {
   w = snprintf(out + pos, max - pos, "/%s", rec->ds_fmt ? pp_fmt_name(rec->ds_fmt, tmp) : "-");
   if (w > 0 && pos + (size_t)w < max) pos += (size_t)w;
 }
-typedef struct { double s, e; } PpSpan;
 typedef struct {
   uint8_t kind, mesh, is_mixed, msc_route, fb_reason;
   uint32_t pipe, key32;
   uint16_t res_w, res_h;
   uint32_t calls, disps, ind, bars;
   uint32_t mixed_segs;   // E-2: segments in this bucket holding >1 pipeline and/or >1 op kind
-  uint32_t run_segs, run_pipes; // R85-3 (P0a): folded runs: segments absorbed, distinct pipelines (lower bound)
+  uint32_t run_segs, run_pipes; // folded runs: segments absorbed, distinct pipelines (lower bound)
   uint64_t total_tg;
   uint32_t max_g[3];
   double total_ms;
@@ -2004,11 +1943,11 @@ typedef struct {
   uint32_t drop_buckets, drop_spans, drop_seg_records, alloc_failed;
   BOOL frame_ended, summary_emitted;
   double sum_ticket_ms, sum_seg_ms;
-  PpSpan *tSpans; uint32_t nTSpans, capTSpans;
-  PpSpan *sSpans; uint32_t nSSpans, capSSpans;
+  GpuSpan *tSpans; uint32_t nTSpans, capTSpans;
+  GpuSpan *sSpans; uint32_t nSSpans, capSSpans;
   PpBucket *buckets; uint32_t nBuckets, capBuckets;
   ExecPassProfSeg *seg_list; uint32_t nSegList, capSegList;
-  // R85-3 (P0a/e): per-ticket spans and waits (hw0 gaps), per-HW totals, folded pipe-mode runs.
+  // per-ticket spans and waits (hw0 gaps), per-HW totals, folded pipe-mode runs.
   struct PpTk *tks; uint32_t nTks, capTks;
   double hw_t_ms[EXEC_HW_QUEUES], hw_seg_ms[EXEC_HW_QUEUES], hw_cls_ms[EXEC_HW_QUEUES][PP_CLS_N];
   uint32_t hw_tickets[EXEC_HW_QUEUES], hw_empty[EXEC_HW_QUEUES];
@@ -2029,7 +1968,7 @@ static inline uint32_t pp_kind_cls(uint8_t kind) {
 // "h1:123[QE]*" per waited HW queue (* = new to this queue at begin); "-" when none.
 static void pp_fmt_waits(const uint64_t w[EXEC_HW_QUEUES], const uint16_t src[EXEC_HW_QUEUES], uint8_t new_mask, uint32_t self_hw,
                          char *out, size_t max) {
-  static const char letters[] = "QPMREABSGeucl"; // EXEC_WS_QUEUE .. EXEC_WS_MAP, then EXEC_WS_RB_* (R85-10), bit order
+  static const char letters[] = "QPMREABSGeucl"; // EXEC_WS_QUEUE.. EXEC_WS_MAP, then EXEC_WS_RB_*, bit order
   size_t n = 0; out[0] = 0;
   for (uint32_t h = 0; h < EXEC_HW_QUEUES; h++) {
     if (h == self_hw || !w[h]) continue;
@@ -2047,33 +1986,9 @@ static pthread_mutex_t g_pp_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_pp_frame_ended = 0;
 static _Atomic int g_pp_summary_emitted = 0;
 static PpSummaryState g_pp;
-static int pp_span_cmp(const void *a, const void *b) {
-  double sa = ((const PpSpan *)a)->s, sb = ((const PpSpan *)b)->s;
-  return (sa < sb) ? -1 : (sa > sb) ? 1 : 0;
-}
 static int pp_bucket_cmp(const void *a, const void *b) {
   double ma = ((const PpBucket *)a)->total_ms, mb = ((const PpBucket *)b)->total_ms;
   return (ma > mb) ? -1 : (ma < mb) ? 1 : 0;
-}
-static void pp_union_ms(PpSpan *sp, uint32_t n, double *out_union_ms, double *out_span_ms) {
-  *out_union_ms = 0.0; *out_span_ms = 0.0;
-  if (!n || !sp) return;
-  qsort(sp, n, sizeof *sp, pp_span_cmp);
-  double min_s = sp[0].s, max_e = sp[0].e;
-  double cs = sp[0].s, ce = sp[0].e, u = 0.0;
-  for (uint32_t i = 1; i < n; i++) {
-    if (sp[i].e > max_e) max_e = sp[i].e;
-    if (sp[i].s <= ce) {
-      if (sp[i].e > ce) ce = sp[i].e;
-    } else {
-      u += (ce - cs);
-      cs = sp[i].s;
-      ce = sp[i].e;
-    }
-  }
-  u += (ce - cs);
-  *out_union_ms = u * 1e3;
-  *out_span_ms = (max_e - min_s) * 1e3;
 }
 static const char *pp_mode_name(int mode) {
   return mode == PP_MODE_SPLIT ? "split" : mode == PP_MODE_PIPE ? "pipe" : mode == PP_MODE_BARRIER ? "barrier" : "enc";
@@ -2149,7 +2064,7 @@ static void pp_add_seg_locked(uint64_t ticket, uint8_t hw, uint32_t seg_idx, con
   s->t1 = se;
   pp_fmt_rt_str(rec, s->rt, sizeof s->rt);
 }
-// R85-3 (P0f): key32 (FNV-1a of the translated stage bytes, execPipelineEx) -> guest hash(es) and --shader-pack state,
+// key32 (FNV-1a of the translated stage bytes, execPipelineEx) -> guest hash(es) and --shader-pack state
 // recorded only when XNATIVE_PASS_PROF > 0 (pipeline creation, never per op).
 typedef struct { uint32_t key32; uint8_t kind, pack_on, pack_listed, multi; uint64_t gh[3]; } PpKeyEnt; // kind 0 cs, 1 ms, 2 vs
 static pthread_mutex_t g_keymap_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -2159,7 +2074,7 @@ static int keymap_enabled(void) {
   int v = __atomic_load_n(&g_keymap_on, __ATOMIC_RELAXED);
   if (__builtin_expect(v < 0, 0)) {
     const char *pp = getenv("XNATIVE_PASS_PROF");
-    v = ((pp && atoi(pp) > 0) || g_xn_audit_on || g_xn_pass_trace_on) ? 1 : 0;   // R86-45: [AUDIT] guest hashes
+    v = ((pp && atoi(pp) > 0) || g_xn_audit_on || g_xn_pass_trace_on) ? 1 : 0;   // [AUDIT] guest hashes
     __atomic_store_n(&g_keymap_on, v, __ATOMIC_RELAXED);
   }
   return v;
@@ -2193,7 +2108,7 @@ static void keymap_put(uint32_t key32, uint8_t kind, const uint64_t gh[3], uint8
   }
   pthread_mutex_unlock(&g_keymap_lock);
 }
-// R86-45 (xnAuditSetKeyResolver): key32 -> {VS/MS, PS, CS} guest hashes; 0 when unknown. Called once per new
+// key32 -> {VS/MS, PS, CS} guest hashes; 0 when unknown. Called once per new
 // [AUDIT] msc key (never under g_keymap_lock).
 static int keymap_audit_get(uint32_t key32, uint64_t gh[3]) {
   if (!key32 || !keymap_enabled()) return 0;
@@ -2204,7 +2119,7 @@ static int keymap_audit_get(uint32_t key32, uint64_t gh[3]) {
   pthread_mutex_unlock(&g_keymap_lock);
   return ok;
 }
-// R86-45 (xnAuditSetTexResolver): a texture handle's format and size (lock-free ExecObject read).
+// a texture handle's format and size (lock-free ExecObject read).
 static int audit_tex_desc(uint32_t tex, uint32_t *fmt, uint32_t *w, uint32_t *h, uint32_t *levels, uint32_t *slices) {
   ExecTexSnapshot s;
   if (!execCaptureTex(tex, &s)) return 0;
@@ -2235,7 +2150,7 @@ static double pp_overlap(double s0, double e0, double s1, double e1) {
   double s = s0 > s1 ? s0 : s1, e = e0 < e1 ? e0 : e1;
   return e > s ? e - s : 0.0;
 }
-// R85-3 (P0e): per-HW busy / attributed / class totals, and the hw0 idle gaps inside the profiled window with the
+// per-HW busy / attributed / class totals, and the hw0 idle gaps inside the profiled window with the
 // tickets around each gap, the peer-queue time inside it and the waits the next hw0 ticket began with.
 static void pp_emit_hw_gaps(PpSummaryState *st) {
   static const char *const clsn[PP_CLS_N] = {"render", "compute", "jobs", "blit", "mixed"};
@@ -2250,10 +2165,10 @@ static void pp_emit_hw_gaps(PpSummaryState *st) {
   }
   for (uint32_t h = 0; h < EXEC_HW_QUEUES; h++) {
     if (!st->hw_tickets[h]) continue;
-    PpSpan *sp = calloc(st->nTks, sizeof *sp); uint32_t n = 0;
+    GpuSpan *sp = calloc(st->nTks, sizeof *sp); uint32_t n = 0;
     if (!sp) { st->alloc_failed = 1u; return; }
     for (uint32_t i = 0; i < st->nTks; i++)
-      if (st->tks[i].hw == h && st->tks[i].s > 0.0 && st->tks[i].e > st->tks[i].s) sp[n++] = (PpSpan){st->tks[i].s, st->tks[i].e};
+      if (st->tks[i].hw == h && st->tks[i].s > 0.0 && st->tks[i].e > st->tks[i].s) sp[n++] = (GpuSpan){st->tks[i].s, st->tks[i].e};
     double u = 0.0, span = 0.0; pp_union_ms(sp, n, &u, &span); free(sp);
     fprintf(stderr, "[PASS_PROF_HW f=%llu hw=%u] tickets=%u empty=%u busy_ms=%.3f window_ms=%.3f sum_t=%.3f attributed=%.3f unattributed=%.3f",
             (unsigned long long)st->frame, h, st->hw_tickets[h], st->hw_empty[h], u, (w_hi - w_lo) * 1e3, st->hw_t_ms[h], st->hw_seg_ms[h],
@@ -2327,7 +2242,7 @@ static void pp_emit_summary_from_state(PpSummaryState *st, ExecPassProfSnapshot 
       char rbuf[24], kbuf[96], runbuf[64] = "";
       pp_fmt_route_str(b->msc_route, b->fb_reason, rbuf, sizeof rbuf);
       keymap_fmt(b->key32, kbuf, sizeof kbuf);
-      // R85-3 (P0a): a folded run (is_mixed == 2) is labelled by its timed head; its pipes are not all the head's.
+      // a folded run (is_mixed == 2) is labelled by its timed head; its pipes are not all the head's.
       if (b->is_mixed == 2u) snprintf(runbuf, sizeof runbuf, " run_segs=%u n_pipes>=%u", b->run_segs, b->run_pipes);
       fprintf(stderr,
               "[PASS_PROF_TOP f=%llu #%02u] ms=%.3f pct=%.1f%% kind=%s%s route=%s key=%08x pipe=%u max_tg=%u tgm=%u calls=%u disps=%u tg=%llu avg_tg=%.1f maxg=%u,%u,%u ind=%u m=%u bar=%u res=%ux%u mixed_segs=%u%s%s\n",
@@ -2419,17 +2334,17 @@ static void pass_prof_flush_summary_on_destroy(void) {
   }
   pthread_mutex_unlock(&g_pp_lock);
 }
-static void pp_add_span_locked(PpSpan **arr, uint32_t *n, uint32_t *cap, double s, double e) {
+static void pp_add_span_locked(GpuSpan **arr, uint32_t *n, uint32_t *cap, double s, double e) {
   if (!(s > 0.0 && e > s)) return;
   if (*n >= kPassProfMaxSumSpans) { g_pp.drop_spans++; return; }
   if (*n == *cap) {
     uint32_t nc = *cap ? (*cap * 2u) : 256u;
     if (nc > kPassProfMaxSumSpans) nc = kPassProfMaxSumSpans;
-    PpSpan *nb = realloc(*arr, (size_t)nc * sizeof *nb);
+    GpuSpan *nb = realloc(*arr, (size_t)nc * sizeof *nb);
     if (!nb) { g_pp.drop_spans++; return; }
     *arr = nb; *cap = nc;
   }
-  (*arr)[(*n)++] = (PpSpan){s, e};
+  (*arr)[(*n)++] = (GpuSpan){s, e};
 }
 static inline uint32_t pp_rec_mixed(const PassProfRec *rec) {
   return (rec->npipes > 1u || (rec->kmask & (uint16_t)(rec->kmask - 1u))) ? 1u : 0u;
@@ -2443,7 +2358,7 @@ static uint32_t pp_mask_cls(uint32_t kmask) {
   if (!seen) return (kmask & (1u << PP_KIND_BLIT)) ? PP_CLS_BLIT : PP_CLS_RENDER;
   return (seen & (seen - 1u)) ? PP_CLS_MIXED : (uint32_t)__builtin_ctz(seen);
 }
-// R85-3 (P0a): pipe mode writes Relaxed mid-encoder timestamps the GPU defers, so a timed head carries the time of
+// pipe mode writes Relaxed mid-encoder timestamps the GPU defers, so a timed head carries the time of
 // every following unresolved (t0 == 0) or zero-length segment stamped at the head's end. Fold those into the head:
 // one run, labelled by the head, with the true dispatch / pipeline / barrier totals. Enc mode rarely folds.
 static uint32_t pp_fold_runs(const PassProfRec *recs, const PpResolved *res, uint32_t n,
@@ -2477,13 +2392,13 @@ static uint32_t pp_fold_runs(const PassProfRec *recs, const PpResolved *res, uin
   }
   return nr;
 }
-// run_segs > 1: a folded pipe-mode run (R85-3 P0a): bucketed as is_mixed=2 under its timed head's pipe/key.
+// run_segs > 1: a folded pipe-mode run: bucketed as is_mixed=2 under its timed head's pipe/key.
 static void pp_add_bucket_locked(const PassProfRec *rec, double ms, uint32_t run_segs, uint32_t run_pipes) {
   BOOL use_res = (rec->kind == PP_KIND_RENDER || rec->kind == PP_KIND_CLEAR || rec->kind == PP_KIND_MFX || rec->kind == PP_KIND_PRESENT);
   uint16_t rw = use_res ? rec->res_w : 0u, rh = use_res ? rec->res_h : 0u;
   uint32_t mixed = pp_rec_mixed(rec);
   const BOOL run = run_segs > 1u;
-  const uint32_t bars = rec->barriers + rec->bar_pre; // R85-3 (P0b): pipe mode records a segment's leading barrier as bar_pre
+  const uint32_t bars = rec->barriers + rec->bar_pre; // pipe mode records a segment's leading barrier as bar_pre
   // C4: report mixed-pipeline segments at encoder scope (pipe=0, key32=0) so multi-PSO encoders
   // never falsely charge full duration to one dominant pipeline, and key single-pipeline buckets
   // by exact handle so distinct PSOs sharing key32 never alias cap_pipe.
@@ -2808,8 +2723,7 @@ static MTLStages execStagesToMtl(uint32_t st) {
                                        (uint64_t)MTLStageDispatch, (uint64_t)MTLStageBlit,
                                        (uint64_t)MTLStageAccelerationStructure);
 }
-static int lean_vis_enabled(void);
-// ---- R85-4 (P5): XNATIVE_BAR_VIS_MODE (exec_bar_vis.h) and its [BAR_OPT] exit counters.
+// XNATIVE_BAR_VIS_MODE (exec_bar_vis.h) and its [BAR_OPT] exit counters.
 static int g_bar_vis_mode = -1;
 static inline uint32_t bar_vis_mode(void) {
   int v = __atomic_load_n(&g_bar_vis_mode, __ATOMIC_RELAXED);
@@ -2838,11 +2752,11 @@ static struct {
   uint64_t m1_veto;         // ... whose Device edge was vetoed by an alias-dirty consumer encoder
   uint64_t scoped_lost;     // emissions where scoped requests went VIS because an unscoped one was pending too
   uint64_t xa_noted;        // explicit alias requests seen (EXEC_BARRIER_EXPLICIT_ALIAS)
-  uint64_t ke_reason[XN_BV_KE_N]; // R86-85A: KEEP_EXPLICIT breakdown (kind/xa/rs/ad/sl)
-  uint64_t ad_hit[XN_BV_AD_SITE_N]; // Wave W13-C: per-site ke(ad) attribution
-  uint64_t ad_set[XN_BV_AD_SITE_N]; // Wave W13-C: per-site alias-dirty taint events
+  uint64_t ke_reason[XN_BV_KE_N]; // KEEP_EXPLICIT breakdown (kind/xa/rs/ad/sl)
+  uint64_t ad_hit[XN_BV_AD_SITE_N]; // per-site ke(ad) attribution
+  uint64_t ad_set[XN_BV_AD_SITE_N]; // per-site alias-dirty taint events
   uint64_t unseen[4];   // note_barrier(), by xnBarAliasUnseen: alias question answered 0 without a look
-  uint64_t bar_sub[XN_BV_BSUB_N];   // Wave W15-B: note_barrier() sub-counters
+  uint64_t bar_sub[XN_BV_BSUB_N];   // note_barrier() sub-counters
 } g_bar_opt;
 #define BAR_OPT_ADD(field, n) __atomic_fetch_add(&g_bar_opt.field, (uint64_t)(n), __ATOMIC_RELAXED)
 static inline uint32_t bv_cls(MTLStages s) {
@@ -2860,28 +2774,6 @@ static inline uint32_t bv_cls(MTLStages s) {
 // a copy kernel pre-marks `alias_note_enc(d, MTLStageDispatch)` before need_stage, so it counts for both.
 // FREE_WAITS / XNATIVE_FREE_WAITS: waits between compute jobs that an aliasing barrier of the title asks for and that guard nothing. 0 off, 1 count, 2 leave them out.
 uint32_t g_xn_free_waits = 0u;
-static inline void rta_sync_share_gen(__unsafe_unretained ExecMetal *d) {
-  const uint64_t gen = atomic_load_explicit(&d->rtAliasShareGen, memory_order_acquire);
-  if (__builtin_expect(gen != d->rtaSeenShareGen, 0)) {
-    d->rtaSeenShareGen = gen;
-    if (__atomic_load_n(&g_xn_free_waits, __ATOMIC_RELAXED)) xn_bd_on_untracked(&d->bd);   // jobs recorded before this do not name the shared heap
-    // A singleton placement heap just gained a second overlapping slot on another thread:
-    // fail-closed ONCE for any currently dirty stages that may have written the first slot
-    // while it was still a singleton.
-    if (d->w) {
-      if (d->encDirtyForDisp) { d->encAliasDirtyForDisp |= d->encDirtyForDisp; d->encAliasSrcDisp |= (uint16_t)(1u << XN_BV_AD_RTA); }
-      if (d->encDirtyForBlit) { d->encAliasDirtyForBlit |= d->encDirtyForBlit; d->encAliasSrcBlit |= (uint16_t)(1u << XN_BV_AD_RTA); }
-      if (d->encProdStages)   { d->encAliasDirtyForRender |= d->encProdStages; d->encAliasSrcRender |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    }
-    if (d->prevDirtyForDisp) { d->prevAliasDirtyForDisp |= d->prevDirtyForDisp; d->prevAliasSrcDisp |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if (d->prevDirtyForBlit) { d->prevAliasDirtyForBlit |= d->prevDirtyForBlit; d->prevAliasSrcBlit |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if (d->dirtyForGeom)     { d->prevAliasDirtyForGeom |= d->dirtyForGeom;     d->prevAliasSrcGeom |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if (d->dirtyForFrag)     { d->prevAliasDirtyForFrag |= d->dirtyForFrag;     d->prevAliasSrcFrag |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if ((d->prevDirtyForDisp | d->prevDirtyForBlit | d->dirtyForGeom | d->dirtyForFrag) && bar_opt_on()) {
-      BAR_OPT_ADD(ad_set[XN_BV_AD_RTA], 1);
-    }
-  }
-}
 static inline MTLStages bar_vis_consumer_as_dirty(__unsafe_unretained const ExecMetal *d, BOOL queue_scope, uint32_t kind, MTLStages before) {
   MTLStages s = 0;
   if (kind == XN_BV_K_FR || (before & (kGeometry | MTLStageFragment))) {
@@ -2899,7 +2791,6 @@ static inline MTLStages bar_vis_consumer_as_dirty(__unsafe_unretained const Exec
 }
 static MTL4VisibilityOptions bar_vis(__unsafe_unretained ExecMetal *d, MTL4VisibilityOptions base, uint32_t kind, BOOL queue_scope,
                                      MTLStages after, MTLStages before, BOOL need_rs) {
-  rta_sync_share_gen(d);
   uint32_t mode = bar_vis_mode();
   if (mode == XN_BV_MODE_BASE) return base;
   const MTLStages as_dirty = bar_vis_consumer_as_dirty(d, queue_scope, kind, before);
@@ -2915,14 +2806,14 @@ static MTL4VisibilityOptions bar_vis(__unsafe_unretained ExecMetal *d, MTL4Visib
                  .base_alias = (base & MTL4VisibilityOptionResourceAlias) ? 1u : 0u,
                  // A geometry edge can subsume a fragment request (first_render): render edges test both.
                  .explicit_alias = (d->xaMask & (kind == XN_BV_K_FR ? (XA_GEOM | XA_FRAG) : xa_cls(before))) ? 1u : 0u,
-                 .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
+                 .alias_dirty = (uint8_t)xnBarDirtyForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
                                                                  (uint64_t)d->encAliasDirtyForDisp,
                                                                  (uint64_t)d->encAliasDirtyForBlit,
                                                                  (uint64_t)d->encAliasDirtyForRender,
                                                                  (uint64_t)d->prevAliasDirtyForDisp,
                                                                  (uint64_t)d->prevAliasDirtyForBlit,
                                                                  prev_ad_r),
-                 .sl_touched = (uint8_t)xnBarSlTouchedForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
+                 .sl_touched = (uint8_t)xnBarDirtyForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
                                                                (uint64_t)d->slEncDirtyForDisp,
                                                                (uint64_t)d->slEncDirtyForBlit,
                                                                (uint64_t)d->slEncDirtyForRender,
@@ -2950,7 +2841,7 @@ static MTL4VisibilityOptions bar_vis(__unsafe_unretained ExecMetal *d, MTL4Visib
   if (kind < 10u) BAR_OPT_ADD(dg_kind[kind], 1);
   return MTL4VisibilityOptionDevice;
 }
-// ---- R86-71A (Item 1): WAR-only visibility (exec_bar_war.h) and its [BAR_WAR] exit counters.
+// WAR-only visibility (exec_bar_war.h) and its [BAR_WAR] exit counters.
 static struct {
   uint64_t war_none_emitted;
   uint64_t war_dev_fallback;
@@ -2961,7 +2852,6 @@ static struct {
 static MTL4VisibilityOptions bar_vis_war(__unsafe_unretained ExecMetal *d, MTL4VisibilityOptions base, uint32_t kind, BOOL queue_scope,
                                          MTLStages after, MTLStages before, BOOL need_rs, BOOL war_only, BOOL had_war,
                                          BOOL placed_only) {   // the old rule took it for write after read only: counted
-  rta_sync_share_gen(d);
   if (__builtin_expect(had_war || placed_only, 0)) {
     const MTLStages as_dirty = bar_vis_consumer_as_dirty(d, queue_scope, kind, before);
     const int as_active = xnBarVisAsActive((uint64_t)after, (uint64_t)before,
@@ -2977,7 +2867,7 @@ static MTL4VisibilityOptions bar_vis_war(__unsafe_unretained ExecMetal *d, MTL4V
       .enabled = 1u,
       .war_only = war_only ? 1u : 0u,
       .explicit_alias = (d->xaMask & (kind == XN_BV_K_FR ? (XA_GEOM | XA_FRAG) : xa_cls(before))) ? 1u : 0u,
-      .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
+      .alias_dirty = (uint8_t)xnBarDirtyForBarEx((uint64_t)after, before_cls, kind, queue_scope ? 1 : 0,
                                                       (uint64_t)d->encAliasDirtyForDisp,
                                                       (uint64_t)d->encAliasDirtyForBlit,
                                                       (uint64_t)d->encAliasDirtyForRender,
@@ -3059,7 +2949,7 @@ static inline void alias_note_enc_at(__unsafe_unretained ExecMetal *d, MTLStages
 static inline void alias_note_enc(__unsafe_unretained ExecMetal *d, MTLStages stages) {
   alias_note_enc_at(d, stages, XN_BV_AD_OTHER);
 }
-// Wave W13-C: Taint strictly pre-op work consumers (Disp/Blit) without poisoning encAliasDirtyForRender
+// Taint strictly pre-op work consumers (Disp/Blit) without poisoning encAliasDirtyForRender
 // and without leaving ghost kWork bits in encAliasDirty when d->w == nil.
 static inline void alias_note_pre_work_at(__unsafe_unretained ExecMetal *d, BOOL need_disp, BOOL need_blit, uint32_t site) {
   const uint16_t bit = (site < XN_BV_AD_SITE_N) ? (uint16_t)(1u << site) : 0u;
@@ -3081,7 +2971,6 @@ static inline void alias_clear_enc_all(__unsafe_unretained ExecMetal *d) {
   d->encAliasSrcDisp = 0u;
   d->encAliasSrcBlit = 0u;
   d->encAliasSrcRender = 0u;
-  xnRtAliasTrackClearEncAll(&d->rtaTrack);
 }
 static inline void disp_buf_note_enc(__unsafe_unretained ExecMetal *d) {
   d->encDispBufDirtyForDisp |= MTLStageDispatch;
@@ -3096,36 +2985,35 @@ static inline void disp_buf_clear_enc_all(__unsafe_unretained ExecMetal *d) {
   d->encDispBufDirtyForRender = 0;
 }
 static inline void alias_clear_enc_disp(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->encAliasDirtyForDisp = (MTLStages)xnBarAliasClearStages((uint64_t)d->encAliasDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
-  if (vis == VIS) { xnRtAliasTrackClearEncDisp(&d->rtaTrack, (uint64_t)after); alias_sync_src(d); }
+  d->encAliasDirtyForDisp = (MTLStages)xnBarClearStages((uint64_t)d->encAliasDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
+  if (vis == VIS) alias_sync_src(d);
 }
 static inline void alias_clear_enc_blit(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->encAliasDirtyForBlit = (MTLStages)xnBarAliasClearStages((uint64_t)d->encAliasDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
-  if (vis == VIS) { xnRtAliasTrackClearEncBlit(&d->rtaTrack, (uint64_t)after); alias_sync_src(d); }
+  d->encAliasDirtyForBlit = (MTLStages)xnBarClearStages((uint64_t)d->encAliasDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
+  if (vis == VIS) alias_sync_src(d);
 }
 static inline void alias_clear_enc_work(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
   alias_clear_enc_disp(d, after, vis);
   alias_clear_enc_blit(d, after, vis);
 }
 static inline void alias_clear_prev_disp(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->prevAliasDirtyForDisp = (MTLStages)xnBarAliasClearStages((uint64_t)d->prevAliasDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
-  if (vis == VIS) { xnRtAliasTrackClearPrevDisp(&d->rtaTrack, (uint64_t)after); alias_sync_src(d); }
+  d->prevAliasDirtyForDisp = (MTLStages)xnBarClearStages((uint64_t)d->prevAliasDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
+  if (vis == VIS) alias_sync_src(d);
 }
 static inline void alias_clear_prev_blit(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->prevAliasDirtyForBlit = (MTLStages)xnBarAliasClearStages((uint64_t)d->prevAliasDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
-  if (vis == VIS) { xnRtAliasTrackClearPrevBlit(&d->rtaTrack, (uint64_t)after); alias_sync_src(d); }
+  d->prevAliasDirtyForBlit = (MTLStages)xnBarClearStages((uint64_t)d->prevAliasDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
+  if (vis == VIS) alias_sync_src(d);
 }
 static inline void alias_clear_prev_geom(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
   const int is_vis = (vis == VIS) ? 1 : 0;
-  d->prevAliasDirtyForGeom = (MTLStages)xnBarAliasClearStages((uint64_t)d->prevAliasDirtyForGeom, (uint64_t)after, is_vis);
-  d->prevAliasDirtyForFrag = (MTLStages)xnBarAliasClearStages((uint64_t)d->prevAliasDirtyForFrag, (uint64_t)after, is_vis);
-  if (is_vis) { xnRtAliasTrackClearPrevRender(&d->rtaTrack, (uint64_t)after); alias_sync_src(d); }
+  d->prevAliasDirtyForGeom = (MTLStages)xnBarClearStages((uint64_t)d->prevAliasDirtyForGeom, (uint64_t)after, is_vis);
+  d->prevAliasDirtyForFrag = (MTLStages)xnBarClearStages((uint64_t)d->prevAliasDirtyForFrag, (uint64_t)after, is_vis);
+  if (is_vis) alias_sync_src(d);
 }
-static inline void alias_clear_prev_frag(__unsafe_unretained ExecMetal *d, MTLStages after, MTLStages rta_clear_after, MTL4VisibilityOptions vis) {
+static inline void alias_clear_prev_frag(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
   const int is_vis = (vis == VIS) ? 1 : 0;
-  d->prevAliasDirtyForFrag = (MTLStages)xnBarAliasClearStages((uint64_t)d->prevAliasDirtyForFrag, (uint64_t)after, is_vis);
+  d->prevAliasDirtyForFrag = (MTLStages)xnBarClearStages((uint64_t)d->prevAliasDirtyForFrag, (uint64_t)after, is_vis);
   if (is_vis) {
-    if (rta_clear_after) xnRtAliasTrackClearPrevRender(&d->rtaTrack, (uint64_t)rta_clear_after);
     alias_sync_src(d);
   }
 }
@@ -3143,119 +3031,7 @@ static inline void alias_note_render_touch_at(__unsafe_unretained ExecMetal *d, 
     if (bar_opt_on()) BAR_OPT_ADD(ad_set[site], 1);
   }
 }
-// Wave W12-B: Lock-free shared-heap & exact cross-texture RT alias tracking helpers.
-static inline BOOL rta_shared_active(__unsafe_unretained const ExecMetal *d) {
-  return atomic_load_explicit(&d->rtAliasSharedHeaps, memory_order_relaxed) != 0u;
-}
-static inline const ExecRtAliasLease *rta_lease_for_obj(const ExecObject *o) {
-  if (!o || o->kind != EXEC_TEXTURE) return NULL;
-  const ExecRtAliasLease *l = (const ExecRtAliasLease *)__atomic_load_n(&o->rt_alias, __ATOMIC_ACQUIRE);
-  if (l) return l;
-  if (o->view && o->parent) {
-    const ExecObject *po = execObject(o->parent);
-    if (po) return (const ExecRtAliasLease *)__atomic_load_n(&po->rt_alias, __ATOMIC_ACQUIRE);
-  }
-  return NULL;
-}
-static inline BOOL rta_lease_is_shared(const ExecRtAliasLease *l) {
-  if (!l) return NO;
-  return xnRtAliasHeapRefIsShared(l->href) ? YES : NO;
-}
-static inline BOOL rta_obj_shared_id(const ExecObject *o, RtaIdPair *out) {
-  const ExecRtAliasLease *l = rta_lease_for_obj(o);
-  if (!rta_lease_is_shared(l)) return NO;
-  if (out) { out->heap_id = l->heap_id; out->slot_id = l->slot_id; }
-  return YES;
-}
-static inline BOOL rta_handle_shared_id(ExecHandle h, RtaIdPair *out) {
-  if (!h) return NO;
-  return rta_obj_shared_id(execObject(h), out);
-}
-static inline void rta_record_write_enc_id(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id, MTLStages enc_stages) {
-  if (!enc_stages) return;
-  if (xnRtAliasTrackWrite(&d->rtaTrack, heap_id, slot_id, (uint64_t)enc_stages, 0ull) != 0)
-    alias_note_enc_at(d, enc_stages, XN_BV_AD_RTA); // overflow: fail-closed
-}
-static inline void rta_record_write_render_id(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id) {
-  if (xnRtAliasTrackWrite(&d->rtaTrack, heap_id, slot_id, 0ull, (uint64_t)(kGeometry | MTLStageFragment)) != 0)
-    alias_note_render_touch_at(d, XN_BV_AD_RTA); // overflow: fail-closed
-}
-static inline void rta_promote_conflict_render(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id) {
-  if (!xnRtAliasTrackHasAny(&d->rtaTrack)) return;
-  XnRtAliasConflict c;
-  if (xnRtAliasTrackCheckConflict(&d->rtaTrack, heap_id, slot_id, &c)) {
-    const MTLStages pr = (MTLStages)c.prev_render;
-    const MTLStages er = (MTLStages)c.enc_render;
-    if (er) { d->encAliasDirtyForRender |= er; d->encAliasSrcRender |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if (pr) {
-      d->prevAliasDirtyForGeom |= pr;
-      d->prevAliasDirtyForFrag |= pr;
-      d->prevAliasSrcGeom |= (uint16_t)(1u << XN_BV_AD_RTA);
-      d->prevAliasSrcFrag |= (uint16_t)(1u << XN_BV_AD_RTA);
-      d->pendingForFrag |= (pr & d->dirtyForFrag);
-    }
-    if ((er | pr) && bar_opt_on()) BAR_OPT_ADD(ad_set[XN_BV_AD_RTA], 1);
-  }
-}
-static inline void rta_promote_all_render(__unsafe_unretained ExecMetal *d) {
-  if (!xnRtAliasTrackHasAny(&d->rtaTrack)) return;
-  XnRtAliasConflict c;
-  if (xnRtAliasTrackCollectAll(&d->rtaTrack, &c)) {
-    const MTLStages pr = (MTLStages)c.prev_render;
-    const MTLStages er = (MTLStages)c.enc_render;
-    if (er) { d->encAliasDirtyForRender |= er; d->encAliasSrcRender |= (uint16_t)(1u << XN_BV_AD_RTA); }
-    if (pr) {
-      d->prevAliasDirtyForGeom |= pr;
-      d->prevAliasDirtyForFrag |= pr;
-      d->prevAliasSrcGeom |= (uint16_t)(1u << XN_BV_AD_RTA);
-      d->prevAliasSrcFrag |= (uint16_t)(1u << XN_BV_AD_RTA);
-      d->pendingForFrag |= (pr & d->dirtyForFrag);
-    }
-    if ((er | pr) && bar_opt_on()) BAR_OPT_ADD(ad_set[XN_BV_AD_RTA], 1);
-  }
-}
-static inline void rta_promote_conflict_copy(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id,
-                                             BOOL uses_disp, BOOL uses_blit, BOOL may_render) {
-  if (!xnRtAliasTrackHasAny(&d->rtaTrack)) return;
-  XnRtAliasConflict c;
-  if (xnRtAliasTrackCheckConflict(&d->rtaTrack, heap_id, slot_id, &c)) {
-    BOOL any = NO;
-    if (uses_blit) {
-      if (c.enc_blit)  { d->encAliasDirtyForBlit  |= (MTLStages)c.enc_blit;  d->encAliasSrcBlit |= (uint16_t)(1u << XN_BV_AD_RTA); d->pendingForBlit |= ((MTLStages)c.enc_blit & d->encDirtyForBlit); any = YES; }
-      if (c.prev_blit) { d->prevAliasDirtyForBlit |= (MTLStages)c.prev_blit; d->prevAliasSrcBlit |= (uint16_t)(1u << XN_BV_AD_RTA); d->pendingForBlit |= ((MTLStages)c.prev_blit & d->prevDirtyForBlit); any = YES; }
-    }
-    if (uses_disp) {
-      if (c.enc_disp)  { d->encAliasDirtyForDisp  |= (MTLStages)c.enc_disp;  d->encAliasSrcDisp |= (uint16_t)(1u << XN_BV_AD_RTA); d->pendingForDisp |= ((MTLStages)c.enc_disp & d->encDirtyForDisp); any = YES; }
-      if (c.prev_disp) { d->prevAliasDirtyForDisp |= (MTLStages)c.prev_disp; d->prevAliasSrcDisp |= (uint16_t)(1u << XN_BV_AD_RTA); d->pendingForDisp |= ((MTLStages)c.prev_disp & d->prevDirtyForDisp); any = YES; }
-    }
-    if (may_render) {
-      if (c.enc_render)  { d->encAliasDirtyForRender |= (MTLStages)c.enc_render; d->encAliasSrcRender |= (uint16_t)(1u << XN_BV_AD_RTA); any = YES; }
-      if (c.prev_render) { d->prevAliasDirtyForGeom |= (MTLStages)c.prev_render; d->prevAliasDirtyForFrag |= (MTLStages)c.prev_render; d->prevAliasSrcGeom |= (uint16_t)(1u << XN_BV_AD_RTA); d->prevAliasSrcFrag |= (uint16_t)(1u << XN_BV_AD_RTA); d->pendingForFrag |= ((MTLStages)c.prev_render & d->dirtyForFrag); any = YES; }
-    }
-    if (any && bar_opt_on()) BAR_OPT_ADD(ad_set[XN_BV_AD_RTA], 1);
-  }
-}
-static inline void rta_disp_note_access(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id) {
-  if (!xnRtAliasTrackHasAny(&d->rtaTrack)) return;
-  XnRtAliasConflict c;
-  if (xnRtAliasTrackCheckConflict(&d->rtaTrack, heap_id, slot_id, &c)) {
-    d->rtaDispConflictEnc  |= (MTLStages)c.enc_disp;
-    d->rtaDispConflictPrev |= (MTLStages)c.prev_disp;
-  }
-}
-static inline void rta_disp_note_write(__unsafe_unretained ExecMetal *d, uint64_t heap_id, uint32_t slot_id) {
-  for (uint32_t i = 0u; i < d->nRtaDispWrote; ++i) {
-    if (d->rtaDispWrote[i].heap_id == heap_id && d->rtaDispWrote[i].slot_id == slot_id) return;
-  }
-  if (d->nRtaDispWrote < 16u) {
-    d->rtaDispWrote[d->nRtaDispWrote++] = (RtaIdPair){ heap_id, slot_id };
-  } else {
-    d->rtaDispWroteOvf = YES;
-  }
-}
-// Wave W11 / W12-B: Fail-closed aliasing checks for non-rt_alias (SharedLinear / unknown) textures.
-// Placement-heap RT aliasing (rt_alias) is tracked with exact per-heap cross-texture granularity via d->rtaTrack.
-static inline BOOL obj_is_non_rta_aliased_tex(ExecHandle h) {
+static inline BOOL obj_is_aliased_tex(ExecHandle h) {
   if (!h) return NO;
   const ExecObject *o = execObject(h);
   if (!o) return YES; // fail-closed on unknown handle
@@ -3312,29 +3088,29 @@ static inline void sl_clear_enc_all(__unsafe_unretained ExecMetal *d) {
   d->slEncDispUntracked = NO;
 }
 static inline void sl_clear_enc_disp(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->slEncDirtyForDisp = (MTLStages)xnBarSlClearStages((uint64_t)d->slEncDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
+  d->slEncDirtyForDisp = (MTLStages)xnBarClearStages((uint64_t)d->slEncDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
   if (!(d->slEncDirtyForDisp & MTLStageDispatch)) d->slEncDispUntracked = NO;
 }
 static inline void sl_clear_enc_blit(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->slEncDirtyForBlit = (MTLStages)xnBarSlClearStages((uint64_t)d->slEncDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
+  d->slEncDirtyForBlit = (MTLStages)xnBarClearStages((uint64_t)d->slEncDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
 }
 static inline void sl_clear_enc_work(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
   sl_clear_enc_disp(d, after, vis);
   sl_clear_enc_blit(d, after, vis);
 }
 static inline void sl_clear_prev_disp(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->slPrevDirtyForDisp = (MTLStages)xnBarSlClearStages((uint64_t)d->slPrevDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
+  d->slPrevDirtyForDisp = (MTLStages)xnBarClearStages((uint64_t)d->slPrevDirtyForDisp, (uint64_t)after, vis == VIS ? 1 : 0);
 }
 static inline void sl_clear_prev_blit(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->slPrevDirtyForBlit = (MTLStages)xnBarSlClearStages((uint64_t)d->slPrevDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
+  d->slPrevDirtyForBlit = (MTLStages)xnBarClearStages((uint64_t)d->slPrevDirtyForBlit, (uint64_t)after, vis == VIS ? 1 : 0);
 }
 static inline void sl_clear_prev_geom(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
   const int is_vis = (vis == VIS) ? 1 : 0;
-  d->slPrevDirtyForGeom = (MTLStages)xnBarSlClearStages((uint64_t)d->slPrevDirtyForGeom, (uint64_t)after, is_vis);
-  d->slPrevDirtyForFrag = (MTLStages)xnBarSlClearStages((uint64_t)d->slPrevDirtyForFrag, (uint64_t)after, is_vis);
+  d->slPrevDirtyForGeom = (MTLStages)xnBarClearStages((uint64_t)d->slPrevDirtyForGeom, (uint64_t)after, is_vis);
+  d->slPrevDirtyForFrag = (MTLStages)xnBarClearStages((uint64_t)d->slPrevDirtyForFrag, (uint64_t)after, is_vis);
 }
 static inline void sl_clear_prev_frag(__unsafe_unretained ExecMetal *d, MTLStages after, MTL4VisibilityOptions vis) {
-  d->slPrevDirtyForFrag = (MTLStages)xnBarSlClearStages((uint64_t)d->slPrevDirtyForFrag, (uint64_t)after, vis == VIS ? 1 : 0);
+  d->slPrevDirtyForFrag = (MTLStages)xnBarClearStages((uint64_t)d->slPrevDirtyForFrag, (uint64_t)after, vis == VIS ? 1 : 0);
 }
 static inline void bd_reset_epoch(__unsafe_unretained ExecMetal *d, BOOL is_hw_bar, uint32_t extra) {
   if (is_hw_bar) xn_bd_on_hw_barrier(&d->bd, extra);
@@ -3344,7 +3120,7 @@ static inline void bd_reset_epoch(__unsafe_unretained ExecMetal *d, BOOL is_hw_b
 // Separate scoped requests from all implicit, global, alias and copy edges.
 // A Device barrier pays only the named resource dependency. Leave the
 // producer dirty for a later alias edge, even if it uses the same stages.
-// ---- R85-9 Stage A: XNATIVE_CULL_OVERLAP (exec_cull_ovl.h). 0 off (the default: every hook is one predicted-false
+// XNATIVE_CULL_OVERLAP (exec_cull_ovl.h). 0 off (the default: every hook is one predicted-false
 // test); 1 implicit render->compute edges (copy / clear prologues, indirect-run folds); 2 dry run of mode 3 (keeps
 // every barrier, counts what mode 3 would prove); 3 also the render bits of guest barriers and the non-clock label's
 // Blit->Dispatch edge. Exec thread only.
@@ -3352,7 +3128,7 @@ static XnCoStats g_co_stats;
 uint32_t g_xn_run_over_labels = 1;  // dispatch_run; on since version 21 (about 0.4 ms a frame); 0 only in tests/unit/test_run_labels_gpu.m
 static void run_labels_report(void);
 uint32_t g_xn_fg_keep_anchor = 1;   // scale_guides; the switch FG_KEEP_ANCHOR 0: Redstone's history begins anew every 512 m, as before
-uint32_t g_xn_anr_fast = 1, g_xn_frame_gen_ran, g_xn_frame_gen, g_xn_frame_gen_can, g_xn_upscaler, g_xn_upscaler_can, g_xn_upscaler_ran;   // xn_picture.h
+uint32_t g_xn_frame_gen_ran, g_xn_frame_gen, g_xn_frame_gen_can, g_xn_upscaler, g_xn_upscaler_can, g_xn_upscaler_ran;   // xn_picture.h
 uint32_t g_xn_wait_chain = 2;       // exec_bar_chain.h; on since version 21; other values only in tests/unit (test_run_labels_gpu.m, test_gfx_console.c): 0 off, 1 count only, 2 hand waits on, 3 also through read -> read
 uint32_t g_xn_wait_reads;           // exec_bar_chain.h; 1 only in the same tests: WAIT_CHAIN 2 also through read -> read to compute and copies; 0 only counted (three rides: no such wait was missing)
 _Atomic uint64_t g_xn_wait_reads_told[2];   // gfx_cmdlist.c
@@ -3415,7 +3191,7 @@ static void cull_ovl_report(void) {
           (unsigned long long)st->fail[XN_CO_F_JOBS], (unsigned long long)st->fail[XN_CO_F_OVF],
           (unsigned long long)st->chain[0], (unsigned long long)st->chain[1], (unsigned long long)st->chain[2],
           (unsigned long long)st->chain_real, (unsigned long long)st->chain_unknown);
-  // R86-51: the diagnosis of every inexact render failure (exec_cull_ovl.h xn_co_diag; classes in priority order).
+  // the diagnosis of every inexact render failure (exec_cull_ovl.h xn_co_diag; classes in priority order).
   char bits[512]; size_t o = 0; bits[0] = 0;
   for (uint32_t b = 0; b < XN_CO_D_N && o < sizeof bits; b++)
     o += (size_t)snprintf(bits + o, sizeof bits - o, "%s%s=%llu", b ? " " : "", xn_co_diag_name(b), (unsigned long long)st->dg_bit[b]);
@@ -3431,7 +3207,7 @@ static inline int co_gate(__unsafe_unretained ExecMetal *d) {
   return d->coTicketOk && !d->ticketHasMemBarrier &&
          !(d->synced_gen < d->edit_gen && !d->ticket_has_encoder) && !(d->xaMask & XA_DISP) && !d->ppInRt;
 }
-// A failed or folded request goes back as a full (VIS) request; a scoped one is not narrowed again (stricter than R85-4).
+// A failed or folded request goes back as a full (VIS) request; a scoped one is not narrowed again.
 static inline void co_put(__unsafe_unretained ExecMetal *d, uint64_t pd, uint64_t sd, uint64_t pb) {
   d->pendingForDisp |= (MTLStages)(pd | sd);
   d->pendingForBlit |= (MTLStages)pb;
@@ -3441,7 +3217,7 @@ static void co_fold(__unsafe_unretained ExecMetal *d) {
   uint64_t pd, sd, pb;
   xn_co_fold(&d->co, &pd, &sd, &pb);
   co_put(d, pd, sd, pb);
-  // R86-53: a folded request comes back as an obligation the compute epoch never saw: start a fresh epoch.
+  // a folded request comes back as an obligation the compute epoch never saw: start a fresh epoch.
   if ((pd | sd | pb)) xn_bd_on_untracked(&d->bd);
 }
 static inline MTLStages co_impl(__unsafe_unretained ExecMetal *d, int side, MTLStages bits) {
@@ -3451,7 +3227,7 @@ static inline MTLStages co_impl(__unsafe_unretained ExecMetal *d, int side, MTLS
 static inline int sl_active(__unsafe_unretained const ExecMetal *d) {
   return __atomic_load_n(&d->slStat[EXEC_SL_CREATED], __ATOMIC_ACQUIRE) != 0ull;
 }
-static BOOL tex_sl_guest_range(ExecHandle h, uint64_t *va, uint64_t *bytes);   // R86-67B (below ExecLinLease)
+static BOOL tex_sl_guest_range(ExecHandle h, uint64_t *va, uint64_t *bytes);
 static inline void co_widen_tex(__unsafe_unretained const ExecMetal *d, XnAcc *a, BOOL write) {
   const int sl = sl_active(d);
   a->tex_r_all = 1u;
@@ -3466,7 +3242,7 @@ static void co_resolve(__unsafe_unretained ExecMetal *d, BOOL disp, BOOL blit) {
   if (!(co->impl[0] | co->impl[1] | co->guest[0] | co->guest[1] | co->guest_sc | co->lbl)) return;
   co->sl_active = (uint8_t)sl_active(d);
   int gate = co_gate(d);
-  // R86-53: the Dispatch side's dirty producers include the open compute encoder's (encDirtyForDisp). A non-clock label
+  // the Dispatch side's dirty producers include the open compute encoder's (encDirtyForDisp). A non-clock label
   // encoded into the open encoder has its Blit bit only there: proving the diverted label against prevDirtyForDisp alone
   // dropped it as "already waited" (no proof, no barrier) for the next dispatch of the same encoder. The render bits
   // (impl / guest) are never in encDirtyForDisp (render passes are separate encoders), so their handling is unchanged.
@@ -3498,7 +3274,7 @@ static struct {
   uint64_t no_row; ChainRow rows[CHAIN_ROWS]; uint32_t nrows;
 } g_chn;
 static void chain_report(void) {
-  static int done; if ((!g_xn_wait_chain && !g_chn.barriers) || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;   // from r85_exit_reports (the game's end by its stop file skips atexit) or atexit
+  static int done; if ((!g_xn_wait_chain && !g_chn.barriers) || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;   // from report_exit_counters (the game's end by its stop file skips atexit) or atexit
   fprintf(stderr, "[WAIT_CHAIN] switch=%u barriers=%llu waits lost: plain vertex=%llu pixel=%llu compute=%llu copy=%llu | read to read seen=%llu vertex=%llu pixel=%llu compute=%llu copy=%llu (reader ran between: %llu) | through a full list=%llu other pages only=%llu | WAIT_READS=%u told=%llu (inside a pass %llu) looked at=%llu, would add compute=%llu copy=%llu | TO_DRAW_OWN=%u waits another queue would have wiped=%llu | WAIT_MARKS=%u tickets the old rule leaves unmarked: behind hw0=%llu hw1=%llu hw2=%llu\n",
           g_xn_wait_chain, (unsigned long long)g_chn.barriers, (unsigned long long)g_chn.plain[0], (unsigned long long)g_chn.plain[1], (unsigned long long)g_chn.plain[2], (unsigned long long)g_chn.plain[3],
           (unsigned long long)g_chn.reads, (unsigned long long)g_chn.read[0], (unsigned long long)g_chn.read[1], (unsigned long long)g_chn.read[2], (unsigned long long)g_chn.read[3],
@@ -3713,16 +3489,12 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     chain_note(d, s, &barrier, own, hand);
   }
   if (chain_only && !chained) return;
-  // Compute xnBarScopeReason BEFORE co_alias and is_war so LEAN_VIS still
-  // checks full memGpuRangeAliased(), while narrowing `range_aliased` STRICTLY to real SharedLinear overlap
-  // (`memGpuRangeHasSharedLinear` for bounded <= 16,384-page ranges; `slTouchedSinceFullBar` for global/unscoped
-  // barriers). Multi-VA non-SL pages are already tracked in physical-page space by BAR_DEFER (memGpuPhysRuns) and
-  // flagged via memGpuRangeRbAlias in cull-overlap.
+  // Check the entire alias range before narrowing the shared linear overlap.
   uint32_t pages = barrier.end_page > barrier.first_page ? barrier.end_page - barrier.first_page : 0u;
   uint32_t mode = bar_vis_mode();
   uint64_t bva = (uint64_t)barrier.first_page * MEM_PAGE, bbytes = (uint64_t)pages * MEM_PAGE;
   uint64_t rctx[3] = {(uint64_t)(uintptr_t)d->mem, bva, bbytes};
-  uint32_t why = xnBarScopeReason(mode, lean_vis_enabled(), pages, after, before, EXEC_BARRIER_NEEDS_ALIAS, EXEC_STAGE_COPY,
+  uint32_t why = xnBarScopeReason(mode, 1, pages, after, before, EXEC_BARRIER_NEEDS_ALIAS, EXEC_STAGE_COPY,
                                   bar_range_aliased_cb, rctx);
   // By waiter: the barrier's own producers and what is owed through them.
   const MTLStages ma_own = chain_only ? 0 : execStagesToMtl(after);
@@ -3763,7 +3535,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
                                    sub_ranges, sub_range_n, sl_touched_for_bar,
                                    bar_range_has_sl_pages_cb, d->mem, &bounded_sl) != 0);
   const BOOL explicit_alias = (after & (EXEC_BARRIER_NEEDS_ALIAS | EXEC_BARRIER_EXPLICIT_ALIAS)) != 0;
-  // R86-83A / R86-84A: gate SL dirty recording on actual bounded SL hits OR EXPLICIT_ALIAS OR non-WAR SL_TEX.
+  // gate SL dirty recording on actual bounded SL hits OR EXPLICIT_ALIAS OR non-WAR SL_TEX.
   const BOOL sl_explicit_alias = xnBarSlExplicitAlias(after, EXEC_BARRIER_EXPLICIT_ALIAS,
                                                       EXEC_BARRIER_SL_TEX, EXEC_BARRIER_WAR_ONLY) != 0;
   const int before_disp = (before & (EXEC_STAGE_COMPUTE | EXEC_STAGE_COPY)) != 0;
@@ -3773,7 +3545,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   const int is_buf_only = (after & EXEC_BARRIER_BUFFER_ONLY) != 0u ? 1 : 0;
   const uint64_t rm = (uint64_t)(kGeometry | MTLStageFragment);
   const uint64_t dm = (uint64_t)MTLStageDispatch;
-  // Wave W14-B / W15-B: For BUFFER_ONLY barriers, only render passes (renderBufDirtyFor*) and compute dispatches
+  // For BUFFER_ONLY barriers, only render passes (renderBufDirtyFor*) and compute dispatches
   // (dispBufDirty*) that may have written guest buffer / SL memory can produce dirty aliased buffer writes.
   // Mixed / non-BUFFER_ONLY barriers stay fail-closed (unmasked).
   const uint64_t ed_eff = xnBarFilterBufOnlyDisp((uint64_t)d->encDirtyForDisp, is_buf_only, (uint64_t)d->encDispBufDirtyForDisp, dm);
@@ -3813,7 +3585,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     d->slPrevDirtyForGeom  |= (MTLStages)add_sl.prev_geom;
     d->slPrevDirtyForFrag  |= (MTLStages)add_sl.prev_frag;
   }
-  // R86-91B (Wave W8-B) / Wave W11 / Wave W13-C / Wave W15-B: Plug XNATIVE_BAR_VIS_MODE=3 non-SharedLinear alias
+  // Plug XNATIVE_BAR_VIS_MODE=3 non-SharedLinear alias
   // soundness hole with exact per-consumer propagation, gated to written buffer / mixed barriers:
   //  - TEX_ONLY private textures never live in m->window[]; WAR_ONLY / RAR producers do not dirty caches;
   //  - bounded_sl hits are already covered by add_sl above (zero double-taint & no redundant mem lock);
@@ -3832,7 +3604,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       xnBarShouldCheckNonSlAliasEx(after, EXEC_BARRIER_TEX_ONLY, EXEC_BARRIER_WAR_ONLY, EXEC_BARRIER_RAR, bounded_sl) &&
       xnBarRangesAliased(why, barrier.first_page, pages, sub_ranges, sub_range_n,
                          bar_range_aliased_pages_cb, d->mem)) {
-    // Wave W18-D: For non-SL m->window[] alias taint, a mixed buffer+private-texture barrier without
+    // For non-SL m->window alias taint, a mixed buffer+private-texture barrier without
     // NEEDS_ALIAS/EXPLICIT_ALIAS/SL_TEX and with exact buffer sub_ranges[] can only alias m->window[]
     // through buffer-writing producers (private non-SL MTLTextures never alias m->window[]).
     const int non_sl_buf_flt = xnBarNonSlAliasBufFilterOk(after, sub_range_n, EXEC_BARRIER_BUFFER_ONLY,
@@ -3899,11 +3671,11 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   }
   if (d->nPendingClears > 0 && !(after & (EXEC_BARRIER_BUFFER_ONLY | EXEC_STAGE_PIXEL)) && (after & EXEC_STAGE_COMPUTE) && (before & EXEC_STAGE_COMPUTE))
     for (uint32_t k = 0; k < d->nPendingClears; k++) if (d->pendingClears[k].by_list) d->pendingClears[k].cs_barrier = YES;   // [HUNT] a06
-  // R85-9 Stage A: an alias barrier takes every deferred request back first; a {G,P} -> {C,COPY} barrier closes the
+  // an alias barrier takes every deferred request back first; a {G,P} -> {C,COPY} barrier closes the
   // console overlap window of every unwaited pass (exec_cull_ovl.h, WAR).
-  // R86-81A (Wave U2): range_aliased only triggers co_fold when it actually hits a dirty producer (ma_dirty != 0).
+  // range_aliased only triggers co_fold when it actually hits a dirty producer (ma_dirty != 0).
   const BOOL co_alias = explicit_alias || (range_aliased && ma_dirty != 0);
-  if (d->rkEnc && (before & (EXEC_STAGE_GEOMETRY | EXEC_STAGE_PIXEL))) { // R86-51 K3(c): a kept encoder's later requests
+  if (d->rkEnc && (before & (EXEC_STAGE_GEOMETRY | EXEC_STAGE_PIXEL))) { // a kept encoder's later requests
     // A known, bounded (<= 1 GiB), unaliased page range: no page is reachable through another VA or unbacked.
     const int buf_only = (after & EXEC_BARRIER_BUFFER_ONLY) && !co_alias;
     const int range_ok = buf_only && pages > 0u && pages <= 16384u &&
@@ -3947,7 +3719,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   // A wait handed on comes from another barrier, whose reasons for the full visibility this one does not know.
   BOOL scoped = (why == XN_BS_OK) && !chained;
   BOOL relaxed = scoped && (before & EXEC_STAGE_COPY); // only mode >= 1 gets here
-  // R86-83A: do NOT overload d->xaMask with range_aliased; bar_vis() already sees sl_touched via slEncDirty/slPrevDirtyFor*.
+  // do NOT overload d->xaMask with range_aliased; bar_vis() already sees sl_touched via slEncDirty/slPrevDirtyFor*.
   const BOOL want_xa = (after & EXEC_BARRIER_EXPLICIT_ALIAS) != 0;
   const BOOL is_war = !range_aliased && !chained &&
                       xnBarWarEdgeOk(after, EXEC_BARRIER_WAR_ONLY, EXEC_BARRIER_NEEDS_ALIAS | EXEC_BARRIER_EXPLICIT_ALIAS);
@@ -3973,7 +3745,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   }
   if (before & (EXEC_STAGE_COMPUTE | EXEC_STAGE_COPY)) {
     md = ma_d & (d->prevDirtyForDisp | d->encDirtyForDisp);
-    if (md && __builtin_expect(d->co.mode != 0u, 0) && d->coInOps && !co_alias) { // R85-9 R2 (mode 3; mode 2 counts)
+    if (md && __builtin_expect(d->co.mode != 0u, 0) && d->coInOps && !co_alias) {
       MTLStages md0 = md;
       uint64_t in_place = 0ull;
       md = (MTLStages)xn_co_route_guest_ex(&d->co, 0, md, d->prevDirtyForDisp, scoped, co_gate(d), &in_place);
@@ -3988,7 +3760,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       } else if (scoped) { d->scopedDisp |= md; if (relaxed) d->scopedDispX |= md; }
       else { d->pendingForDisp |= md; d->placedDisp &= ~md; }
       any_hit = YES;
-      // R86-13: every dispatch recorded so far precedes this request (pre |= cur); an alias barrier is never deferred.
+      // every dispatch recorded so far precedes this request (pre |= cur); an alias barrier is never deferred.
       if (__builtin_expect(((md | md_place) & MTLStageDispatch), 0)) { d->bd.alias_soft = (uint8_t)__atomic_load_n(&g_xn_free_waits, __ATOMIC_RELAXED); xn_bd_on_guest_barrier(&d->bd, co_alias); }
     }
   }
@@ -4008,7 +3780,7 @@ static void note_barrier(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     }
   }
   if (want_xa) {
-    // R86-81A (Wave U2): Only set xaMask bits for consumer classes that actually matched a dirty producer.
+    // Only set xaMask bits for consumer classes that actually matched a dirty producer.
     d->xaMask |= xnBarXaMaskForHits(1, (uint64_t)mg, (uint64_t)mf, (uint64_t)md, (uint64_t)mb,
                                     XA_GEOM, XA_FRAG, XA_DISP, XA_BLIT);
     if (any_hit && (after & EXEC_BARRIER_EXPLICIT_ALIAS) && bar_opt_on()) BAR_OPT_ADD(xa_noted, 1);
@@ -4024,7 +3796,6 @@ static inline void bp_digest(__unsafe_unretained ExecMetal *d, uint32_t scope, M
   if (__builtin_expect(g_xn_wait_chain != 0u, 0)) chain_waited(d, scope, after, before, vis);
 }
 // Barriers the plan digest never saw: counted without touching the digest.
-static inline void bp_raw(__unsafe_unretained ExecMetal *d, uint32_t scope, MTLStages after, MTLStages before, MTL4VisibilityOptions vis, uint32_t kind);
 static void wave_ind_done(ExecFrame *f);
 uint32_t g_xn_rt_split;   // RT_SPLIT, see rt_split_begin
 static uint32_t g_kind_bars[10];   // by kind (exec_bar_vis.h), for RT_SPLIT
@@ -4033,24 +3804,15 @@ static inline void bp_note(__unsafe_unretained ExecMetal *d, MTL4VisibilityOptio
   (void)d; (void)vis;
   g_wave_bars++; g_kind_bars[kind % 10u]++;
 }
-static inline void bp_raw(__unsafe_unretained ExecMetal *d, uint32_t scope, MTLStages after, MTLStages before, MTL4VisibilityOptions vis, uint32_t kind) {
-  (void)scope; (void)after; (void)before;
-  bp_note(d, vis, kind);
-}
 static inline BOOL max_barriers_on(__unsafe_unretained ExecMetal *d) {
   return atomic_load_explicit(&d->maxBarriers, memory_order_acquire) != 0;
 }
 static inline BOOL timed_can_opt_on(__unsafe_unretained ExecMetal *d) {
   return atomic_load_explicit(&d->timedCanOpt, memory_order_acquire) != 0;
 }
-static int lean_vis_enabled(void) {
-  static int v = -1;
-  if (v < 0) { const char *ev = getenv("XNATIVE_LEAN_VIS"); v = (ev && *ev) ? (atoi(ev) != 0 ? 1 : 0) : 1; }
-  return v;
-}
 // Use relaxed encoder timestamps because precise or command-buffer timestamps can corrupt later GPU work
 // when overlapping Metal command buffers use MTL4VisibilityOptionResourceAlias.
-// R86-17: console 1-D DispatchMesh indirect normalization ({X, _, _} -> {X, 1, 1} through `over`, exec_ind_plan.h).
+// console 1-D DispatchMesh indirect normalization ({X, _, _} -> {X, 1, 1} through `over`, exec_ind_plan.h).
 static inline MTLStages disp_before_stage(__unsafe_unretained ExecMetal *d) {
   return d->ppInRt ? (MTLStageDispatch | MTLStageAccelerationStructure) : MTLStageDispatch;
 }
@@ -4071,7 +3833,7 @@ static uint32_t first_work(__unsafe_unretained ExecMetal *d, id<MTL4ComputeComma
   const XnBarWarChan old_d = xnBarWarChanOld(d->warDisp, d->pendingForDisp, d->scopedDisp, pl_d), old_b = xnBarWarChanOld(d->warBlit, d->pendingForBlit, 0, pl_b);
   d->placedDisp = d->placedBlit = 0;
   BOOL scoped = !need_rs && !d->pendingForDisp && !(d->warUnscoped & XA_DISP) && (d->scopedDisp || d->warDisp) && !d->ppInRt;
-  if (scoped && d->scopedDispX && (d->encAliasDirtyForDisp & MTLStageDispatch)) { // R85-4 mode 1: a copy / conversion consumer keeps VIS
+  if (scoped && d->scopedDispX && (d->encAliasDirtyForDisp & MTLStageDispatch)) { // mode 1: a copy / conversion consumer keeps VIS
     scoped = NO;
     if (bar_opt_on()) BAR_OPT_ADD(m1_veto, 1);
   }
@@ -4100,8 +3862,6 @@ static uint32_t first_work(__unsafe_unretained ExecMetal *d, id<MTL4ComputeComma
     d->prevAliasDirtyForDisp = 0;
     d->prevAliasDirtyForBlit = 0;
     alias_sync_src(d);
-    xnRtAliasTrackClearPrevDisp(&d->rtaTrack, (uint64_t)after);
-    xnRtAliasTrackClearPrevBlit(&d->rtaTrack, (uint64_t)after);
   } else {
     MTLStages disp_after = (d->pendingForDisp & (d->prevDirtyForDisp | MTLStageResourceState)) | (need_rs ? MTLStageResourceState : 0);
     MTLStages blit_after = (d->pendingForBlit & (d->prevDirtyForBlit | MTLStageResourceState)) | (need_rs ? MTLStageResourceState : 0);
@@ -4110,7 +3870,7 @@ static uint32_t first_work(__unsafe_unretained ExecMetal *d, id<MTL4ComputeComma
     MTLStages both = disp_after & blit_after;
     MTLStages only_disp = disp_after & ~both;
     MTLStages only_blit = blit_after & ~both;
-    // R85-4: a Device edge leaves its producer dirty (R71). With mode 0 / 1 `both` and `only_blit` are always VIS
+    // a Device edge leaves its producer dirty (R71). With mode 0 / 1 `both` and `only_blit` are always VIS
     // and `only_disp` is Device exactly when scoped, so the masks below equal the baseline's.
     MTLStages clr_d = 0, clr_b = 0;
     if (both) {
@@ -4163,7 +3923,7 @@ static uint32_t first_work(__unsafe_unretained ExecMetal *d, id<MTL4ComputeComma
   bar_vis_settle(d);
   COUNT(encoders, 1);
   if (need_rs) {
-    // R86-76A (Fix A): propagate ResourceState wait to render stages in the same ticket .
+    // propagate ResourceState wait to render stages in the same ticket.
     d->pendingForGeom |= MTLStageResourceState;
     d->pendingForFrag |= MTLStageResourceState;
     d->ticket_has_encoder = YES;
@@ -4172,7 +3932,7 @@ static uint32_t first_work(__unsafe_unretained ExecMetal *d, id<MTL4ComputeComma
 }
 static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandEncoder> r, BOOL has_geom) {
   uint32_t nbars = 0u;
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9: U gains this pass (an xnative encoder's W is unknown)
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // U gains this pass (an xnative encoder's W is unknown)
     xn_co_note_pass(&d->co, !((d->prevDirtyForDisp | d->prevDirtyForBlit) & (kGeometry | MTLStageFragment)),
                     d->coNextPValid ? &d->coNextP : NULL);
     d->coNextPValid = NO;
@@ -4215,7 +3975,6 @@ static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderComm
     d->prevAliasDirtyForGeom = 0;
     d->prevAliasDirtyForFrag = 0;
     alias_sync_src(d);
-    xnRtAliasTrackClearPrevRender(&d->rtaTrack, (uint64_t)after);
   } else {
     // TBDR split barriers: wait pendingForGeom before Geometry (Vertex/Object/Mesh),
     // and only the remaining pendingForFrag (e.g. RT self-dependency or pixel-only reads)
@@ -4227,7 +3986,7 @@ static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderComm
     // Consume the same alias visibility as compute, without widening either
     // stage set or introducing an extra barrier on the tiler.
     BOOL need_alias = !scoped;
-    BOOL frag_dg = NO; // R85-4: a fragment producer edge went Device/None although the baseline chose VIS
+    BOOL frag_dg = NO; // a fragment producer edge went Device/None although the baseline chose VIS
     if (geom_after) {
       MTL4VisibilityOptions base = (need_alias || need_rs || (geom_after & MTLStageResourceState) || (geom_after & kAll) == kAll) ? VIS : MTL4VisibilityOptionDevice;
       MTL4VisibilityOptions vis = bar_vis_war(d, base, XN_BV_K_FR, YES, geom_after, kGeometry,
@@ -4261,13 +4020,13 @@ static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderComm
         d->renderBufDirtyForFrag &= ~frag_after;
         d->dispBufDirtyForFrag &= ~frag_after;
         sl_clear_prev_frag(d, frag_after, VIS);
-        alias_clear_prev_frag(d, frag_after, frag_after & ~d->dirtyForGeom, VIS);
+        alias_clear_prev_frag(d, frag_after, VIS);
       }
     }
     if (!scoped && !frag_dg && ((geom_after | frag_after) & MTLStageFragment)) d->nRtWritten = 0;
   }
   bar_vis_settle(d);
-  // R86-51 K3(a): all earlier render work waited (VIS) for both render consumers -> its stores no longer matter.
+  // all earlier render work waited (VIS) for both render consumers -> its stores no longer matter.
   xn_rk_render_open(&d->rk, !((d->dirtyForGeom | d->dirtyForFrag) & (kGeometry | MTLStageFragment)));
   xn_rk_render_stores(&d->rk, d->rkOpenStores);
   d->rkOpenStores = 1u;
@@ -4286,7 +4045,7 @@ static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderComm
   d->rkOpenBufWrites = 1u;
   COUNT(encoders, 1);
   if (need_rs) {
-    // R86-76A (Fix A): propagate ResourceState wait to compute/blit (and geom if !has_geom) in the same ticket.
+    // propagate ResourceState wait to compute/blit (and geom if !has_geom) in the same ticket.
     if (!has_geom) d->pendingForGeom |= MTLStageResourceState;
     d->pendingForDisp |= MTLStageResourceState;
     d->pendingForBlit |= MTLStageResourceState;
@@ -4294,13 +4053,12 @@ static uint32_t first_render(__unsafe_unretained ExecMetal *d, id<MTL4RenderComm
   }
   return nbars;
 }
-uint32_t g_xn_copy_again; static uint32_t g_cs_form;   // exec_waves.inc
 static BOOL g_wave_wait;   // exec_waves.inc: the next compute encoder of the main queue waits for everything before it
 static id<MTL4ComputeCommandEncoder> work(__unsafe_unretained ExecMetal *d) {
   if (!d->w) {
     if (!d->f || d->f->encodeFailed) return nil;
-    rk_close(d, XN_RK_W_WORK);   // R86-51 K4: one encoder at a time
-    if (d->w) return d->w;       // Wave W14-B: rk_close flushed deferred labels and already opened d->w
+    rk_close(d, XN_RK_W_WORK);   // one encoder at a time
+    if (d->w) return d->w;       // rk_close flushed deferred labels and already opened d->w
     d->w = [d->f->commands computeCommandEncoder];
     if (!d->w) { note_encoder_fail(d, "compute encoder"); return nil; }
     if (__builtin_expect(g_wave_wait && !d->curHw, 0)) {
@@ -4311,12 +4069,12 @@ static id<MTL4ComputeCommandEncoder> work(__unsafe_unretained ExecMetal *d) {
     // its contents at dispatch, just as it does at draw on the render path.
     [d->w setArgumentTable:d->f->tables[2]];
     xnPlanDigestWorkOpen(&d->planDig);
-    if (__builtin_expect(d->co.mode != 0u, 0)) co_resolve(d, YES, YES); // R85-9: first_work emits both sides
+    if (__builtin_expect(d->co.mode != 0u, 0)) co_resolve(d, YES, YES); // first_work emits both sides
     uint32_t open_bars = first_work(d, d->w);
     d->encOpSeq++;
     execTjChainReset(d->tjChain);
     d->dirty = d->want = NO; d->encDirtyForDisp = d->encDirtyForBlit = d->encProdStages = 0; disp_buf_clear_enc_all(d); alias_clear_enc_all(d); sl_clear_enc_all(d); d->boundComputePipe = NULL;
-    bd_reset_epoch(d, NO, 0u);   // R86-13: a new encoder, a new epoch
+    bd_reset_epoch(d, NO, 0u);   // a new encoder, a new epoch
     begin_time(d, d->op, &d->workTimes[0], &d->workTimes[1]); d->workOp = d->op;
     if (d->workTimes[1] != UINT32_MAX) [d->w writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:cur_heap(d) atIndex:d->workTimes[0]];
     if (__builtin_expect(d->passProf, 0)) pass_prof_work_open(d);
@@ -4331,7 +4089,7 @@ static void work_barrier_done(__unsafe_unretained ExecMetal *d, MTLStages after)
   d->encDispBufDirtyForBlit = 0;
   alias_clear_enc_work(d, after, VIS);
   sl_clear_enc_work(d, after, VIS);
-  bd_reset_epoch(d, YES, 0u);   // R86-13
+  bd_reset_epoch(d, YES, 0u);
   d->pendingForDisp &= ~(after & ~d->prevDirtyForDisp);
   d->pendingForBlit &= ~(after & ~d->prevDirtyForBlit);
   d->warDisp &= ~(after & ~d->prevDirtyForDisp);
@@ -4356,7 +4114,7 @@ static void inside(__unsafe_unretained ExecMetal *d) {
   if (__builtin_expect(d->ppWorkActive && d->ppSeg.hasWork, 0)) d->ppSeg.barrierAfter = YES;
   if (__builtin_expect(d->obsWork.active, 0)) obs_work_note_barrier(d);
   if (vis == VIS) { work_barrier_done(d, after); return; }
-  // R85-4 (mode 3 only): a Device edge consumes the requests but leaves the producers dirty.
+  // a Device edge consumes the requests but leaves the producers dirty.
   d->pendingForDisp &= ~(after & ~d->prevDirtyForDisp);
   d->pendingForBlit &= ~(after & ~d->prevDirtyForBlit);
   d->warDisp &= ~(after & ~d->prevDirtyForDisp);
@@ -4387,14 +4145,14 @@ static BOOL pp_can_split_blit_enc(__unsafe_unretained ExecMetal *d) {
   pthread_mutex_unlock(&d->pool_lock);
   return ok;
 }
-// ---- R86-13 (12A-3): BAR_DEFER, exact-access Bernstein deferral of the Dispatch -> Dispatch encoder barrier
+// BAR_DEFER, exact-access Bernstein deferral of the Dispatch -> Dispatch encoder barrier
 // (exec_bar_defer.h has the model and the proof), for direct and indirect consumers. A deferral leaves pendingForDisp / encDirtyForDisp set: any other consumer, the encoder end and
 // the next encoder still serve the request through the unchanged machinery below.
 static struct {
   uint64_t opps, deferred, deferred_ind, flushed[XN_BD_F_N], non_cs, shut, saved, alias_cb, alias_srv, alias_uav, tickets;
-  uint64_t why[XN_BD_WHY_N], why_none;   // R86-13b: inexact_p / inexact_c flushes by XN_BD_WHY_* bit
+  uint64_t why[XN_BD_WHY_N], why_none;   // inexact_p / inexact_c flushes by XN_BD_WHY_* bit
   uint64_t f_lo, f_hi;   // 3D frame span (xnProf3dFrame) of the folded tickets
-  uint64_t cull_blk[XN_BDCO_B_N];   // R86-53: XN_BD_F_CULL flushes by blocker
+  uint64_t cull_blk[XN_BDCO_B_N];   // XN_BD_F_CULL flushes by blocker
   uint64_t coll_tex, coll_disp;
 } g_bd_sum;
 // Ticket end (exec thread): fold the stats gathered since the last fold into the frame (per-ticket line) and the run.
@@ -4411,7 +4169,7 @@ static void bd_fold(__unsafe_unretained ExecMetal *d, ExecFrame *f) {
   BD_FOLD(flushed_shut, shut) BD_FOLD(saved_barriers, saved) BD_FOLD(alias_cb, alias_cb) BD_FOLD(alias_srv, alias_srv)
   BD_FOLD(alias_uav, alias_uav) BD_FOLD(why_none, why_none) BD_FOLD(coll_tex, coll_tex) BD_FOLD(coll_disp, coll_disp)
   for (uint32_t b = 0; b < XN_BD_WHY_N; b++) BD_FOLD(why[b], why[b])
-  for (uint32_t b = 1; b < XN_BDCO_B_N; b++) BD_FOLD(cull_blk[b], cull_blk[b])   // R86-53
+  for (uint32_t b = 1; b < XN_BDCO_B_N; b++) BD_FOLD(cull_blk[b], cull_blk[b])
 #undef BD_FOLD
   if (f) {
     f->bdOpps += (uint32_t)(n->opps - o->opps);
@@ -4455,7 +4213,7 @@ static void bar_defer_report(void) {
           BDL(why[XN_BD_WHY_BUF_VSHARP]), BDL(why[XN_BD_WHY_INEX_GLOB]), BDL(why[XN_BD_WHY_INEX_D1]),
           BDL(why[XN_BD_WHY_INEX_FB]), BDL(why[XN_BD_WHY_TEX_SPARSE]), BDL(why[XN_BD_WHY_TEX_NULL]), BDL(why_none),
           BDL(coll_tex), BDL(coll_disp));
-  // R86-53 [BAR_DEFER_CO] (cull overlap on): how much compute deferral survives alongside it. Every opportunity of the
+  // [BAR_DEFER_CO] (cull overlap on): how much compute deferral survives alongside it. Every opportunity of the
   // run is a cull-mode one then. co_eligible: opportunities that reached the compute access proof (neither the shape
   // nor a cull-state blocker flushed them); co_deferred / co_saved: deferrals and barriers saved. co_blocked: stage = shape (queue / ordering point / blit / RT part), the cull-state
   // blockers (exec_bd_co.h), then the compute proof's own reasons.
@@ -4485,18 +4243,7 @@ static void bar_defer_report(void) {
 #undef BDF
 #undef BDL
 }
-// need_stage for a title dispatch (d->bdTitle), just before its encoder-scope emissions. A request of the deferrable
-// shape (intra-encoder Dispatch only: no ordering-point barrier emitted ahead of it in this call, no blit or RT part)
-// whose state-only proof holds is left to dispatch(), which decides once the consumer's bindings are known: modes
-// 1 / 2 hold the barrier (returns enc_d without Dispatch; d->bdHeld), shadow emits it and keeps the epoch (*keep).
-// Shadow also treats the request active mode would still hold (bd.ndef > 0) as pending: its decisions follow active
-// mode's state machine, not the emitted barriers.
-// R86-13c (13c-4): a consumer queue barrier co-emitted ahead (the request also covered producers in earlier
-// encoders / passes) is the deferrable shape. That barrier is still emitted unchanged and serves every earlier-encoder
-// producer; the encoder part, the producers of this encoder since its last VIS encoder barrier, is exactly the epoch
-// the proof covers. A failed proof emits the held encoder barrier in dispatch(), after the queue barrier: queue,
-// encoder, dispatch, as before. An ordering-point barrier (emitted_w, d->want) is not: it is no opportunity unless the
-// request still has a Dispatch part (enc_d), so only that counts as prev (XN_BD_F_SHAPE).
+// Dispatch checks the consumer bindings before dropping an encoder barrier and keeps earlier queue barriers intact.
 // FREE_WAITS (g_xn_free_waits, above): what the waits kept without a look at the sets guard.
 enum { FW_ALIAS_BAR, FW_ALIAS_REQ, FW_LABEL, FW_CULL, FW_ORDER, FW_COPY, FW_UNTRACKED, FW_OTHER, FW_N };
 static uint64_t g_fw[2][FW_N][3];   // main queue / the others; reason; free, not free, unknown
@@ -4535,7 +4282,7 @@ static MTLStages bd_title_stage(__unsafe_unretained ExecMetal *d, MTLStages enc_
     }
     return enc_d;
   }
-  // R86-53 (exec_bd_co.h): with cull overlap on, co_resolve (need_stage's start) and the queue barrier above already
+  // with cull overlap on, co_resolve (need_stage's start) and the queue barrier above already
   // served or proved every diverted render / label request for this consumer; any cull-state obligation still
   // outstanding flushes the opportunity (XN_BD_F_CULL) before the compute proof is even considered.
   uint32_t r = XN_BD_OK;
@@ -4577,9 +4324,7 @@ static inline void bd_stage_end(__unsafe_unretained ExecMetal *d, BOOL want_disp
     bd_reset_epoch(d, YES, 0u);
   if (!title) xn_bd_on_untracked(st);
 }
-// works(): the indirect-run fold asks that every earlier producer completes before the run. Mode 2 / shadow: a request
-// like a guest barrier (each dispatch of the run is then proven against everything before it, its args included);
-// mode 1: an untracked request (the run's first consumer flushes).
+// Check each indirect dispatch and its arguments against the preceding producers.
 static inline void bd_ind_fold(__unsafe_unretained ExecMetal *d) {
   if (d->bdOn) xn_bd_on_guest_barrier(&d->bd, 0);
   else xn_bd_on_untracked(&d->bd);
@@ -4601,7 +4346,7 @@ static void bd_emit_held(__unsafe_unretained ExecMetal *d) {
   if (__builtin_expect(d->obsWork.active, 0)) obs_work_note_barrier(d);
   d->pendingForDisp &= ~enc_d;
   if (vis == VIS) {
-    // R86-90A (Wave W4-A): Dispatch-only VIS clears only Disp intra-encoder SL/alias masks;
+    // Dispatch-only VIS clears only Disp intra-encoder SL/alias masks;
     // Blit and Render intra-encoder masks stay intact for subsequent Blit barriers and shut(d).
     d->encDispBufDirtyForDisp &= ~enc_d;
     sl_clear_enc_disp(d, enc_d, VIS);
@@ -4615,7 +4360,7 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
   d->dispOpenBufWrites = 1u;
   d->encOpSeq++;
   if (d->w && d->synced_gen < d->edit_gen && !d->ticket_has_encoder) shut(d);
-  // R85-9 Stage A: prove (or hand back) the deferred render requests for this consumer before anything reads pending.
+  // prove (or hand back) the deferred render requests for this consumer before anything reads pending.
   if (__builtin_expect(d->co.mode != 0u, 0) && d->w)
     co_resolve(d, (stage & (MTLStageDispatch | MTLStageAccelerationStructure)) != 0, (stage & MTLStageBlit) != 0);
   if (__builtin_expect(d->passProf, 0)) {
@@ -4645,7 +4390,7 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
   if (want_disp) d->placedDisp = 0;
   if (want_blit) d->placedBlit = 0;
   BOOL scoped = !d->pendingForDisp && !(d->warUnscoped & XA_DISP) && (d->scopedDisp || d->warDisp) && !d->want && !d->ppInRt && stage == MTLStageDispatch;
-  if (scoped && d->scopedDispX && (d->encAliasDirtyForDisp & MTLStageDispatch)) { // R85-4 mode 1: a copy / conversion consumer keeps VIS
+  if (scoped && d->scopedDispX && (d->encAliasDirtyForDisp & MTLStageDispatch)) { // mode 1: a copy / conversion consumer keeps VIS
     scoped = NO;
     if (bar_opt_on()) BAR_OPT_ADD(m1_veto, 1);
   }
@@ -4663,8 +4408,8 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
     d->warUnscoped &= (uint8_t)~XA_BLIT;
   }
   BOOL emitted_bar = NO;
-  BOOL emitted_w = NO;   // R86-13c (13c-4): an ordering-point barrier was emitted
-  BOOL emitted_disp_dev = NO;            // R86-84A: encoder-scope Dispatch->Dispatch barrier with >= Device visibility
+  BOOL emitted_w = NO;   // an ordering-point barrier was emitted
+  BOOL emitted_disp_dev = NO;            // encoder-scope Dispatch->Dispatch barrier with >= Device visibility
   if (was_open) {
     MTLStages prev_d = want_disp ? (d->pendingForDisp & (d->prevDirtyForDisp | MTLStageResourceState)) : 0;
     MTLStages prev_b = want_blit ? (d->pendingForBlit & (d->prevDirtyForBlit | MTLStageResourceState)) : 0;
@@ -4821,7 +4566,7 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
         if (vis == VIS) {
           d->encDirtyForDisp &= ~enc_d;
           d->encDispBufDirtyForDisp &= ~enc_d;
-          // R86-90A (Wave W4-A): Dispatch-only VIS clears only Disp intra-encoder SL/alias masks;
+          // Dispatch-only VIS clears only Disp intra-encoder SL/alias masks;
           // Blit and Render intra-encoder masks stay intact for subsequent Blit barriers and shut(d).
           sl_clear_enc_disp(d, enc_d, VIS);
           alias_clear_enc_disp(d, enc_d, VIS);
@@ -4871,7 +4616,7 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
   if (want_disp) d->pendingForDisp &= (d->prevDirtyForDisp | d->encDirtyForDisp | MTLStageResourceState);
   if (want_blit) d->pendingForBlit &= (d->prevDirtyForBlit | d->encDirtyForBlit | MTLStageResourceState);
   bar_vis_settle(d);
-  bd_stage_end(d, want_disp, emitted_disp_dev);   // R86-13 / R86-84A
+  bd_stage_end(d, want_disp, emitted_disp_dev);
   if (stage & MTLStageAccelerationStructure) {
     d->rtAsTotalGen++;
     if (d->curHw < d->nHw && d->hw[d->curHw]) d->hw[d->curHw]->rtAsGen++;
@@ -4883,15 +4628,15 @@ static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d
   d->dirtyForGeom |= stage;
   d->dirtyForFrag |= stage;
   if ((stage & MTLStageDispatch) && disp_buf_wr) disp_buf_note_enc(d);
-  // Wave W15-B: MTLStageAccelerationStructure is already unconditionally kept VIS via XN_BV_AS (as_active) in
+  // MTLStageAccelerationStructure is already unconditionally kept VIS via XN_BV_AS (as_active) in
   // bar_vis() & bar_vis_war(), and RT Blit guest-window writes taint explicitly in rt_cb_{write,fill,copy}_buf.
   d->dirty = YES;
   return c;
 }
 static void shut(__unsafe_unretained ExecMetal *d) {
-  rk_close(d, XN_RK_W_OTHER);   // R86-51 K4: every caller encodes next, or ends the command buffer
+  rk_close(d, XN_RK_W_OTHER);   // every caller encodes next, or ends the command buffer
   if (!d->w) return;
-  xn_bd_on_shut(&d->bd);   // R86-13: a deferred request stays pending
+  xn_bd_on_shut(&d->bd);   // a deferred request stays pending
   if (d->workTimes[1] != UINT32_MAX) { [d->w writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:cur_heap(d) atIndex:d->workTimes[1]]; end_time(d, d->workOp, d->op + 1 - d->workOp, d->workTimes[0], d->workTimes[1]); }
   BOOL pp_wrote_end = NO;
   uint32_t pp_end_slot = d->ppWorkEnd;
@@ -4914,7 +4659,6 @@ static void shut(__unsafe_unretained ExecMetal *d) {
   xnPlanDigestWorkClose(&d->planDig);
   d->ticketNpasses++;
   MTLStages prod = d->encProdStages | d->encDirtyForDisp | d->encDirtyForBlit;
-  xnRtAliasTrackOnShut(&d->rtaTrack);
   if (d->encAliasDirtyForDisp | d->encAliasDirtyForBlit | d->encAliasDirtyForRender) {
     if (d->encAliasDirtyForDisp)   { d->prevAliasDirtyForDisp |= d->encAliasDirtyForDisp;   d->prevAliasSrcDisp |= d->encAliasSrcDisp; }
     if (d->encAliasDirtyForBlit)   { d->prevAliasDirtyForBlit |= d->encAliasDirtyForBlit;   d->prevAliasSrcBlit |= d->encAliasSrcBlit; }
@@ -4973,7 +4717,6 @@ static __attribute__((noinline, cold)) void size_cut(const char *kind, uint64_t 
   xnAlarmLooked(XN_ALARM_LIMIT_CUT, 1);
   xnAlarmBad(XN_ALARM_LIMIT_CUT, kind, 1, "%llu bytes asked, %llu given", (unsigned long long)asked, (unsigned long long)limit);
 }
-// The table was taken away on purpose, not lost. Every switch that sets ce->reserved to 0 belongs here (RAY_NONE too: g_xn_ray_none & g_rt_own_bit[index]).
 static inline BOOL rt_table_by_switch(uint32_t index) { return rt_fix_off(index); }
 static void rt_shader_note(__unsafe_unretained ExecMetal *d, uint32_t index, BOOL packed, BOOL own, uint64_t table, BOOL ind, const ExecStream *st, const ExecBind *b) {
   if (index == 0u || index > XN_RT_SHADERS || xnHwRtMode() != XN_HW_RT_ONLY) return;
@@ -5046,13 +4789,22 @@ static void kernel(__unsafe_unretained ExecMetal *d, id<MTLComputePipelineState>
 static id<MTLBuffer> buffer(__unsafe_unretained ExecMetal *d, uint64_t va, uint64_t bytes, uint64_t *at) { return (__bridge id<MTLBuffer>)memGpuBuffer(d->mem, va, bytes, at); }
 static id<MTL4ComputeCommandEncoder> need_stage(__unsafe_unretained ExecMetal *d, MTLStages stage);
 static void point(__unsafe_unretained ExecMetal *d);
-#include "exec_as_check.inc"
-#include "exec_mark_look.inc"
+static int ml_read(Mem *m, uint64_t va, void *out, uint64_t bytes) {
+  uint8_t *o = out;
+  while (bytes) {
+    const uint64_t at = va & (MEM_PAGE - 1ull), n = MEM_PAGE - at < bytes ? MEM_PAGE - at : bytes;
+    const uint32_t p = va >= 0x1000ull && va >= MEM_LO && va < MEM_HI ? memGpuPageAt(m, va) : MEM_NONE;
+    const uint8_t *b = p == MEM_NONE ? NULL : memPagePin(m, p);
+    if (!b) return 0;
+    memcpy(o, b + at, (size_t)n); memPageUnpin(m, p);
+    o += n; va += n; bytes -= n;
+  }
+  return 1;
+}
 #include "exec_hang_names.inc"
 #include "exec_hang_marks.inc"
 static void sn_ended(uint32_t *status, uint64_t ticket);   // exec_size_net.inc
-#include "exec_mark_save.inc"
-// R85-4: [BAR_OPT] (XNATIVE_BAR_VIS_MODE != 0). Counts are run totals (frames=1).
+// [BAR_OPT] (XNATIVE_BAR_VIS_MODE != 0). Counts are run totals (frames=1).
 static void bar_vis_ad_log(const char *tag, uint64_t frame_opt) {
 #define AD_H(s) ((unsigned long long)__atomic_load_n(&g_bar_opt.ad_hit[s], __ATOMIC_RELAXED))
 #define AD_S(s) ((unsigned long long)__atomic_load_n(&g_bar_opt.ad_set[s], __ATOMIC_RELAXED))
@@ -5093,7 +4845,7 @@ static void bar_opt_report(void) {
   const uint64_t nf = 1u;
 #define BO(f) ((unsigned long long)__atomic_load_n(&g_bar_opt.f, __ATOMIC_RELAXED))
   unsigned long long base_vis = BO(dec[XN_BV_KEEP_BASE]) + BO(dec[XN_BV_DOWNGRADE]) + BO(dec[XN_BV_KEEP_EXPLICIT]) + BO(dec[XN_BV_KEEP_CLASS]);
-  fprintf(stderr, "[BAR_OPT] mode=%u coalesce=0(none: no provably-redundant class, R85-4) frames=%llu base_vis=%llu base_dev=%llu"
+  fprintf(stderr, "[BAR_OPT] mode=%u coalesce=0 frames=%llu base_vis=%llu base_dev=%llu"
           " downgraded_alias_to_dev=%llu kept_alias_base=%llu kept_alias_explicit=%llu kept_alias_render_blit=%llu coalesced_skipped=0"
           " | ke(kind=%llu xa=%llu rs=%llu as=%llu ad=%llu sl=%llu)"
           " | per_frame: downgraded=%.1f kept_base=%.1f kept_explicit=%.1f kept_render_blit=%.1f\n",
@@ -5131,11 +4883,11 @@ static void bar_war_report(void) {
 #undef BW
   fflush(stderr);
 }
-// ---- R85-5 (P3): merged conversions and their [CONV_MERGE] exit line.
+// merged conversions and their [CONV_MERGE] exit line.
 // Run totals over upload runs (t_jobs_live, guest->twin). waves: upload runs (one compute wave, one Dispatch->Blit
 // barrier, one blit wave each). blits_in: one per job (what 0d88d605 issues); blits_out: what was issued.
 // barriers_saved: runs the 1x scratch cap would have split inside a 2x run (one pre-blit barrier each; a lower bound).
-// R86-16A-2: an upload run's merge groups are keyed by (texture, level,
+// an upload run's merge groups are keyed by (texture, level
 // slice, plane) instead of only the previous job's (execConvMergeKeyed); keyed_joins: members that joined a non-adjacent group.
 static struct {
   uint64_t batches, waves, jobs_in, jobs_merged, groups, blits_in, blits_out, direct, barriers_saved;
@@ -5158,7 +4910,7 @@ static void conv_merge_report(void) {
 #undef CM
   fflush(stderr);
 }
-// R85-9 (from R85-8a): the async present2 (MetalFX FG) command buffer's GPU time, read from its existing commit
+// the async present2 (MetalFX FG) command buffer's GPU time, read from its existing commit
 // feedback (no GPU work). The last XN_P2_GPU_RING samples give the median; mean / max cover every sample.
 enum { XN_P2_GPU_RING = 4096u };
 static struct { uint64_t n, sum_ns, max_ns; uint64_t ring[XN_P2_GPU_RING]; } g_p2gpu;
@@ -5188,7 +4940,7 @@ static void fg_p2_gpu_report(void) {
   free(v);
   fflush(stderr);
 }
-// R85-10 (audit 4.4, Lever C probe; always on, no GPU work): hw0 CPU starvation. Per hw0 ticket (in hw0 commit
+// hw0 CPU starvation. Per hw0 ticket (in hw0 commit
 // order), the time hw0 sat idle after its previous ticket's GPU end before the CPU committed this one:
 // max(0, min(commit, gpu_start) - prev_gpu_end), with commit taken just before the ticket's first command buffer is
 // committed and the GPU times from the existing commit feedback (all its hw0 command buffers: prefix, FSR4 producer,
@@ -5198,14 +4950,14 @@ enum { XN_STARVE_RING = 65536u, XN_STARVE_TICKET_NS = 50000u };
 static pthread_mutex_t g_starve_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_starve_seq;   // hw0 commits (exec thread)
 static struct {
-  ExecStarveChain chain;   // W20-A (Item 0b): preserves last_end across in-order empty (ge == 0.0) tickets
+  ExecStarveChain chain;   // preserves last_end across in-order empty (ge == 0.0) tickets
   uint64_t cur_frame, cur_ns, cur_guest_ns, cur_qwait_ns, cur_idle_ns, cur_enc_ns, cur_sched_ns,
            cur_sched_pure_ns, cur_hw_dep_ns;
   int cur_any;
   uint64_t frames, sum_ns, sum_guest_ns, sum_qwait_ns, sum_idle_ns, sum_enc_ns, sum_sched_ns,
            sum_sched_pure_ns, sum_hw_dep_ns;
   uint64_t starved_tickets, gap_tickets, sched_pure_tickets, hw_dep_tickets;
-  // W26-C (A0): sum_hw_dep_ns by the peer that finished last, the tickets each held up, and the tickets whose peer had
+  // sum_hw_dep_ns by the peer that finished last, the tickets each held up, and the tickets whose peer had
   // no completion time on record (their metal_sched stays in the pure bucket).
   uint64_t dep_src_ns[EXEC_HW_QUEUES], dep_src_tickets[EXEC_HW_QUEUES], dep_unknown_tickets;
   uint64_t exec_cpu_3d_ns, exec_cpu_3d_frames;
@@ -5220,11 +4972,11 @@ static struct {
   uint64_t ring_f3d[XN_STARVE_RING], ring_split[EXEC_START_N][XN_STARVE_RING];
   uint64_t cur_none, ring_none[XN_STARVE_RING];   // early_ns[1] by frame
 } g_starve;
-// W26-C (A1): cross-HW waits hw_emit_waits_ex put on a queue / skipped because the peer's work had landed.
+// cross-HW waits hw_emit_waits_ex put on a queue / skipped because the peer's work had landed.
 static _Atomic uint64_t g_hw_wait_emitted, g_hw_wait_elided;
 static void starve_push_locked(void) {
   if (!g_starve.cur_any) return;
-  if (__builtin_expect(g_xn_stall_on, 0) && g_starve.cur_ns + g_starve.cur_sched_ns >= 10000000ull)   // W28
+  if (__builtin_expect(g_xn_stall_on, 0) && g_starve.cur_ns + g_starve.cur_sched_ns >= 10000000ull)
     fprintf(stderr, "[STARVE_F f3d=%llu] starve=%.1f guest_late=%.1f queue_wait=%.1f open_idle=%.1f encode_late=%.1f "
             "sched_pure=%.1f hw_dep=%.1f\n", (unsigned long long)g_starve.cur_frame, (double)g_starve.cur_ns / 1e6,
             (double)g_starve.cur_guest_ns / 1e6, (double)g_starve.cur_qwait_ns / 1e6, (double)g_starve.cur_idle_ns / 1e6,
@@ -5253,7 +5005,7 @@ static void starve_note_exec_cpu(uint64_t delta_ns, uint64_t delta_frames) {
   g_starve.exec_cpu_3d_frames += delta_frames;
   pthread_mutex_unlock(&g_starve_mu);
 }
-// W26-C (A0): peer_done[src] is when the peer ticket this one waited for completed (0: no wait on src; UINT64_MAX: its
+// peer_done[src] is when the peer ticket this one waited for completed (0: no wait on src; UINT64_MAX: its
 // completion time is not on record). metal_sched runs from max(commit, hw0 free) to the GPU start, so the part a peer
 // accounts for is its completion past that same instant, never more than metal_sched; the rest is Metal's own. Waits run
 // concurrently from there, so the last peer to finish is the one that held the ticket. done_ns is feedback time: a
@@ -5273,7 +5025,7 @@ static void starve_note(uint64_t seq, uint64_t frame, uint64_t submit_ns, uint64
     g_starve.cur_any = 1; g_starve.cur_ns += ns; g_starve.sum_ns += ns;
     if (has_hw_dep) g_starve.hw_dep_tickets++; else g_starve.sched_pure_tickets++;
     if (ns >= XN_STARVE_TICKET_NS) g_starve.starved_tickets++;
-    // W19-B + W20-A (Item 0b) + W21-A: accumulate all attribution buckets unconditionally for every hw0
+    // (Item 0b) + : accumulate all attribution buckets unconditionally for every hw0
     // ticket with total_gap_ns > 0; split metal_sched into pure Metal scheduling vs cross-HW dep waits.
     if (a.total_gap_ns > 0u) {
       g_starve.cur_guest_ns += a.guest_late_ns; g_starve.sum_guest_ns += a.guest_late_ns;
@@ -5498,7 +5250,7 @@ static void starve_report(uint64_t exec_cpu_fallback_ns) {
           (unsigned)(XN_STARVE_TICKET_NS / 1000u));
   start_split_report();
   stage_frames_report();
-  {   // Wave W22-A1/A2/A3: the msc_bind_stage memo, right after [EXEC_STARVE], then the descriptor decode cache
+  {   // A3: the msc_bind_stage memo, right after [EXEC_STARVE], then the descriptor decode cache
     char ml[2048];
     msc_memo_print(cpu_f);
     if (execNbDcFormat(&g_desc_cache_stats, atomic_load_explicit(&g_desc_cache_mode, memory_order_relaxed),
@@ -5508,7 +5260,7 @@ static void starve_report(uint64_t exec_cpu_fallback_ns) {
   free(v);
   fflush(stderr);
 }
-// Wave W17-C: hoist pure `d->over` clamp across attachment-only
+// hoist pure `d->over` clamp across attachment-only
 // render passes separated by render/private-tex barriers, and allow Step 2 merge across vacuous BUFFER_ONLY barriers.
 static uint64_t g_clamp_hoist_ro_bar_hits = 0u;
 static uint64_t g_clamp_hoist_ro_bar_passes = 0u;
@@ -5561,23 +5313,23 @@ static void clamp_hoist_report(void) {
           (unsigned long long)__atomic_load_n(&g_ch_rej_no_over, __ATOMIC_RELAXED),
           (unsigned long long)__atomic_load_n(&g_ch_rej_prog, __ATOMIC_RELAXED));
 }
-static void r85_exit_reports(__unsafe_unretained ExecMetal *d) {
+static void report_exit_counters(__unsafe_unretained ExecMetal *d) {
   static int done = 0;
   if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
   bar_opt_report();
-  bar_war_report();      // R86-71A
-  bar_defer_report();    // R86-13
+  bar_war_report();
+  bar_defer_report();
   fw_report();
   conv_merge_report();
   cull_ovl_report();
-  rp_keep_report();   // R86-51
-  clamp_hoist_report(); // Wave W17-C
+  rp_keep_report();
+  clamp_hoist_report();
   run_labels_report();
   chain_report();
   fg_p2_gpu_report();
   starve_report((d && d->e) ? execCpuNs(d->e) : 0ull);
 }
-// MC2-LIVEEXEC step 3 (D-LEAD-I1-BLIT): a guest->twin job's source. GPU_CONV_SRC_GUEST: guest memory now (memGpuAddr /
+// a guest->twin job's source. GPU_CONV_SRC_GUEST: guest memory now (memGpuAddr
 // memGpuBuffer, every old path). GPU_CONV_SRC_LANE_IMAGE: the current item's lane image holding all of [va, va + bytes)
 // (the guest read happened once, at the lane blit); none, or a twin->guest job: 0 / nil (the job is refused).
 static const LaneImg *lane_img(__unsafe_unretained ExecMetal *d, const ExecConvert *x) {
@@ -5588,7 +5340,7 @@ static const LaneImg *lane_img(__unsafe_unretained ExecMetal *d, const ExecConve
   }
   return NULL;
 }
-// MC2-LIVEEXEC export step: a diff export job (twin->guest, src_kind LANE_IMAGE/PARTIAL) converts into its after
+// export step: a diff export job (twin->guest, src_kind LANE_IMAGE/PARTIAL) converts into its after
 // scratch (t_export_jobs), never into guest memory; matched by value (t_jobs may copy the jobs).
 static const ExpJob *exp_job(__unsafe_unretained ExecMetal *d, const ExecConvert *x) {
   if (!x->to_title || x->src_kind == GPU_CONV_SRC_GUEST) return NULL;
@@ -5601,7 +5353,7 @@ static uint64_t conv_src_gpu(__unsafe_unretained ExecMetal *d, const ExecConvert
   const LaneImg *l = lane_img(d, x);
   return l ? l->p.gpu + (x->va - l->va) : 0;
 }
-// Wave W12-B: When XNATIVE_MEM_DECOUPLE=1 and an upload's guest source contains any host-only / RO-demoted page,
+// When XNATIVE_MEM_DECOUPLE=1 and an upload's guest source contains any host-only / RO-demoted page
 // stage [x->va, x->va + x->bytes) through the ticket's transient upload ring via memPagePin so tex_convert_batch
 // and direct blits read exact guest bytes without re-promoting demoted RO pages into permanent MTLHeaps.
 static int conv_stage_host_upload(__unsafe_unretained ExecMetal *d, const ExecConvert *x, Piece *out_staged) {
@@ -5683,11 +5435,11 @@ typedef struct {
   uint32_t last_disp_pipe, last_disp_xyz[3], last_disp_ind;
   uint32_t last_draw_pipe, last_draw_mesh, last_draw_ind, last_draw_cnt[3];
   uint32_t last_copy_kind, last_copy_fa, last_copy_fb, last_copy_sz[3];
-  // R86-9 I1: commit-time breadcrumbs (enqueue_ticket_dependencies): the HW
+  // I1: commit-time breadcrumbs (enqueue_ticket_dependencies): the HW
   // queue, whether a guest-mapping edit wait was due, FSR4 segments.
   uint8_t hw, mem_edit;
   uint16_t fsr4;
-  // R86-14 (P0): CPU-only forward-progress crumbs (no GPU work, no encoder, no barrier). Queue-level waits this
+  // CPU-only forward-progress crumbs (no GPU work, no encoder, no barrier). Queue-level waits this
   // ticket's commit emitted (event value per source hw queue, p2done, the mem edit ticket, the FSR4 ready value), the
   // hw event value its commit signals, when it was committed / completed (CLOCK_UPTIME_RAW ns), its GPU time, its
   // command buffer count (main + prefix + FSR4 producer/neural pairs) and AS build groups.
@@ -5736,7 +5488,7 @@ static size_t t_diag(void *self, uint64_t ticket, char *out, size_t max) {
   ExecMetal *dm = (__bridge ExecMetal *)self;
   TicketDiag *td = &g_tdiag[ticket & (EXEC_FLIGHT - 1)];
   if (td->ticket != ticket) return (size_t)snprintf(out, max, "ring-overwritten (slot has t=%llu)", (unsigned long long)td->ticket);
-  // R86-14 (P0): the forward-progress crumb first (state, waits vs their events' current values, ages), then the ops.
+  // the forward-progress crumb first (state, waits vs their events' current values, ages), then the ops.
   const size_t c0 = (dm && max) ? td_crumb(dm, td, out, max) : 0;
   if (c0 + 1 >= max) return c0;   // full
   out += c0; max -= c0;
@@ -5750,7 +5502,7 @@ static size_t t_diag(void *self, uint64_t ticket, char *out, size_t max) {
   if (n > 0 && (size_t)n < max) n += (int)hm_say(ticket, out + n, max - (size_t)n);   // exec_hang_marks.inc
   return (n > 0 ? (size_t)n : 0u) + c0;
 }
-// R86-14 (P0): one ticket's forward-progress crumb (CPU reads only: shared-event signaledValue, atomics).
+// one ticket's forward-progress crumb (CPU reads only: shared-event signaledValue, atomics).
 static size_t td_crumb(__unsafe_unretained ExecMetal *d, const TicketDiag *td, char *out, size_t max) {
   size_t n = 0;
 #define TC(...) do { if (n < max) { int w_ = snprintf(out + n, max - n, __VA_ARGS__); if (w_ > 0) n += (size_t)w_; } } while (0)
@@ -5815,7 +5567,7 @@ static void hw_reset_barriers_ex(ExecQueueState *st, BOOL has_as) {
   st->encAliasDirtyForDisp = 0;
   st->encAliasDirtyForBlit = 0;
   st->encAliasDirtyForRender = 0;
-  st->prevAliasDirtyForDisp = all_s; // R86-85A: per-domain alias-dirty masks; history unknown after reset
+  st->prevAliasDirtyForDisp = all_s; // per-domain alias-dirty masks; history unknown after reset
   st->prevAliasDirtyForBlit = all_s;
   st->prevAliasDirtyForGeom = all_s;
   st->prevAliasDirtyForFrag = all_s;
@@ -5826,7 +5578,7 @@ static void hw_reset_barriers_ex(ExecQueueState *st, BOOL has_as) {
   st->prevAliasSrcBlit = (uint16_t)(1u << XN_BV_AD_RESET);
   st->prevAliasSrcGeom = (uint16_t)(1u << XN_BV_AD_RESET);
   st->prevAliasSrcFrag = (uint16_t)(1u << XN_BV_AD_RESET);
-  st->slEncDirtyForDisp = 0;       // R86-82A / R86-90A: per-consumer SL dirty masks; history unknown after reset
+  st->slEncDirtyForDisp = 0;       // per-consumer SL dirty masks; history unknown after reset
   st->slEncDirtyForBlit = 0;
   st->slEncDirtyForRender = 0;
   st->slPrevDirtyForDisp = all_s;
@@ -5857,7 +5609,6 @@ static void hw_reset_barriers_ex(ExecQueueState *st, BOOL has_as) {
   st->pendingForDisp = all_s;
   st->pendingForBlit = all_s;
   st->nRtWritten = 0;
-  xnRtAliasTrackReset(&st->rtaTrack);
 }
 // The queue's state was reset, everybody waits for everything: that is the mark for all it is ordered behind.
 static void hw_marked_all(__unsafe_unretained ExecHwQueue *hq) {
@@ -5897,7 +5648,7 @@ static void hw_load_state(__unsafe_unretained ExecMetal *d, uint32_t h) {
   d->scopedDispX = 0;
   d->dirtyForGeom = st->dirtyForGeom;
   d->dirtyForFrag = st->dirtyForFrag;
-  xn_rk_render_unknown(&d->rk);   // R86-51: another queue state's render producers
+  xn_rk_render_unknown(&d->rk);   // another queue state's render producers
   d->prevDirtyForDisp = st->prevDirtyForDisp;
   d->prevDirtyForBlit = st->prevDirtyForBlit;
   d->renderBufDirtyForDisp = st->renderBufDirtyForDisp;
@@ -5924,13 +5675,11 @@ static void hw_load_state(__unsafe_unretained ExecMetal *d, uint32_t h) {
   d->pendingForBlit = st->pendingForBlit;
   d->nRtWritten = st->nRtWritten;
   if (st->nRtWritten) memcpy(d->rtWritten, st->rtWritten, st->nRtWritten * sizeof(uint32_t));
-  d->rtaSeenShareGen = st->rtaSeenShareGen;
-  d->rtaTrack = st->rtaTrack;
 }
 static void hw_save_state(__unsafe_unretained ExecMetal *d) {
   d->encOpSeq++;
   execTjChainReset(d->tjChain);
-  co_fold(d); // R85-9: deferred requests never cross a ticket (t_ops already folded them)
+  co_fold(d); // deferred requests never cross a ticket (t_ops already folded them)
   ExecQueueState *st = &d->hw[d->curHw]->state;
   memcpy(d->hw[d->curHw]->marked_ev, d->peerMark, sizeof d->peerMark);   // the marks are in what is saved here
   if (__builtin_expect(d->co.mode != 0u, 0)) { xn_co_save(&d->co, &st->coU, &st->coOwed); st->coValid = YES; }
@@ -5980,14 +5729,12 @@ static void hw_save_state(__unsafe_unretained ExecMetal *d) {
   // Cross-ticket requests lose their mapping and WAR-only proofs.
   st->pendingForGeom = d->pendingForGeom | d->scopedGeom | d->warGeom;
   st->pendingForFrag = d->pendingForFrag | d->scopedFrag | d->warFrag;
-  st->rtaSeenShareGen = d->rtaSeenShareGen;
-  st->rtaTrack = d->rtaTrack;
   st->pendingForDisp = d->pendingForDisp | d->scopedDisp | d->warDisp;
   st->pendingForBlit = d->pendingForBlit | d->warBlit;
   st->nRtWritten = d->nRtWritten;
   if (d->nRtWritten) memcpy(st->rtWritten, d->rtWritten, d->nRtWritten * sizeof(uint32_t));
 }
-// R86-78A: raise a P2 event (p2StartEvent / p2DoneEvent) on error, abandonment, recovery, or
+// raise a P2 event (p2StartEvent / p2DoneEvent) on error, abandonment, recovery, or
 // teardown (GPU-private MTLEvent).
 // Uses dedicated Metal 3 kick queue `p2KickQueue` (never blocked behind hw0 or p2Queue), with fallback to `recovery`.
 static int p2_event_raise(__unsafe_unretained ExecMetal *d, id<MTLEvent> ev, uint64_t want) {
@@ -6009,7 +5756,7 @@ static int p2_event_raise(__unsafe_unretained ExecMetal *d, id<MTLEvent> ev, uin
   return (d && d->recovery) ? (int)execRecoverWait(d->recovery, ev, want) : 0;
 }
 
-// R86-78A: strictly conservative host check for whether all P2 work through `want` has completed on GPU.
+// strictly conservative host check for whether all P2 work through `want` has completed on GPU.
 // p2DoneEvent is a GPU-private MTLEvent: reads the contiguous MTL4CommitFeedback watermark
 // `p2DoneCompleted` (<= actual GPU event value, so returning YES is 100% sound for wait-elision).
 static inline BOOL p2_done_reached(__unsafe_unretained ExecMetal *d, uint64_t want) {
@@ -6023,7 +5770,7 @@ static inline BOOL p2_work_ended(__unsafe_unretained ExecMetal *d, uint64_t want
 }
 static void p2_retire_drain(__unsafe_unretained ExecMetal *d);
 
-// R86-78A: record completion (normal, error, or abandon) of P2 `dval`, advance the contiguous watermark, wake
+// record completion (normal, error, or abandon) of P2 `dval`, advance the contiguous watermark, wake
 // any CPU waiters, and raise `p2DoneEvent` on the GPU once all earlier P2s have completed if `need_gpu_raise`.
 static void p2_done_note(ExecMetal *d, uint64_t dval, BOOL need_gpu_raise) {
   if (!d || !dval) return;
@@ -6039,7 +5786,7 @@ static void p2_done_note(ExecMetal *d, uint64_t dval, BOOL need_gpu_raise) {
     dispatch_async(d->finishQ, ^{ p2_retire_drain(d); });
 }
 
-// R86-78A: CPU wait for all P2 work through `want` to complete.
+// CPU wait for all P2 work through `want` to complete.
 static BOOL p2_done_wait_cpu(__unsafe_unretained ExecMetal *d, uint64_t want, uint32_t timeout_ms) {
   if (p2_done_reached(d, want)) return YES;
   const uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)timeout_ms * 1000000ull;
@@ -6106,13 +5853,10 @@ static void recover_note_success(__unsafe_unretained ExecMetal *d, uint32_t q, u
   xnMtl4RecoverOnSuccess(&d->rec, q, gen);
   os_unfair_lock_unlock(&d->recLock);
 }
-// Completion handler of ticket t, committed on hw[q] at generation gen, that the GPU failed. part: index of the
-// primary error in {prefix, fsr4.prod, fsr4.neural, main}. YES: recovered (the caller ends t RECOVERED); NO: the
-// device is lost.
+// Recover the queue from the first error in the prefix or main command buffer.
 static BOOL recover_on_ticket_error(__unsafe_unretained ExecMetal *d, uint32_t q, uint32_t gen, uint64_t t, NSError *err, int part,
                                     NSString *text) {
-  // fsr4.neural is a command buffer of the Metal 3 FSR4 queue: replacing hw[q] cannot recover it.
-  const XnMtl4ErrKind kind = part == 2 ? XN_MTL4_ERR_FATAL : xnMtl4OnlyVictim(text.UTF8String) ? XN_MTL4_ERR_VICTIM : recover_classify(err);
+  const XnMtl4ErrKind kind = xnMtl4OnlyVictim(text.UTF8String) ? XN_MTL4_ERR_VICTIM : recover_classify(err);
   const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   uint64_t raise_hw = 0, raise_p2 = 0, coalesced = 0, attempts = 0;
   uint32_t cur_gen = 0;
@@ -6137,10 +5881,10 @@ static BOOL recover_on_ticket_error(__unsafe_unretained ExecMetal *d, uint32_t q
   os_unfair_lock_unlock(&d->recLock);
   if (raise_hw) (void)execRecoverWait(d->recovery, d->hw[q]->event, raise_hw);
   if (raise_p2) (void)p2_event_raise(d, d->p2StartEvent, raise_p2);
-  static const char *const pn[] = {"prefix", "fsr4.prod", "fsr4.neural", "main"};
+  static const char *const pn[] = {"prefix", "main"};
   if (act != XN_MTL4_ACT_COALESCED || coalesced <= kRecLogCoalesced)
     fprintf(stderr, "[MTL4_RECOVER] ticket=%llu hw%u gen=%u/%u err=%s part=%s act=%s attempts=%llu/%u raised(hw=%llu p2=%llu)%s\n",
-            (unsigned long long)t, q, gen, cur_gen, xnMtl4ErrKindName(kind), (part >= 0 && part < 4) ? pn[part] : "?",
+            (unsigned long long)t, q, gen, cur_gen, xnMtl4ErrKindName(kind), (part >= 0 && part < 2) ? pn[part] : "?",
             xnMtl4ActName(act), (unsigned long long)attempts, (unsigned)XN_MTL4_RECOVER_TOTAL_MAX,
             (unsigned long long)raise_hw, (unsigned long long)raise_p2,
             act == XN_MTL4_ACT_FATAL_STORM ? " STORM: fail closed (device-lost)" :
@@ -6178,7 +5922,7 @@ static BOOL recover_swap_queue(__unsafe_unretained ExecMetal *d, uint32_t q, uin
   const double drain_ms = (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6;
   // 2. Check whether the old queue's page-table edits landed: each batch is followed by a signal on a shared event
   // (mem's for hw0's buffer mappings). On a banned hw0 (SubmissionsIgnored),
-  // queued memGpuSubmit edits may never execute; R86-71C replays them in FIFO ticket order onto the replacement queue
+  // queued memGpuSubmit edits may never execute; replays them in FIFO ticket order onto the replacement queue
   // below rather than failing closed immediately.
   uint32_t mem_replay_mask = XN_MTL4_REPLAY_NONE;
   MemExitGate pk = {0};
@@ -6280,7 +6024,7 @@ static BOOL recover_swap_queue(__unsafe_unretained ExecMetal *d, uint32_t q, uin
     os_unfair_lock_lock(&d->hw0ContigLock);
     xnHw0ContigResetAfterRecovery(&d->hw0Contig);
     os_unfair_lock_unlock(&d->hw0ContigLock);
-  } else if (q < EXEC_HW_QUEUES) {   // W26-C
+  } else if (q < EXEC_HW_QUEUES) {
     os_unfair_lock_lock(&d->hw0ContigLock);
     xnHw0ContigResetAfterRecovery(&d->peerContig[q - 1u]);
     os_unfair_lock_unlock(&d->hw0ContigLock);
@@ -6335,7 +6079,7 @@ static void recover_print_summary(__unsafe_unretained ExecMetal *d) {
           (unsigned long long)r.fatal_tripped, (unsigned long long)r.events_raised, r.gen[0], r.gen[1], r.gen[2],
           r.tripped, (unsigned long)d->retiredQueues.count);
 }
-// R86-10 ([PASS_PROF_QOP]): queue-level ops PASS_PROF_T cannot see (updateTextureMappings, updateBufferMappings via
+// queue-level ops PASS_PROF_T cannot see (updateTextureMappings, updateBufferMappings via
 // memGpuSubmit, residency-set commits, waitForEvent), one line each with the host span (CACurrentMediaTime: the
 // GPUStartTime base of PASS_PROF_T's gpu_s / gpu_e) of the call that enqueues it on queue hw. A wait line names the
 // event and value; its span is the enqueue, not the GPU-side block. Only for PASS_PROF tickets (callers test
@@ -6358,7 +6102,7 @@ static void qop_emit(uint64_t frame, uint64_t gen, uint64_t t, uint32_t hw, cons
 #define QOP_D(d, op, t0, n, ev, val) do { if (__builtin_expect((d)->qopOn, 0)) \
     qop_emit((d)->qopFrame, (d)->qopGen, (d)->qopTicket, (d)->qopHw, (op), (t0), CACurrentMediaTime(), (n), (ev), (val)); } while (0)
 typedef struct { int bad; uint32_t src; uint64_t want, sig; } HwWaitFault;
-// Wave W26-C (A1): has everything a queue wait for hw[src]->event >= want would order already landed? `cur` is what the
+// has everything a queue wait for hw[src]->event >= want would order already landed? `cur` is what the
 // waiting queue is ordered after today (its waited_ev[src]). The event is signaled after ALL work the source queue was
 // given before it, while a ticket's commit feedback covers that ticket's own command buffers only, so the newest
 // completed ticket (crumbHwDone, which also moves on failed tickets) is not enough. Required, each read on the CPU
@@ -6430,7 +6174,7 @@ static void hw_emit_waits(__unsafe_unretained ExecMetal *d, uint32_t dst_hw, con
   (void)hw_emit_waits_ex(d, dst_hw, wait_ev, NULL, NULL);
 }
 static void t_sync_hw(void *self, uint32_t dst_hw, const uint64_t wait_ev[EXEC_HW_QUEUES]) { D; @autoreleasepool {
-  if (d->rkEnc) rk_close(d, XN_RK_W_OTHER);   // R86-51: a cross-queue sync point
+  if (d->rkEnc) rk_close(d, XN_RK_W_OTHER);   // a cross-queue sync point
   uint64_t em[EXEC_HW_QUEUES];
   if (hw_emit_waits_ex(d, dst_hw, wait_ev, NULL, em) > 0 && dst_hw == 0u) {
     d->pendingStarveHw0Dep = 1u;
@@ -6541,7 +6285,7 @@ static void t_wake_shutdown(void *self) {
   [d->presentCond broadcast];
   [d->presentCond unlock];
 }
-// R86-56 [P2_WAIT]: exec-thread present2 waits. kind: cond = t_wait_present2 found no free slot (the display still
+// [P2_WAIT]: exec-thread present2 waits. kind: cond = t_wait_present2 found no free slot (the display still
 // holds all EXEC_PRESENTS2), slot = the same inside t_present2_async, reuse = the slot's previous P2 GPU work was not
 // done, syncfb = the async path was refused and the exec thread waited for every queued P2. XNATIVE_GAP_DIAG adds one
 // [P2_WAIT_EV] line per wait >= its threshold on the PASS_PROF clock.
@@ -6561,11 +6305,11 @@ static void p2_wait_note(__unsafe_unretained ExecMetal *d, int kind, uint64_t t0
             (double)ns * 1e-6);
   }
 }
-// R86-56 [PASS_PROF_P2_SUB] (XNATIVE_PASS_PROF only): Relaxed encoder timestamps per present2 slot: 0 first compute
+// [PASS_PROF_P2_SUB] (XNATIVE_PASS_PROF only): Relaxed encoder timestamps per present2 slot: 0 first compute
 // encoder begin (ce0: the fg_src -> sc_cur copy), 1 ce0 end, 2 the guard / composite encoder begin (after the
 // MetalFX FrameInterpolator's fence), 3 its end. 1 -> 2 brackets the FrameInterpolator (plus fence latency).
 enum { kP2SubTs = 4 };
-// R86-58: comp2d_pair args (XnCompPairArgs, 48 B) in the per-slot args buffer.
+// comp2d_pair args (XnCompPairArgs, 48 B) in the per-slot args buffer.
 enum { kP2PairArgsOff = 384 };
 static id<MTL4CounterHeap> p2_sub_heap(__unsafe_unretained ExecMetal *d) {
   if (!d->p2SubHeap) {
@@ -6576,7 +6320,7 @@ static id<MTL4CounterHeap> p2_sub_heap(__unsafe_unretained ExecMetal *d) {
   }
   return d->p2SubHeap;
 }
-// R86-56 [PASS_PROF_P2_SUB]: the P2's encoder timestamps (kP2SubTs; absent ones print -1) on the GPU clock, plus the
+// [PASS_PROF_P2_SUB]: the P2's encoder timestamps (kP2SubTs; absent ones print -1) on the GPU clock, plus the
 // command buffer's own GPUStartTime / GPUEndTime span for reference.
 static void p2_sub_ts(__unsafe_unretained ExecMetal *d, id<MTL4CounterHeap> heap, int slot, uint32_t mask, double ts[kP2SubTs]) {
   const double freq = d->frequency ? (double)d->frequency : 1.0;
@@ -6610,11 +6354,11 @@ static void p2_wait_report(__unsafe_unretained ExecMetal *d, uint64_t commits) {
           P2L(p2Fused), P2L(p2Unfused), P2L(p2CondWaitN), P2MS(p2CondWaitNs), P2L(p2SlotWaitN), P2MS(p2SlotWaitNs),
           P2L(p2ReuseWaitN), P2MS(p2ReuseWaitNs), P2L(p2SyncFbN), P2L(p2SyncFbWaitN), P2MS(p2SyncFbWaitNs), P2L(p2HwWaitN),
           P2L(p2Dropped));
-  fprintf(stderr, "[P2_TILED] tiled=%d paired=%llu paired_fast=%llu\n", 1, P2L(p2Paired), P2L(p2PairedFast));
+  fprintf(stderr, "[P2_TILED] tiled=%d paired=%llu paired_fast=%llu\n", 0, P2L(p2Paired), P2L(p2PairedFast));
 #undef P2L
 #undef P2MS
 }
-// ---- R86-60D: XNATIVE_P2_TIMELINE (exec_p2_sched.h) ----
+// XNATIVE_P2_TIMELINE (exec_p2_sched.h)
 static int p2_tl_on(void) {
   static int v = -1;
   if (v < 0) { const char *e = getenv("XNATIVE_P2_TIMELINE"); v = (e && *e) ? (atoi(e) != 0) : 0; }
@@ -6684,7 +6428,7 @@ static int t_wait_present2(void *self, uint32_t flags) { D; @autoreleasepool {
   static const uint64_t kMaxPresentWaitNs = 500000000ull; // 500 ms bounded wait before counted drop
   uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + kMaxPresentWaitNs;
   int ready = 0;
-  uint64_t wait_t0 = 0u;   // R86-56 [P2_WAIT] present_cond_wait: first time no present2 slot was free
+  uint64_t wait_t0 = 0u;   // [P2_WAIT] present_cond_wait: first time no present2 slot was free
   [d->presentCond lock];
   for (;;) {
     if (!d->presentSink) break;
@@ -6741,9 +6485,9 @@ static int t_take_global_sync(void *self) {
   return had;
 }
 static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, const uint64_t wait_ev[EXEC_HW_QUEUES]);
-// R86-19b-1 / R86-68C: XNATIVE_MSC_R32_ATOMIC_FIX (default 1, 0 reverts) & XNATIVE_MSC_ATOM_PARITY (explicit override,
+// XNATIVE_MSC_R32_ATOMIC_FIX (default 1, 0 reverts) & XNATIVE_MSC_ATOM_PARITY (explicit override
 // read once). Explicit XNATIVE_MSC_ATOM_PARITY always wins (0 = native R32Uint+ShaderAtomic only; 1 = same as 0 since
-// R86-20b-1 retired RG32 parity; 2 = writable R8Uint parity). When XNATIVE_MSC_ATOM_PARITY is unset,
+// retired RG32 parity; 2 = writable R8Uint parity). When XNATIVE_MSC_ATOM_PARITY is unset
 // XNATIVE_MSC_R32_ATOMIC_FIX=1 defaults parity to 2 (eliminating all R8Uint uav_atom PS fallbacks where legacy MSL and
 // MSC emit the identical 32-bit texture atomic AIR intrinsic on the same R8Uint usage=0x7 texture; Metal forbids
 // ShaderAtomic on R8Uint) and 0 reverts to mode 0. exec_msc_typeview.h xnMscAtomParityOk / xnMscAtomParityResolve.
@@ -6754,9 +6498,9 @@ _Static_assert(XN_PF_R8UINT == MTLPixelFormatR8Uint && XN_PF_R32UINT == MTLPixel
                XN_TU_SHADER_ATOMIC == MTLTextureUsageShaderAtomic, "exec_msc_typeview.h Metal constants");
 _Static_assert(XN_ABI_F_LEGACY_ONLY == DXIL_ABI_F_LEGACY_ONLY && XN_ATOM_U64 == DX_ATOM_U64 && DX_ATOM_U32 == 1u &&
                XN_ATOM_U32_ONLY == DX_ATOM_U32_ONLY &&
-               !(DXIL_ABI_CLASS_BASE_FLAGS & DXIL_ABI_F_LEGACY_ONLY), "exec_msc_typeview.h R86-20b-1 / R86-26 / R86-69 ABI mirrors");
-// R86-26: XNATIVE_MSC_ATOM64 (read once; default 1). 0: a DX_ATOM_U64 UAV (RWTexture2D<uint64_t>, native 64-bit texture
-// atomic) never binds on MSC; its draw / dispatch runs the legacy pipeline (reason 12), exactly the R86-20b-1 route, for a
+               !(DXIL_ABI_CLASS_BASE_FLAGS & DXIL_ABI_F_LEGACY_ONLY), "exec_msc_typeview.h ABI mirrors");
+// XNATIVE_MSC_ATOM64 (read once; default 1). 0: a DX_ATOM_U64 UAV (RWTexture2D<uint64_t>, native 64-bit texture
+// atomic) never binds on MSC; its draw / dispatch runs the legacy pipeline (reason 12), exactly the route, for a
 // clean MSC-vs-legacy A/B without touching any shader or cache key.
 static int msc_atom64_on(void) {
   static _Atomic int v = -1;
@@ -6768,7 +6512,7 @@ static int msc_atom64_on(void) {
   }
   return x;
 }
-// R86-60B: XNATIVE_MSC_ATOM64_SINK (read once; default 1). 0 restores R86-59B exactly: a DX_ATOM_U64 UAV whose legacy op
+// XNATIVE_MSC_ATOM64_SINK (read once; default 1). 0 restores exactly: a DX_ATOM_U64 UAV whose legacy op
 // is skipped (null slot, or a non-uint row such as the RG32Float row 4437) fails the draw over to legacy (reason 8).
 static int msc_atom64_sink_on(void) {
   static _Atomic int v = -1;
@@ -6781,7 +6525,7 @@ static int msc_atom64_sink_on(void) {
   return x;
 }
 _Static_assert(XN_SLOT_VCLS_SHIFT == NATIVE_SLOT_VCLS_SHIFT && XN_TT_2D == MTLTextureType2D,
-               "exec_msc_typeview.h R86-60B mirrors (legacy atom64 guard reads flags >> 12)");
+               "exec_msc_typeview.h mirrors (legacy atom64 guard reads flags >> 12)");
 static pthread_once_t g_msc_atom_parity_once = PTHREAD_ONCE_INIT;
 static int g_msc_atom_parity = 0;
 static int g_msc_r32_atomic_fix = 1;
@@ -6800,10 +6544,9 @@ static inline int msc_r32_atomic_fix_on(void) {
   pthread_once(&g_msc_atom_parity_once, msc_atom_parity_init);
   return g_msc_r32_atomic_fix;
 }
-// R86-24b (L5): the slot field (slot + 1, 0 = none) every gpuEnv of the encoding ticket carries in env.tag
+// the slot field (slot + 1, 0 = none) every gpuEnv of the encoding ticket carries in env.tag
 // (exec_msc_typeview.h xnEnvTag): a legacy (gpuc-MSL) shader of a slot-holding ticket marks the ticket's own slot row
 // (images.metal g_mark_slot) in addition to the global bitset (g_mark_uav), as an MSC dynamic store marks the slot.
-// R86-63E/G: unconditional (no XNATIVE_RB_INLINE / XNATIVE_RB_INL_LEGACY_SLOT switch any more).
 static inline uint32_t rb_env_slot1(__unsafe_unretained const ExecMetal *d) {
   const ExecFrame *f = d->f;
   if (!f || f->dirtySlot >= EXEC_RB_SLOTS || !d->uavDirtySlots) return 0u;
@@ -6832,7 +6575,7 @@ static void back_left_out(uint64_t t0, uint32_t pipe, uint32_t key32, const char
   const uint64_t n = BACKS(left_out, 1);
   if (n < 10) fprintf(stderr, "[NB_BACKS] left out %llu: pipeline %u key=%08x, %s; a conversion lies over its descriptor\n", (unsigned long long)n + 1, pipe, key32, why);
 }
-// R86-20b-1 (design §5.5): a legacy (gpuc-MSL) draw / dispatch of pipeline o, whose stage emits 64-bit (ulong) texture
+// a legacy (gpuc-MSL) draw / dispatch of pipeline o, whose stage emits 64-bit (ulong) texture
 // atomics, is about to run. Every static view slot the bind plan marks BIND_F_ATOMIC64 must name a view row whose
 // view is RG32Uint over RG32Uint storage with ShaderAtomic (exec_msc_typeview.h xnAtom64BackingOk; Metal only allows
 // ShaderAtomic on R32Uint/R32Sint/RG32Uint, NOT RG32Sint): otherwise the atomic_max would run on storage Metal cannot
@@ -6843,10 +6586,9 @@ static BOOL atom64_legacy_ok(__unsafe_unretained ExecMetal *d, const ExecObject 
                              const ExecStream *s, const ExecBindSlot *slots, uint32_t n) {
   if (!slots || !n || !d->rowMeta) return YES;
   const ExecNbCtx nbc = {
-    .mem = d->mem, .view_shadow = d->viewShadow, .views_live = d->mscLiveViews, .view_rows = d->c.view_rows,
+    .mem = d->mem, .view_shadow = d->viewShadow, .view_rows = d->c.view_rows,
     .samplers = d->mscLiveSamplers, .sampler_rows = d->c.sampler_rows, .alloc_upload = NULL, .alloc_ud = NULL,
-    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u, .variant_id = 0u,
-    .epoch = d->nbEpoch,
+    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u,
   };
   for (uint32_t k = 0; k < n; k++) {
     const ExecBindSlot *bs = &slots[k];
@@ -6884,7 +6626,7 @@ static BOOL atom64_legacy_ok(__unsafe_unretained ExecMetal *d, const ExecObject 
   }
   return YES;
 }
-// R86-6 (RB-1b): frame f's ticket wrote its UAV-dirty slot for the last time (completed, or never submitted). Its slot
+// frame f's ticket wrote its UAV-dirty slot for the last time (completed, or never submitted). Its slot
 // becomes reclaimable (spilled to the global bitset) if no drain frees it; gfxEnded's drain normally does.
 static void rb_slot_done(__unsafe_unretained ExecMetal *d, ExecFrame *f) {
   if (f && f->dirtySlot >= EXEC_RB_SLOTS && !f->slotTried) SL_INC(d, EXEC_SL_SLOT_NONE);
@@ -6894,7 +6636,7 @@ static void rb_slot_done(__unsafe_unretained ExecMetal *d, ExecFrame *f) {
   os_unfair_lock_unlock(&d->rbSlotLock);
   f->dirtySlot = EXEC_RB_NOSLOT;
 }
-// R86-63F: a ticket takes one of the
+// a ticket takes one of the
 // EXEC_RB_SLOTS UAV-dirty slots only before its first op that may write a bindless image (exec_rb_slot_op_needs), so
 // upload / conversion / copy / RT-only / read-only tickets hold none. One try per ticket: NOSLOT then is a genuine
 // overflow, and that ticket's marks go to the global bitset (drained and stamped with the committed bound, RB-1b-lite:
@@ -6910,15 +6652,15 @@ static void rb_slot_lazy(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
   os_unfair_lock_unlock(&d->rbSlotLock);
   SL_INC(d, f->dirtySlot < EXEC_RB_SLOTS ? EXEC_SL_SLOT_ACQ : EXEC_SL_SLOT_OVERFLOW);
 }
-// R86-2A: exec-loop callbacks run on a C thread with no pool of their own; drain what Metal autoreleases per call.
+// exec-loop callbacks run on a C thread with no pool of their own; drain what Metal autoreleases per call.
 static void t_begin(void *self, uint32_t hw, uint64_t ticket, int barrier, const uint64_t wait_ev[EXEC_HW_QUEUES]) {
   XN_EX_SCOPE(XN_EX_BEGIN);
   @autoreleasepool { t_begin_body(self, hw, ticket, barrier, wait_ev); }
 }
 static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, const uint64_t wait_ev[EXEC_HW_QUEUES]) {
   D;
-  rk_close(d, XN_RK_W_OTHER);     // R86-51: never open here (the previous ticket's finalize closed it)
-  xn_rk_render_unknown(&d->rk);   // R86-51: render producers carried into a ticket are unknown
+  rk_close(d, XN_RK_W_OTHER);     // never open here (the previous ticket's finalize closed it)
+  xn_rk_render_unknown(&d->rk);   // render producers carried into a ticket are unknown
   uint32_t h = (hw < d->nHw) ? hw : 0u;
   d->curHw = h;
   drain_rt_retired(d, NO);
@@ -6936,12 +6678,12 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
   xnHuntFrame(xnProf3dFrame());
   if (!g_xn_hunt_cpu_page) g_xn_hunt_cpu_page = memPagePeek;
   d->f = frame(d); d->f->ticket = ticket; d->f->heap_hw = h; d->f->needP2DoneEv = 0; d->f->needHw2Ev = 0; d->f->lvWait = 0; d->f->lvCommit = 0; memset(d->f->rowsNeed, 0, sizeof d->f->rowsNeed);
-  if (__builtin_expect(++d->noteGen == 0u, 0)) {   // W26-A: with needHw2Ev's reset (wrap: no tag may match again)
+  if (__builtin_expect(++d->noteGen == 0u, 0)) {   // with needHw2Ev's reset (wrap: no tag may match again)
     if (d->rowNote) memset(d->rowNote, 0, (size_t)(d->c.view_rows ? d->c.view_rows : 1u) * sizeof *d->rowNote);
     d->noteGen = 1u;
   }
   msc_memo_switched();
-  mscMemoBeginTicket(d->bindMemo);   // W22-A1: memo entries live within one ticket (its upload pieces' lifetime)
+  mscMemoBeginTicket(d->bindMemo);   // memo entries live within one ticket (its upload pieces' lifetime)
   d->f->starveSubmitNs = 0ull;
   d->f->starveEncStartNs = (h == 0u) ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0ull;
   d->f->starveOpenIdleNs = 0ull;
@@ -6953,8 +6695,8 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
     memcpy(d->f->starveWaitHw, d->pendingStarveWaitHw, sizeof d->f->starveWaitHw);
     memset(d->pendingStarveWaitHw, 0, sizeof d->pendingStarveWaitHw);
   }
-  if (d->rpOn) d->rpCur = xnRpAcquire(ticket);  // MC2-RAWPAGES: never blocks; 0 = NOSLOT (drained as such)
-  d->rpTicket = ticket; d->rpOrd1 = 0; d->rpQ = UINT32_MAX; d->rpSub = 0;   // MC2-WP3b: no op of this ticket yet
+  if (d->rpOn) d->rpCur = xnRpAcquire(ticket);  // never blocks; 0 = NOSLOT (drained as such)
+  d->rpTicket = ticket; d->rpOrd1 = 0; d->rpQ = UINT32_MAX; d->rpSub = 0;   // No op of this ticket yet
   d->f->encodeFailed = NO; d->f->encodeFinalized = NO; d->f->encodeFailWhat = NULL; d->f->fsr4InlineCount = 0u;
   atomic_store_explicit(&d->committedTicket, ticket, memory_order_release);
   d->ticket_edit_gen = d->edit_gen;
@@ -6968,11 +6710,11 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
       d->f->starveEdits = (uint8_t)(EXEC_EDIT_BUF | (g_exec_early_edit >> 2 == ticket ? (g_exec_early_edit & 3u) << 2 : 0u));
   }
   d->ticketDidGlobalSync = NO;
-  d->nXsubClamps = 0u;                                             // Wave W18-D: fresh ticket invalidates pre-clamps
-  if (d->f) { d->f->dirtySlot = EXEC_RB_NOSLOT; d->f->slotTried = 0; }   // R86-63F: no slot yet; rb_slot_lazy takes one before the ticket's first possible image-writing shader op.
+  d->nXsubClamps = 0u;                                             // fresh ticket invalidates pre-clamps
+  if (d->f) { d->f->dirtySlot = EXEC_RB_NOSLOT; d->f->slotTried = 0; }   // no slot yet; rb_slot_lazy takes one before the ticket's first possible image-writing shader op.
   d->nPendingClears = 0;
-  if (__builtin_expect(!d->bdBig, 0)) d->bdBig = calloc(1, sizeof *d->bdBig);   // R86-13c (13c-2b)
-  bd_reset_epoch(d, NO, 0u);   // R86-13: no epoch crosses a ticket
+  if (__builtin_expect(!d->bdBig, 0)) d->bdBig = calloc(1, sizeof *d->bdBig);
+  bd_reset_epoch(d, NO, 0u);   // no epoch crosses a ticket
   if (barrier != 0 || ticket == 1) {
     const MTLStages init_all = (MTLStages)xnBarCrossQueueStages(d->rtAsTotalGen > 0ull ? 1 : 0, (uint64_t)kAll,
                                                                 (uint64_t)MTLStageAccelerationStructure);
@@ -7003,7 +6745,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
     d->warUnscoped = 0;
     d->nRtWritten = 0;
     xn_chn_reset(&d->chn[h]); g_chn.nmiss[h] = 0;
-    d->prevAliasDirtyForDisp = init_all; // R86-85A: map edit / reset is an alias edge for all domains
+    d->prevAliasDirtyForDisp = init_all; // map edit / reset is an alias edge for all domains
     d->prevAliasDirtyForBlit = init_all;
     d->prevAliasDirtyForGeom = init_all;
     d->prevAliasDirtyForFrag = init_all;
@@ -7012,8 +6754,6 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
     d->prevAliasSrcGeom = (uint16_t)(1u << XN_BV_AD_RESET);
     d->prevAliasSrcFrag = (uint16_t)(1u << XN_BV_AD_RESET);
     if (bar_opt_on()) BAR_OPT_ADD(ad_set[XN_BV_AD_RESET], 1);
-    xnRtAliasTrackReset(&d->rtaTrack);
-    d->rtaSeenShareGen = atomic_load_explicit(&d->rtAliasShareGen, memory_order_acquire);
     d->xaMask = XA_ALL;
     if (d->nHw > 1) {
       ExecHwQueue *rhq = d->hw[h];
@@ -7025,7 +6765,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
       }
     }
   }
-  BOOL co_edge = (barrier != 0 || ticket == 1); // R85-9: the dirty state was reset to kAll
+  BOOL co_edge = (barrier != 0 || ticket == 1); // the dirty state was reset to kAll
   if (d->nHw > 1) {
     ExecHwQueue *hq = d->hw[h];
     memcpy(hq->need_ev, wait_ev, sizeof hq->need_ev);
@@ -7065,7 +6805,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
       d->pendingForFrag |= xq_all;
       d->pendingForDisp |= xq_all;
       d->pendingForBlit |= xq_all;
-      d->xaMask = XA_ALL; // R85-4: G-T1 needs ResourceAlias on this edge in every mode
+      d->xaMask = XA_ALL; // G-T1 needs ResourceAlias on this edge in every mode
       for (uint32_t src = 0; src < d->nHw; src++) {
         if (xq_marks & 1u << src) {
           d->peerMark[src] = MAX(d->peerMark[src], wait_ev[src]);
@@ -7075,7 +6815,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
       }
     }
   }
-  // R85-9 Stage A: read the mode once; per ticket, the static gates and a fresh U (R7: a dirty render bit left by an
+  // read the mode once; per ticket, the static gates and a fresh U (R7: a dirty render bit left by an
   // earlier ticket, a reset or a cross-queue wait is an untracked producer).
   if (__builtin_expect(!d->coInit, 0)) {
     xn_co_init(&d->co, cull_ovl_env(), kGeometry | MTLStageFragment, MTLStageBlit, &g_co_stats);
@@ -7132,7 +6872,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
   d->f->pass_prof_tidx = pp_tidx;
   d->f->pass_prof_hw = (uint8_t)h;
   if (__builtin_expect(do_pass_prof, 0)) {
-    // R85-3 (P0e): the wait vector, its exec sources, and which values this queue had not waited on yet.
+    // the wait vector, its exec sources, and which values this queue had not waited on yet.
     memcpy(d->f->ppWait, wait_ev, sizeof d->f->ppWait);
     execOpenWaitSrc(d->e, d->f->ppWaitSrc);
     execOpenAllSite(d->e, &d->f->ppAllSite, &d->f->ppAllSub);
@@ -7141,7 +6881,7 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
       for (uint32_t src = 0; src < d->nHw && src < 8u; src++)
         if (src != h && wait_ev[src] > d->hw[h]->waited_ev[src]) d->f->ppWaitNew |= (uint8_t)(1u << src);
   }
-  if (__builtin_expect(do_pass_prof, 0)) {   // R86-10 ([PASS_PROF_QOP]): this ticket's memGpuSubmit (exec.c, just before)
+  if (__builtin_expect(do_pass_prof, 0)) {   // this ticket's memGpuSubmit (exec.c, just before)
     uint64_t vs = 0, ve = 0; int vb = 0;
     if (execTakeVmSubmit(d->e, ticket, &vs, &ve, &vb) && (vb || ve - vs >= 50000ull))
       qop_emit(pp_frame, pp_gen, ticket, h, "buf_map", (double)vs * 1e-9, (double)ve * 1e-9, (uint32_t)vb, NULL, 0);
@@ -7190,14 +6930,14 @@ static void t_begin_body(void *self, uint32_t hw, uint64_t ticket, int barrier, 
   }
   [d->f->commands beginCommandBufferWithAllocator:d->f->allocator]; d->op = 0; d->timed = NO;
   places_fresh_now(d);   // made and filled on another queue: this one may still have what lay there before in its caches
-  flush_pending_tex_upgrades_ex(d, NO);
+  flush_pending_tex_upgrades(d, NO);
 }
 static void render_draws(ExecMetal *, id<MTL4RenderCommandEncoder>, const ExecStream *,
                          uint32_t, uint32_t, uint32_t, uint32_t, BOOL, uint64_t);
 // A deferred pass already has an encoder. There are no queries, timestamps,
 // 1D UAV copies or diagnostics left to encode after its last draw.
 static void finish_render_tail(__unsafe_unretained ExecMetal *d, ExecFrame *f) {
-  d->rdBounded = NO;   // R86-51: a fresh encoder
+  d->rdBounded = NO;   // a fresh encoder
   render_draws(d, f->tailEncoder, f->tailStream, f->tailOp, f->tailOp + 1,
                f->tailWidth, f->tailHeight, f->tailDirect, f->tailArgs);
   [f->tailEncoder endEncoding];
@@ -7211,7 +6951,7 @@ static void finish_render_tail(__unsafe_unretained ExecMetal *d, ExecFrame *f) {
 static int t_encode_failed(void *self) { D; @autoreleasepool {
   if (!d->f) return 0;
   if (!d->f->encodeFinalized) {
-    rk_close(d, XN_RK_W_COMMIT);   // R86-51: the ticket's encoding ends here
+    rk_close(d, XN_RK_W_COMMIT);   // the ticket's encoding ends here
     // If a concurrent format upgrade requires another encoder, finish
     // eagerly. Any encoder failure must still veto BOTH command buffers.
     if (d->f->tailEncoder && !d->f->encodeFailed &&
@@ -7219,10 +6959,10 @@ static int t_encode_failed(void *self) { D; @autoreleasepool {
       finish_render_tail(d, d->f);
     if (!d->f->encodeFailed && !d->f->tailEncoder) {
       flush_pending_clears(d);
-      flush_pending_tex_upgrades(d);
+      flush_pending_tex_upgrades(d, YES);
       shut(d);
     }
-    bd_fold(d, d->f);   // R86-13
+    bd_fold(d, d->f);
     d->f->encodeFinalized = YES;
   }
   return d->f->encodeFailed ? 1 : 0;
@@ -7235,7 +6975,7 @@ static void profile_segment(const char *what, double start, double end) {
   }
 }
 
-// R86-9 F1: MTLCommandBufferErrorSubmissionsIgnored (Code=5) anywhere in e's NSUnderlyingErrorKey chain: a knock-on
+// F1: MTLCommandBufferErrorSubmissionsIgnored (Code=5) anywhere in e's NSUnderlyingErrorKey chain: a knock-on
 // failure (the queue was already dead), never the root cause when another part of the ticket reports a real error.
 // The SDK names no code 5 (MTLCommandBuffer.h skips 5/6): IOGPU's SubmissionsIgnored (Code=5 in the Mode-B logs).
 enum { kMtlCbErrSubmissionsIgnored = 5 };
@@ -7256,7 +6996,7 @@ static const char *err_short(NSError *e, char *buf, size_t cap) {
 
 
 // Once per ticket, under the submit gate, immediately before its first CB.
-// R86-56 [P2_WAIT] hw_p2done_waits: a hw-queue ticket committed with a GPU wait on a present2 that had not finished
+// [P2_WAIT] hw_p2done_waits: a hw-queue ticket committed with a GPU wait on a present2 that had not finished
 // (a guest write to a plane P2 still reads, p2_read_ev, or FG guides P2 still reads, fgGuideBusyVal). The hw queue
 // then idles behind P2's GPU time. XNATIVE_GAP_DIAG prints each one ([P2_HW_WAIT]).
 static void p2_hw_wait_note(__unsafe_unretained ExecMetal *d, uint64_t ticket, uint32_t hw, uint64_t want) {
@@ -7303,12 +7043,12 @@ static void wait_count_ended(uint64_t t, double start, double end) {
 static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFrame *f, ExecHwQueue *hq,
                                         uint32_t commit_hw, HwWaitFault *wf) {
   uint64_t commit_ticket = f->ticket;
-  d->qopOn = f->pass_prof;   // R86-10 ([PASS_PROF_QOP]): cleared at the end of this function
+  d->qopOn = f->pass_prof;   // cleared at the end of this function
   if (__builtin_expect(d->qopOn, 0)) {
     d->qopFrame = f->pass_prof_frame; d->qopGen = f->pass_prof_gen; d->qopTicket = commit_ticket; d->qopHw = (uint8_t)commit_hw;
   }
   if (commit_hw != 2u && f->needHw2Ev > 0ull && d->nHw > 2u && f->needHw2Ev > hq->need_ev[2]) {
-    // R86-80A: explicit consumer touched a texture with a deferred ds_early HW2 upload -> wait on
+    // explicit consumer touched a texture with a deferred ds_early HW2 upload -> wait on
     // GPU-private d->hw[2]->event (never MTLSharedEvent).
     hq->need_ev[2] = f->needHw2Ev;
     execNoteDsEarlyExplicitPromote(d->e);
@@ -7319,7 +7059,7 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
       td->hw = (uint8_t)commit_hw;
       td->mem_edit = (d->pendingMemEditTicket == commit_ticket || d->ticketHasMemBarrier) ? 1u : 0u;
       td->fsr4 = f->fsr4InlineCount;
-      // R86-14 (P0): the queue-level waits this commit is about to emit (hw_emit_waits_ex / p2done / mem edits).
+      // the queue-level waits this commit is about to emit (hw_emit_waits_ex / p2done / mem edits).
       if (d->nHw > 1 && commit_hw < d->nHw)
         for (uint32_t src = 0; src < d->nHw && src < EXEC_HW_QUEUES; src++)
           if (src != commit_hw && hq->need_ev[src] > hq->waited_ev[src]) td->wait_hw[src] = hq->need_ev[src];
@@ -7337,7 +7077,7 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
     f->starveHasHwDep = 1u;
     for (uint32_t k = 0; k < EXEC_HW_QUEUES; k++) if (em[k] > f->starveWaitHw[k]) f->starveWaitHw[k] = em[k];
   }
-  {   // W26-C: the crumb above lists the waits this commit was about to emit: drop the elided ones
+  {   // the crumb above lists the waits this commit was about to emit: drop the elided ones
     TicketDiag *td = &g_tdiag[commit_ticket & (EXEC_FLIGHT - 1)];
     if (td->ticket == commit_ticket)
       for (uint32_t k = 0; k < EXEC_HW_QUEUES; k++) if (!em[k]) td->wait_hw[k] = 0ull;
@@ -7345,7 +7085,7 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
   if (f->needP2DoneEv > hq->waited_p2_ev && d->p2DoneEvent) {
     if (!p2_done_reached(d, f->needP2DoneEv)) {
       xnAtomicMaxU64(&d->exitP2DoneWaitMax, f->needP2DoneEv);
-      p2_hw_wait_note(d, f->ticket, commit_hw, f->needP2DoneEv);   // R86-56 [P2_WAIT] hw_p2done_waits
+      p2_hw_wait_note(d, f->ticket, commit_hw, f->needP2DoneEv);
       const double q0 = QOP_T0(d->qopOn);
       [hq->queue waitForEvent:d->p2DoneEvent value:f->needP2DoneEv];
       QOP_D(d, "wait", q0, 1u, "p2done", f->needP2DoneEv);
@@ -7367,7 +7107,7 @@ static void enqueue_ticket_dependencies(__unsafe_unretained ExecMetal *d, ExecFr
   d->qopOn = NO;
 }
 
-// W26-C (A0): the ticket's first command buffer is committed next. Only the first call of a ticket stamps (t_begin_body
+// the ticket's first command buffer is committed next. Only the first call of a ticket stamps (t_begin_body
 // zeroes it), so queue waits, page-table edits and P2 releases before the commit: count as CPU, not as Metal's.
 static inline void starve_stamp_commit(ExecFrame *f) {
   if (f->starveSeq && !f->starveCommitNs) f->starveCommitNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -7405,7 +7145,7 @@ static void submit_render_prefix(ExecMetal *d, ExecFrame *f, ExecHwQueue *hq,
 static int t_commit_impl(void *self) { D; @autoreleasepool {
   XN_EX_SCOPE(XN_EX_COMMIT);
   (void)t_encode_failed(self);
-  rk_close(d, XN_RK_W_COMMIT);   // R86-51 (no-op: t_encode_failed closed it unless already finalized)
+  rk_close(d, XN_RK_W_COMMIT);   // (no-op: t_encode_failed closed it unless already finalized)
   d->passProf = NO;
   d->ppSplitsAllowed = NO;
   d->ppWorkActive = NO;
@@ -7430,7 +7170,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     [ef->tailEncoder endEncoding];
     [ef->commands endCommandBuffer];
     ef->nMscUavRows = 0u;
-    rb_slot_done(d, ef);   // R86-6 (RB-1b): never submitted
+    rb_slot_done(d, ef);   // never submitted
     drop_frame_memory(d, ef);
     ExecHwQueue *fhq = d->hw[ef->heap_hw < d->nHw ? ef->heap_hw : 0u];
     pthread_mutex_lock(&d->pool_lock);
@@ -7483,9 +7223,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
   MTL4CommitFeedbackHandler complete = ^(id<MTL4CommitFeedback> r) {
     const uint32_t rec_gen = f->recGen; const double prefix_start = f->prefix ? f->prefixStart : 0.0;   // f goes back to d->idle below, and then belongs to the next ticket
     uint32_t *s = f->status.contents; uint64_t t = f->ticket; uint32_t n = s[0], op = s[1]; NSString *text = nil;
-    // R86-9 F1: every part of the ticket (main CB, render prefix, FSR4 producer / neural) reports separately; the
-    // ticket's error is the first real one (prefix, fsr4.prod, fsr4.neural, main), not a SubmissionsIgnored knock-on.
-    NSError *err_main = r.error, *err_prefix = nil, *err_prod = nil, *err_neural = nil;
+    NSError *err_main = r.error, *err_prefix = nil;
     typedef struct { double s, e; } CbSpan;
     CbSpan cb_spans_stack[8];
     CbSpan *cb_spans = cb_spans_stack;
@@ -7503,11 +7241,11 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     NSError *rec_err = nil;   // the ticket's primary error and the part it came from (index into parts[])
     int rec_part = -1;
     {
-      NSError *parts[4] = {err_prefix, err_prod, err_neural, err_main};
+      NSError *parts[] = {err_prefix, err_main};
       NSError *primary = nil, *first = nil;
       int primary_k = -1, first_k = -1;
       uint32_t nerr = 0;
-      for (uint32_t k = 0; k < 4; k++) {
+      for (uint32_t k = 0; k < 2; k++) {
         if (!parts[k]) continue;
         nerr++;
         if (!first) { first = parts[k]; first_k = (int)k; }
@@ -7518,10 +7256,9 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
       rec_err = primary;
       rec_part = primary_k;
       if (nerr > 1) {
-        char b0[96], b1[96], b2[96], b3[96];
-        fprintf(stderr, "[GPU ERROR parts] ticket=%llu main=%s prefix=%s fsr4.prod=%s fsr4.neural=%s\n",
-                (unsigned long long)t, err_short(err_main, b0, sizeof b0), err_short(err_prefix, b1, sizeof b1),
-                err_short(err_prod, b2, sizeof b2), err_short(err_neural, b3, sizeof b3));
+        char b0[96], b1[96];
+        fprintf(stderr, "[GPU ERROR parts] ticket=%llu main=%s prefix=%s\n",
+                (unsigned long long)t, err_short(err_main, b0, sizeof b0), err_short(err_prefix, b1, sizeof b1));
       }
     }
     double gpu_ms = (!text && r.GPUStartTime > 0.0 && r.GPUEndTime > r.GPUStartTime) ? (r.GPUEndTime - r.GPUStartTime) * 1e3 : 0.0;
@@ -7540,7 +7277,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     }
     if (gpu_ms > 0.0) { xnProfAddGpuExec((uint64_t)(gpu_ms * 1e6)); xnProfAddGpuSpan(r.GPUStartTime, r.GPUEndTime); }
     if (__builtin_expect(g_xn_pass_trace_on, 0) && gpu_ms > 0.0) xnPassTraceTicket(t, r.GPUStartTime, r.GPUEndTime, &f->hand);
-    {   // R86-14 (P0): completion crumb, and the queue's newest completed ticket ([QUEUE_PROGRESS] done=)
+    {   // completion crumb, and the queue's newest completed ticket ([QUEUE_PROGRESS] done=)
       TicketDiag *ktd = &g_tdiag[t & (EXEC_FLIGHT - 1)];
       const uint64_t dn = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       if (ktd->ticket == t) { ktd->done_ns = dn; ktd->gpu_ms = (float)gpu_ms; ktd->st = text ? 3u : 2u; }
@@ -7553,21 +7290,21 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
         const uint64_t cok = xnHw0ContigComplete(&d->hw0Contig, t, text != nil ? 1 : 0);
         os_unfair_lock_unlock(&d->hw0ContigLock);
         atomic_store_explicit(&d->hw0ContigOk, cok, memory_order_release);
-      } else if (commit_hw < EXEC_HW_QUEUES) {   // W26-C
+      } else if (commit_hw < EXEC_HW_QUEUES) {
         os_unfair_lock_lock(&d->hw0ContigLock);
         const uint64_t cok = xnHw0ContigComplete(&d->peerContig[commit_hw - 1u], t, text != nil ? 1 : 0);
         os_unfair_lock_unlock(&d->hw0ContigLock);
         atomic_store_explicit(&d->peerContigOk[commit_hw], cok, memory_order_release);
       }
     }
-    if (f->starveSeq) {   // R85-10: hw0 starvation probe (the ticket's hw0 command buffers' union span)
+    if (f->starveSeq) {   // hw0 starvation probe (the ticket's hw0 command buffers' union span)
       double gs = 0.0, ge = 0.0;
       if (!text)
         for (uint32_t k = 0; k < n_cb_spans; k++) {
           if (gs == 0.0 || cb_spans[k].s < gs) gs = cb_spans[k].s;
           if (cb_spans[k].e > ge) ge = cb_spans[k].e;
         }
-      uint64_t peer_done[EXEC_HW_QUEUES] = {0};   // W26-C (A0)
+      uint64_t peer_done[EXEC_HW_QUEUES] = {0};
       for (uint32_t k = 1u; k < EXEC_HW_QUEUES; k++) {
         const uint64_t pt = f->starveWaitHw[k];
         if (!pt) continue;
@@ -7576,13 +7313,13 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
         peer_done[k] = dn ? dn : UINT64_MAX;
       }
       starve_note(f->starveSeq, f->starveFrame, f->starveSubmitNs, f->starveEncStartNs, f->starveOpenIdleNs, f->starveCommitNs, gs, ge, f->starveHasHwDep, f->starveEdits, peer_done);
-      if (__builtin_expect(d->p2tl != NULL, 0) && gs > 0.0 && ge > gs) p2_tl_hw0(d, t, gs, ge);   // R86-60D
+      if (__builtin_expect(d->p2tl != NULL, 0) && gs > 0.0 && ge > gs) p2_tl_hw0(d, t, gs, ge);
     }
     double wall_ms = (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - f->submit_ns) / 1e6;
     sn_ended(s, t);   // exec_size_net.inc
     hn_ended(d->mem, t, text ? text.UTF8String : NULL);   // exec_hang_names.inc
     if (text) {
-      // R86 I-4: host free (free+speculative, as HOST_MEM_GUARD measures it) and Metal allocations at the error,
+      // Host free (free+speculative, as HOST_MEM_GUARD measures it) and Metal allocations at the error,
       // to tell a memory-pressure IOGPU timeout (Mode B) from a shader/sync fault.
       double err_host_free_gb = 0.0;
       {
@@ -7595,7 +7332,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
       fprintf(stderr, "[exec_metal] GPU ERROR ticket %llu hw=%u (wall=%.1fms host_free=%.2fGB mtl=%.2fGB): %s\n",
               (unsigned long long)t, commit_hw, wall_ms, err_host_free_gb,
               (double)[d->device currentAllocatedSize] / 1073741824.0, text.UTF8String);
-      {   // R86-14 (P0): forward-progress crumbs of the failed ticket and of the oldest unfinished one
+      {   // forward-progress crumbs of the failed ticket and of the oldest unfinished one
         char cb[1536];
         const uint64_t oldest = execEnded(d->e) + 1;
         if (t_diag((__bridge void *)d, t, cb, sizeof cb)) fprintf(stderr, "  [GPU_CRUMB failed t=%llu] %s\n", (unsigned long long)t, cb);
@@ -7652,11 +7389,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
       }
       pthread_mutex_unlock(&d->pool_lock);
     }
-    if (fcOn()) fcRetired(t);
     if (__builtin_expect(f->nWaveInd > 0u, 0)) wave_ind_done(f);
-    if (__builtin_expect(f->nAsCheck > 0u && !text, 0)) ac_ticket(f, t);
-    if (__builtin_expect(f->nMarks > 0u && !text, 0)) ml_ticket(f);
-    if (__builtin_expect(f->save != NULL && !text, 0)) ms_ticket(f);
     if (__builtin_expect(f->pass_prof, 0)) {
       if (!text) {
         double ts = (r.GPUStartTime > 0.0 && r.GPUEndTime > r.GPUStartTime) ? r.GPUStartTime : 0.0;
@@ -7702,14 +7435,14 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
             pthread_mutex_unlock(&d->pool_lock);
           }
         }
-        // R85-3 (P0a/e): fold runs; report the attributed share and the wait vector this ticket began with.
+        // fold runs; report the attributed share and the wait vector this ticket began with.
         PpRun *runs = (!res_oom && res && nrecs) ? malloc((size_t)nrecs * sizeof *runs) : NULL;
         uint32_t nruns = runs ? pp_fold_runs(f->passRecs, res, nrecs, runs) : 0u;
         double seg_ms_t = 0.0;
         if (res && !res_oom) for (uint32_t i = 0; i < nrecs; i++) if (res[i].valid) seg_ms_t += res[i].ems;
         char wbuf[128];
         pp_fmt_waits(f->ppWait, f->ppWaitSrc, f->ppWaitNew, f->pass_prof_hw, wbuf, sizeof wbuf);
-        char abuf[48] = "";   // R86-2 (L0): " all=<site>:<sub>" for an all-HW join
+        char abuf[48] = "";   // " all=<site>:<sub>" for an all-HW join
         if (f->ppAllSite) {
           char a[40];
           execAllSiteFormat(f->ppAllSite, f->ppAllSub, a, sizeof a);
@@ -7720,11 +7453,11 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
                 (unsigned long long)f->pass_prof_frame, (unsigned long long)t, (unsigned)f->pass_prof_hw,
                 ts, te_t, t_ms, nrecs, f->ppDroppedSegs, f->ppDroppedSplits, res_oom ? " alloc_failed=1" : "",
                 seg_ms_t, t_ms > 1e-9 ? 100.0 * seg_ms_t / t_ms : 0.0, nruns, wbuf, abuf, f->pass_prof_tidx);
-        if (__builtin_expect(f->bdOpps > 0u, 0))   // R86-13 (BAR_DEFER)
+        if (__builtin_expect(f->bdOpps > 0u, 0))
           fprintf(stderr, "[BAR_DEFER_T f=%llu t=%llu hw=%u] mode=%d opps=%u deferred=%u flushed=%u saved=%u\n",
                   (unsigned long long)f->pass_prof_frame, (unsigned long long)t, (unsigned)f->pass_prof_hw,
                   XN_BD_MODE_ALL, f->bdOpps, f->bdDeferred, f->bdFlushed, f->bdSaved);
-        if (f->tj.calls || f->tj.gsync) {   // R86-49: the ticket's t_jobs work and the global syncs that raised its waits
+        if (f->tj.calls || f->tj.gsync) {   // the ticket's t_jobs work and the global syncs that raised its waits
           char gb[96] = "-";
           if (f->tj.gsync) {
             size_t gl = (size_t)snprintf(gb, sizeof gb, "%s", f->tj.gsync == 3u ? "staged+upg" : f->tj.gsync == 1u ? "staged" : "upg");
@@ -7741,7 +7474,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
                   f->tj.up_jobs, (unsigned long long)((f->tj.up_bytes + 1023u) >> 10), f->tj.wb_jobs, f->tj.direct,
                   f->tj.preserves, f->tj.entry_points, gb);
         }
-        if (__builtin_expect(f->nRtSub > 0u || f->rtSub.untimed > 0u, 0)) {   // R86-11 (S4): [RT_SUBOP]
+        if (__builtin_expect(f->nRtSub > 0u || f->rtSub.untimed > 0u, 0)) {   // [RT_SUBOP]
           double rms[RT_SUB_N] = {0.0, 0.0, 0.0, 0.0};
           uint32_t bad = 0u;
           if (fheap && f->nRtSub) {
@@ -7985,7 +7718,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
       recycle_chunks(d, f->scratch);
       recycle_chunks(d, f->retired);
     } else drop_frame_memory(d, f);
-    if (f->nMscUavRows > 0u) {   // R86-6 (RB-1b): into the ticket's own slot when it has one
+    if (f->nMscUavRows > 0u) {   // into the ticket's own slot when it has one
       _Atomic uint32_t *uav_w = f->dirtySlot < EXEC_RB_SLOTS
           ? (_Atomic uint32_t *)((uint8_t *)d->uavDirtySlots.contents + (size_t)f->dirtySlot * EXEC_RB_SLOT_BYTES)
           : (_Atomic uint32_t *)d->uavDirty.contents;
@@ -7997,7 +7730,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
       }
       f->nMscUavRows = 0u;
     }
-    rb_slot_done(d, f);   // R86-6 (RB-1b): no shader of t writes its slot any more (before gfxEnded drains it)
+    rb_slot_done(d, f);   // no shader of t writes its slot any more (before gfxEnded drains it)
     if (f->mscTempKeep && f->mscTempKeep.count > 0) [f->mscTempKeep removeAllObjects];
     if (f->nonbcTempViews && f->nonbcTempViews.count > 0) {
       for (id<MTLTexture> tv in f->nonbcTempViews) xnLedgerRemoveMtl(d->ledger, tv);
@@ -8089,7 +7822,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
   if (xnLedgerCommit(d->ledger, XN_LEDGER_COMMIT_TICKET)) {
     did_set_commit = YES;
     if (__builtin_expect(pp_vm, 0)) vm_set_ms = (CACurrentMediaTime() - vm_set_t0) * 1e3;
-    if (__builtin_expect(f->pass_prof, 0))   // R86-10 ([PASS_PROF_QOP]): pp_vm is set whenever f->pass_prof is
+    if (__builtin_expect(f->pass_prof, 0))   // pp_vm is set whenever f->pass_prof is
       qop_emit(f->pass_prof_frame, f->pass_prof_gen, commit_ticket, commit_hw, "rset_commit", vm_set_t0,
                CACurrentMediaTime(), 1u, "ticket", 0);
   }
@@ -8104,7 +7837,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     }
     d->ticketHasMemBarrier = NO;
     f->nMscUavRows = 0u;
-    rb_slot_done(d, f);   // R86-6 (RB-1b): never submitted
+    rb_slot_done(d, f);   // never submitted
     if (f->obsAdmitted) {
       XnObsTicketToken tok = f->obsTok;
       memset(&f->obsTok, 0, sizeof f->obsTok);
@@ -8139,12 +7872,12 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
     os_unfair_lock_lock(&d->hw0ContigLock);
     xnHw0ContigPush(&d->hw0Contig, commit_ticket);
     os_unfair_lock_unlock(&d->hw0ContigLock);
-  } else if (commit_hw < EXEC_HW_QUEUES) {   // W26-C
+  } else if (commit_hw < EXEC_HW_QUEUES) {
     os_unfair_lock_lock(&d->hw0ContigLock);
     xnHw0ContigPush(&d->peerContig[commit_hw - 1u], commit_ticket);
     os_unfair_lock_unlock(&d->hw0ContigLock);
   }
-  // R85-10 + W19-B + W20-A: before the ticket's first command buffer is committed (the feedback reads it). W26-C (A0):
+  // + : before the ticket's first command buffer is committed (the feedback reads it). (A0)
   // the commit time itself is stamped at that commit: call (starve_stamp_commit).
   if (commit_hw == 0u) {
     uint64_t sub_ns = 0ull, enc_ns = 0ull, open_idle_ns = 0ull;
@@ -8189,7 +7922,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
   else if (f->needP2DoneEv > hq->waited_p2_ev && d->p2DoneEvent) {
     if (!p2_done_reached(d, f->needP2DoneEv)) {
       xnAtomicMaxU64(&d->exitP2DoneWaitMax, f->needP2DoneEv);
-      p2_hw_wait_note(d, f->ticket, commit_hw, f->needP2DoneEv);   // R86-56 [P2_WAIT] hw_p2done_waits
+      p2_hw_wait_note(d, f->ticket, commit_hw, f->needP2DoneEv);
       const double q0 = QOP_T0(f->pass_prof);
       [hq->queue waitForEvent:d->p2DoneEvent value:f->needP2DoneEv];
       if (__builtin_expect(f->pass_prof, 0))
@@ -8202,7 +7935,7 @@ static int t_commit_impl(void *self) { D; @autoreleasepool {
   starve_stamp_commit(f);
   const id<MTL4CommandBuffer> list[] = {f->commands}; [hq->queue commit:list count:1 options:o];
   xnWtMark(XN_WT_COMMIT, commit_ticket, commit_hw, 0, 0);
-  {   // R86-14 (P0): commit crumb
+  {   // commit crumb
     TicketDiag *ktd = &g_tdiag[commit_ticket & (EXEC_FLIGHT - 1)];
     if (ktd->ticket == commit_ticket) {
       ktd->ncb = (uint8_t)MIN((NSUInteger)1u + (f->prefix ? 1u : 0u), (NSUInteger)UINT8_MAX);
@@ -8254,7 +7987,7 @@ static int t_commit_checked(void *self) { return t_commit_impl(self); }
 static void t_abort_ticket(void *self, const char *why) { D; @autoreleasepool {
   if (!d->f) return;
   d->rkNDeferLabels = 0u; // aborted ticket: never encode deferred labels
-  rk_close(d, XN_RK_W_COMMIT);   // R86-51
+  rk_close(d, XN_RK_W_COMMIT);
   shut(d);
   d->nPendingClears = 0;
   d->f->encodeFinalized = YES;
@@ -8265,21 +7998,16 @@ static void t_post(void *self) { D; Exec *e = d->e; dispatch_async(d->finishQ, ^
 // ---- render passes
 static void *nb_alloc_upload(void *ud, uint64_t bytes, uint64_t align, uint64_t *out_gpu);
 static gpuEnv *env(__unsafe_unretained ExecMetal *d, const ExecBind *b, const ExecStageData *s, uint32_t op, const uint32_t count[3], __unsafe_unretained id<MTL4ArgumentTable> t, uint64_t *gpu_addr) {
-  // Pack 96-byte GpuEnv at 16-byte alignment (Apple Silicon Metal 4 requires 4B/16B; cuts upload footprint 2.67x vs 256B).
-  // MC2-RAWPAGES variant: the ticket's page-set slot address at byte 96 (rawpages.c g_rp_slot), MC2-WP3b the op's ordinal
-  // + 1 at byte 104 (rawpages.c, env word 13).
-  // MC2-RT-GPU variant: 128 bytes (merged with MC2-WP3b, which took byte 104 for the op's ordinal + 1): the read-through
-  // buffer at byte 112 (readthrough.c g_rx_base, env word 14); MC2-RTTAB: its low 12 bits carry the table root, latched
-  // here at encode (the stamp of what an apply retires covers the open ticket). Byte 120 is 0.
-  UpPiece p = take_up(d, (d->rpEnv || d->rtEnv) ? sizeof(gpuEnv) + 32u : sizeof(gpuEnv), 16ull); gpuEnv *v = p.cpu;
-  if (d->rpEnv || d->rtEnv) {
+  // Raw page tracking adds the ticket slot and operation number followed by two reserved words.
+  UpPiece p = take_up(d, (d->rpEnv) ? sizeof(gpuEnv) + 32u : sizeof(gpuEnv), 16ull); gpuEnv *v = p.cpu;
+  if (d->rpEnv) {
     uint64_t *rp = (uint64_t *)((uint8_t *)p.cpu + sizeof(gpuEnv));
-    rp[0] = d->rpCur; rp[1] = d->rpOrd1;  // WP3b: the op's ordinal + 1
-    rp[2] = d->rtGpu ? d->rtGpu | xnRtRoot(&d->rtState) : 0; rp[3] = 0;
+    rp[0] = d->rpCur; rp[1] = d->rpOrd1;  // The op's ordinal + 1
+    rp[2] = 0; rp[3] = 0;
   }
   *v = (gpuEnv){.user = d->upload + s->user_at, .window = memGpuTable(d->mem), .views = d->envViewsGpu, .samplers = d->envSamplersGpu, .nviews = d->c.view_rows, .nsamplers = d->c.sampler_rows,
                 .fault = d->envFaultGpu, .addr_hi = {(uint32_t)(b->view_heap >> 32), (uint32_t)(b->sampler_heap >> 32)},
-                .reserved = 0ull, .tag = xnEnvTag(op, rb_env_slot1(d)),   // R86-24b (L5): + the ticket's slot
+                .reserved = 0ull, .tag = xnEnvTag(op, rb_env_slot1(d)),   // the ticket's slot
                 .pad1 = (uint32_t)(b->sampler_heap & 0xffffffffu)};
   if (count) memcpy(v->dispatch, count, 12);
   [t setAddress:p.gpu atIndex:0];
@@ -8313,7 +8041,7 @@ static double clear_depth_value(uint32_t fmt, double v) {
 }
 static void emit_pending_clear_batch(__unsafe_unretained ExecMetal *d, const PendingClear *pcs, uint32_t count) {
   if (!count) return;
-  rk_close(d, XN_RK_W_CLEAR);   // R86-51
+  rk_close(d, XN_RK_W_CLEAR);
   MTL4RenderPassDescriptor *q = [MTL4RenderPassDescriptor new];
   uint32_t n_color = 0;
   uint32_t n_attached = 0;
@@ -8460,7 +8188,7 @@ static void emit_pending_clear_batch(__unsafe_unretained ExecMetal *d, const Pen
                             (uint32_t)q.stencilAttachment.level, (uint32_t)q.stencilAttachment.slice,
                             (uint32_t)q.stencilAttachment.loadAction, (uint32_t)q.stencilAttachment.storeAction, slo, 0ull, 0ull, 0ull);
   }
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9: the flushed clears write their targets and read nothing
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // the flushed clears write their targets and read nothing
     memset(&d->coNextP, 0, sizeof d->coNextP);
     d->coNextP.tracked = 1u;
     for (uint32_t wi = 0; wi < n_written; wi++) {
@@ -8472,18 +8200,6 @@ static void emit_pending_clear_batch(__unsafe_unretained ExecMetal *d, const Pen
     if (d->coNextP.a.tex_w_all && sl_active(d)) d->coNextP.a.buf_w_all = 1u;
     d->coNextPValid = YES;
   }
-  RtaIdPair clr_rta[10];
-  uint32_t n_clr_rta = 0u;
-  if (__builtin_expect(rta_shared_active(d), 0)) {
-    rta_sync_share_gen(d);
-    for (uint32_t wi = 0; wi < n_written && n_clr_rta < 10u; wi++) {
-      RtaIdPair idp;
-      if (rta_handle_shared_id(written_bases[wi], &idp)) {
-        rta_promote_conflict_render(d, idp.heap_id, idp.slot_id);
-        clr_rta[n_clr_rta++] = idp;
-      }
-    }
-  }
   BOOL clr_touches_sl = NO;
   if (sl_active(d)) {
     uint64_t sl_va = 0ull, sl_n = 0ull;
@@ -8494,9 +8210,6 @@ static void emit_pending_clear_batch(__unsafe_unretained ExecMetal *d, const Pen
   d->rkOpenBufWrites = (uint8_t)(clr_touches_sl ? 1u : 0u);
   uint32_t clr_open_bars = first_render(d, r, NO);
   if (clr_touches_sl) sl_note_render_touch(d);
-  for (uint32_t ri = 0u; ri < n_clr_rta; ri++) {
-    rta_record_write_render_id(d, clr_rta[ri].heap_id, clr_rta[ri].slot_id);
-  }
   if (__builtin_expect(d->obsActive && d->f && d->f->obsAdmitted, 0)) {
     XnObsPassBegin pb;
     memset(&pb, 0, sizeof pb);
@@ -8623,7 +8336,7 @@ static int msc_bind_stage(__unsafe_unretained ExecMetal *d, const ExecObject *o,
                           const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
                           __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape);
-// R86-28: would base o's packed CS run for this dispatch? Mirrors dispatch()'s final matchesDispatch check with o's own
+// would base o's packed CS run for this dispatch? Mirrors dispatch()'s final matchesDispatch check with o's own
 // group (MSC: o->msc_abi gx..gz, else o->group). The resource-shape contract is only known after the bind, so it is
 // assumed to hold here (every gold105 CS row has no resource contract); a shape miss then just runs stock o.
 static BOOL pack_cs_would_run(__unsafe_unretained const ExecMetal *d, const ExecObject *o, BOOL ind, MTLSize n, uint64_t clamped_args, BOOL msc) {
@@ -8643,7 +8356,7 @@ static BOOL pack_cs_fits(__unsafe_unretained const ExecMetal *d, const ExecObjec
   __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)u->pack_stage[0];
   return !(packed->rtVertices && !d->rt) && [packed matchesDispatch:ind group:g grid:n waveSplit:o->wave_split resourcesMatch:shape];
 }
-// Wave W24: one dispatch()'s pack_cs_would_run answers. The grid, the indirect flag, the clamped args and d->shaderPack
+// one dispatch()'s pack_cs_would_run answers. The grid, the indirect flag, the clamped args and d->shaderPack
 // are fixed for the dispatch and a pipeline's pack stage is set before it is published, so the answer depends only on
 // (pipeline, bind convention): each pair is matched once. Two pipelines (o and the one bound) x two conventions = 4.
 typedef struct { const ExecObject *o[4]; BOOL msc[4], run[4]; uint32_t n; } PackRunMemo;
@@ -8664,13 +8377,13 @@ static void pack_pref_summary(__unsafe_unretained ExecMetal *d) {
   if (cs || gfx || skip || hyb)
     fprintf(stderr, "[SHADER_PACK] kept_over_spec cs=%llu gfx=%llu skipped_spec_req=%llu hybrid_spec_req=%llu prefer_spec=%d\n",
             (unsigned long long)cs, (unsigned long long)gfx, (unsigned long long)skip, (unsigned long long)hyb,
-            d->packPreferSpec ? 1 : 0);
+            0);
 }
 static void flush_pending_clears(__unsafe_unretained ExecMetal *d) {
   if (!d->nPendingClears) return;
   // H2: Flush any pending texture copy upgrades BEFORE resolving texture_mat() for clears so a later copy never overwrites the clear!
   if (__builtin_expect(atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) != 0, 0)) {
-    flush_pending_tex_upgrades(d);
+    flush_pending_tex_upgrades(d, YES);
   }
   PendingClear local[kMaxPendingClears];
   uint32_t n = d->nPendingClears;
@@ -8762,7 +8475,7 @@ static void flush_pending_clears(__unsafe_unretained ExecMetal *d) {
     }
     emit_pending_clear_batch(d, batch, n_batch);
   }
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
 }
 static BOOL pending_clear_has_base(__unsafe_unretained const ExecMetal *d, ExecHandle h) {
   if (!d->nPendingClears || !h) return NO;
@@ -8774,7 +8487,7 @@ static BOOL pending_clear_has_base(__unsafe_unretained const ExecMetal *d, ExecH
 static BOOL copy_touches_pending_clear(__unsafe_unretained const ExecMetal *d, const ExecCopy *cx) {
   if (!d->nPendingClears) return NO;
   if (cx->kind == EXEC_COPY_MEMORY || cx->kind == EXEC_COPY_FILL) {
-    // R86-72B defense-in-depth: SharedLinear clears are not deferred, but flush if any ever overlaps a buffer copy.
+    // defense-in-depth: SharedLinear clears are not deferred, but flush if any ever overlaps a buffer copy.
     if (cx->bytes > 0) {
       for (uint32_t i = 0; i < d->nPendingClears; i++) {
         uint64_t sl_va = 0ull, sl_n = 0ull;
@@ -8824,8 +8537,8 @@ static void enqueue_pending_clear(__unsafe_unretained ExecMetal *d, const Pendin
         (item.stencil_tex && tex_sl_guest_range(canon_base(item.stencil_tex), &sl_va, &sl_n)))
       sl_note_render_touch(d);
   }
-  xn_rk_render_unknown(&d->rk);   // R86-51: a deferred clear's Fragment producer
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9: a clear-only pass in U (writes its target, reads nothing)
+  xn_rk_render_unknown(&d->rk);   // a deferred clear's Fragment producer
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // a clear-only pass in U (writes its target, reads nothing)
     XnCoPass cp;
     memset(&cp, 0, sizeof cp);
     cp.tracked = 1u;
@@ -8883,7 +8596,7 @@ static void records_ex(__unsafe_unretained ExecMetal *d, const Record *r, uint32
   // d->over is a compute kernel reading indirect draw/dispatch args (x->args_va).
   // Make prior dirty stages visible to MTLStageDispatch before d->over runs without
   // forcing a full kWork VIS barrier via point(d) when only Dispatch consumes the args.
-  // R85-9: inside a tracked dispatch op (whose access set holds the args) the render part is the indirect-run fold.
+  // inside a tracked dispatch op (whose access set holds the args) the render part is the indirect-run fold.
   d->pendingForDisp |= co_impl(d, 0, d->prevDirtyForDisp | d->encDirtyForDisp | d->encDirtyForBlit);
   Piece p = put(d, r, n * sizeof *r); need_stage(d, MTLStageDispatch);
   if (__builtin_expect(d->ppWorkActive, 0)) {
@@ -8907,7 +8620,7 @@ static void records_ex(__unsafe_unretained ExecMetal *d, const Record *r, uint32
     d->placedDisp &= ~MTLStageDispatch;
     d->warDisp &= ~MTLStageDispatch;
     if (!d->warDisp) d->warUnscoped &= (uint8_t)~XA_DISP;
-    bd_reset_epoch(d, YES, 0u);   // R86-13
+    bd_reset_epoch(d, YES, 0u);
   } else if (!for_compute && !max_barriers_on(d)) {
     // Render indirect args are read by kGeometry after shut(d); no kWork/Blit/Disp barrier needed.
     d->pendingForGeom |= MTLStageDispatch;
@@ -8926,7 +8639,7 @@ static void pd_capture_mark(__unsafe_unretained ExecMetal *d, uint32_t at_word);
 static void pd_log_dispatch(const ExecDispatch *dx, uint32_t key32);
 static BOOL target_overwritten_before_read(const ExecStream *s, uint32_t from_after, ExecHandle base, uint16_t al, uint16_t as, uint32_t pass_layers, uint32_t w, uint32_t h, int k) {
   if (!base || !s || from_after >= s->nops) return NO;
-  // R86-72B: never drop stores on a SharedLinear RT (EXEC_COPY_MEMORY / raw-buffer reads can observe its guest pages).
+  // never drop stores on a SharedLinear RT (EXEC_COPY_MEMORY / raw-buffer reads can observe its guest pages).
   const ExecObject *base_o = execObject(base);
   if (base_o && __atomic_load_n(&base_o->shared_lin, __ATOMIC_ACQUIRE)) return NO;
   for (uint32_t oi = from_after; oi < s->nops; oi++) {
@@ -8983,7 +8696,7 @@ static BOOL target_overwritten_before_read(const ExecStream *s, uint32_t from_af
 static id<MTLTexture> fg_ensure_tex(ExecMetal *, id<MTLTexture> __strong *, MTLPixelFormat,
                                     uint32_t, uint32_t, MTLTextureUsage, XnLedgerClass);
 
-// R86-67A: capture gCameraCB from passes drawing to the
+// capture gCameraCB from passes drawing to the
 // last FG scale's depth (depth pre-pass, G-buffer) or motion storage. CPU reads of guest memory only (execNbReadGuestCb
 // fails closed on unretired GPU writes / unmapped pages); zero heap allocs, zero locks, zero GPU work.
 // O(1) cached (pipe, stage, uw, off) hint fast path + quick structural check, stopping as
@@ -9005,10 +8718,9 @@ static void fg_cam_cb_probe(__unsafe_unretained ExecMetal *d, const ExecStream *
   if (!o || dr->bind >= s->nbinds) return;
   const ExecBind *b = &s->binds[dr->bind];
   const ExecNbCtx nbc = {
-    .mem = d->mem, .view_shadow = d->viewShadow, .views_live = d->mscLiveViews, .view_rows = d->c.view_rows,
+    .mem = d->mem, .view_shadow = d->viewShadow, .view_rows = d->c.view_rows,
     .samplers = d->mscLiveSamplers, .sampler_rows = d->c.sampler_rows, .alloc_upload = NULL, .alloc_ud = NULL,
-    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u, .variant_id = 0u,
-    .epoch = d->nbEpoch,
+    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u,
   };
   const uint8_t kind = on_motion ? 2u : (a->color[0].texture ? 1u : 0u);   // 0 depth_pre, 1 gbuf, 2 motion_fs
   if (d->fgCamHintValid && d->fgCamHintPipe == dr->pipeline && d->fgCamHintKey32 == o->key32) {
@@ -9063,7 +8775,7 @@ static void fg_cam_cb_probe(__unsafe_unretained ExecMetal *d, const ExecStream *
     }
   }
 }
-// R86-67A: validate captured candidate CB(s) against this frame's FFX camera, advance fgCamState, commit double-buffered
+// validate captured candidate CB(s) against this frame's FFX camera, advance fgCamState, commit double-buffered
 // fgCam[widx] (fail-closed identity on any failure), and
 // return YES when MetalFX history must be reset (first valid frame, anchor rebase, teleport, or valid<->identity).
 static uint32_t fg_cam_cand_score(const XnFgCamCbStats *s) {
@@ -9182,24 +8894,21 @@ static void fg_snapshot_title_scene(__unsafe_unretained ExecMetal *d, const Exec
 // producers orders it too; it only reads the arguments (read / read with the title) and writes only its own upload
 // piece, which nothing on the GPU reads. It is encoded after the title and every table write of it, and the next
 // dispatch / kernel sets its own tables and pipeline (set_compute_pipe keeps boundComputePipe exact).
-// Wave W26-B: do two rasters' fields [a, a + n) differ? Bitwise: a call is dropped only when its arguments are identical.
+// do two rasters' fields [a, a + n) differ? Bitwise: a call is dropped only when its arguments are identical.
 #define RASTER_NE(p_, m_, f_) (memcmp(&(p_)->f_, &(m_)->f_, sizeof (m_)->f_) != 0)
-#include "xn_masks_last.inc"
 #include "xn_grid_layers.inc"
-static _Thread_local uint32_t t_gc_skip = UINT32_MAX;   // xn_grid_check.inc, its planted fault: the draw with this number in the stream is left out
+static _Thread_local uint32_t t_wait_skip = UINT32_MAX;
 static inline BOOL wa_is(const ExecObject *o);
 static void wa_old(const ExecObject *o, uint32_t w, uint32_t h);
 static _Thread_local BOOL t_tw_wires;   // xn_wires_after.inc: the wires of this pass are drawn beside it, so no run draws them
-extern uint32_t g_xn_wires_price;
 #include "xn_live_parts.inc"
-#include "exec_mark_count.inc"
 #include "exec_lamp_turns.inc"
 static uint32_t look_format(ExecHandle h) { const ExecObject *t = execObject(h); return t ? t->format : 0u; }   // xn_look_marks.h: a target's format
 static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandEncoder> r, const ExecStream *s,
                          uint32_t from, uint32_t to, uint32_t w, uint32_t h,
                          BOOL use_direct_ind, uint64_t clamped_base) {
   XN_ST_SCOPE(XN_ST_EN_DRAW);
-  // W26-B: the open ticket's frame owns its tables (set with the frame) and outlives this call.
+  // the open ticket's frame owns its tables (set with the frame) and outlives this call.
   __unsafe_unretained ExecFrame *const fr = d->f;
   __unsafe_unretained id<MTL4ArgumentTable> vt = fr->tables[0], ft = fr->tables[1], ft_msc = fr->tables[3], vt_msc = fr->tables[4];
   TicketDiag *const td = &g_tdiag[fr->ticket & (EXEC_FLIGHT - 1)];
@@ -9210,9 +8919,8 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
   ExecHandle last_handle = 0;
   const ExecObject *o = NULL;
   d->mscLast1dUavCount = 0u;
-  // R86-51: bounded resumes the encoder's depth-bounds state (NO for a fresh encoder; a kept one's last state).
+  // bounded resumes the encoder's depth-bounds state (NO for a fresh encoder; a kept one's last state).
   const void *pipeline = NULL, *depth_state = NULL; uint32_t raster = UINT32_MAX, query = 0, ind_idx = 0; BOOL bounded = d->rdBounded;
-  const uint32_t mark_look = __atomic_load_n(&g_xn_mark_look, __ATOMIC_RELAXED);   // exec_mark_look.inc
   XnDrawLog *const draw_log = g_draw_log;
   const uint32_t look_mode = xnLookMarksMode();   // xn_look_marks.h: LOOK_NO_MARKS, one value for this encoder
   const uint32_t lamp_mode = __atomic_load_n(&g_xn_lamp_turns, __ATOMIC_RELAXED);   // exec_lamp_turns.inc
@@ -9223,31 +8931,28 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
     d->ticketDraws += p->draws;
     const uint32_t look = __builtin_expect(look_mode != 0u, 0) ? xnLookMarksPassMode(look_mode, p, look_format) : 0u;   // xn_look_marks.h, once a pass: its draws go into the hidden picture of marks
     const int lamp_out = __builtin_expect(lamp_mode != 0u, 0) ? lt_pass(p, lamp_mode) : 0;   // exec_lamp_turns.inc: this map keeps its picture of the frame before
-    const uint32_t *const order = __builtin_expect(g_xn_masks_last != 0u, 0) ? masksLast(s, p, ind_idx, use_direct_ind, 1) : NULL;   // xn_masks_last.inc
-    const uint32_t ind_after = order ? g_ml.total : 0u;
     for (uint32_t n = 0; n < p->draws; n++) {
-      const uint32_t k = order ? order[n] : p->first_draw + n;
-      if (__builtin_expect(order != NULL, 0)) ind_idx = g_ml.ind[n];
+      const uint32_t k = p->first_draw + n;
       const ExecDraw *x = &s->draws[k];
       // The stream pins this object. Selection of a newly ready class
       // variant and all per-draw binding work still happen below.
       if (x->pipeline != last_handle || !o) {
         last_handle = x->pipeline;
         o = execObject(last_handle);
-        rb_slot_lazy(d, o, 0u);   // R86-63F: before this draw's env / MSC bind (uw[116]) names the slot
+        rb_slot_lazy(d, o, 0u);   // before this draw's env / MSC bind (uw[116]) names the slot
         if (__builtin_expect(o && o->guest_geom == WA_GEOM && t_wa != 2u, 0)) wa_old(o, w, h);   // xn_wires_after.inc: is a wire drawn the game's way?
       }
       if (__builtin_expect(draw_log != NULL, 0)) xnDrawNext(draw_log, o ? o->key32 : 0u);
       if (__builtin_expect(lamp_out, 0) || (__builtin_expect(t_wa != 0u, 0) && wa_is(o) != (t_wa == 2u)) || (__builtin_expect(look != 0u, 0) && xnLookMarksDraw(look, o ? o->guest_geom : 0ull))) {   // xn_look_marks.h: left out before any work for it; never a dispatch
         // Its place among the indirect draws whose arguments were copied stays empty, as further down: the count must go on.
-        if (!order && (x->flags & EXEC_DRAW_INDIRECT) && !use_direct_ind && xn_ind_draw_needs_over(0, x->flags, s->rasters[x->raster].topology, 1)) ind_idx++;
+        if ((x->flags & EXEC_DRAW_INDIRECT) && !use_direct_ind && xn_ind_draw_needs_over(0, x->flags, s->rasters[x->raster].topology, 1)) ind_idx++;
         continue;
       }
       const ExecRaster *m = &s->rasters[x->raster]; BOOL mesh = x->flags & EXEC_DRAW_MESH;
       const void *const want_state = __builtin_expect(lay_n != 0u && d->gridLayerDepth, 0) ? (__bridge const void *)d->gridLayerState : __builtin_expect(t_wa == 2u, 0) ? (__bridge const void *)g_wa.depth : o->state;
       if (depth_state != want_state || raster == UINT32_MAX) { [r setDepthStencilState:(__bridge id<MTLDepthStencilState>)want_state]; depth_state = want_state; }
       if (raster != x->raster && (raster == UINT32_MAX || memcmp(m, &s->rasters[raster], sizeof *m))) {
-        // W26-B: only the groups that differ from the raster this encoder last took. raster restarts at UINT32_MAX in
+        // only the groups that differ from the raster this encoder last took. raster restarts at UINT32_MAX in
         // every call, so each call's first raster (a fresh or a resumed encoder, or one another pass's code set up)
         // issues every group; w and h, which the scissor clamp reads, are fixed for the call.
         const ExecRaster *pr = raster == UINT32_MAX ? NULL : &s->rasters[raster];
@@ -9269,17 +8974,16 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
         if (!pr || RASTER_NE(pr, m, blend)) [r setBlendColorRed:m->blend[0] green:m->blend[1] blue:m->blend[2] alpha:m->blend[3]];
         if (!pr || pr->stencil_ref_front != m->stencil_ref_front || pr->stencil_ref_back != m->stencil_ref_back)
           [r setStencilFrontReferenceValue:m->stencil_ref_front backReferenceValue:m->stencil_ref_back];
-        // bounded: the encoder's bounds differ from its default [0, 1] (R86-51: carried across a kept encoder's calls).
+        // bounded: the encoder's bounds differ from its default [0, 1].
         BOOL on = m->depth_bounds[0] != 0 || m->depth_bounds[1] != 1;
         if ((on || bounded) && (!pr || RASTER_NE(pr, m, depth_bounds))) [r setDepthTestMinBound:m->depth_bounds[0] maxBound:m->depth_bounds[1]];
         bounded = on;
         if (__builtin_expect(t_wa == 2u, 0)) {   // xn_wires_after.inc: all of an image of its own size, no depth
-          [r setViewport:(MTLViewport){0, 0, w, h, 0, 1}]; [r setScissorRect:__builtin_expect(g_xn_wires_price == 1u, 0) ? (MTLScissorRect){0, 0, 1, 1} : (MTLScissorRect){0, 0, w, h}]; [r setCullMode:MTLCullModeNone]; [r setDepthBias:0 slopeScale:0 clamp:0];
+          [r setViewport:(MTLViewport){0, 0, w, h, 0, 1}]; [r setScissorRect:(MTLScissorRect){0, 0, w, h}]; [r setCullMode:MTLCullModeNone]; [r setDepthBias:0 slopeScale:0 clamp:0];
           if (on) { [r setDepthTestMinBound:0 maxBound:1]; bounded = NO; }
         }
       }
-      const BOOL ms_count = __builtin_expect(o->marks != 0u, 0) && ms_counts(d, x);
-      if (!ms_count && query != x->query && __builtin_expect(t_wa != 2u, 1)) { query = x->query; [r setVisibilityResultMode:query ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeDisabled offset:query ? 8ull * (query - 1) : 0]; }
+      if (query != x->query && __builtin_expect(t_wa != 2u, 1)) { query = x->query; [r setVisibilityResultMode:query ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeDisabled offset:query ? 8ull * (query - 1) : 0]; }
       const ExecBind *b = &s->binds[x->bind];
       const uint32_t *grid = mesh && !(x->flags & EXEC_DRAW_INDIRECT) ? x->count : NULL;
       // MSC mesh reads the grid via its own user CB. Only a legacy
@@ -9309,8 +9013,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           ((x->flags & EXEC_DRAW_ARM_B ? 1 : 0) != (t_draw_arm ? 1 : 0) || (x->flags & EXEC_DRAW_ARM_Z & t_draw_arm))) continue;
       if (__builtin_expect(o->watched, 0)) d->watched[o->watched - 1].asked++;
       if (xnSkipPipeline(o->key32, p->depth.texture != 0)) continue;   // xn_skip.h: only here, ind_idx must count every draw
-      if (__builtin_expect(k == t_gc_skip, 0)) continue;   // xn_grid_check.inc: the planted fault
-      if (__builtin_expect(o->marks && mark_look, 0) && ml_draw(d, s, p, x, o, b, mark_look)) continue;   // exec_mark_look.inc
+      if (__builtin_expect(k == t_wait_skip, 0)) continue;
       const uint32_t coverage = 15u ^ ((x->flags & EXEC_DRAW_DISABLED) >> EXEC_DRAW_DISABLED_SHIFT);
       const ExecObject *shape = o;
       const ExecObject *draw_pipe = o;
@@ -9321,12 +9024,12 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
                                 ? atomic_load_explicit(&st->spec_pipe, memory_order_acquire) : 0u;
         const ExecObject *spec = sh_gfx ? execObject(sh_gfx) : NULL;
         if (spec && !spec->object) spec = NULL;
-        // R86-28: the class spec's specialised stages carry no pack stage (their digests differ), so promoting it
+        // the class spec's specialised stages carry no pack stage (their digests differ), so promoting it
         // would silently drop o's packed MS/VS/PS. Bind o first; keep the spec only as the class repair for a draw
         // o itself cannot bind (second pass below). Render pack stages are baked into o->object: no dispatch gate.
         const ExecObject *kept_spec = NULL;
-        if (spec && (__builtin_expect(t_wa == 2u, 0) || !xnFixedShadersOn(o->geom_bind_plan_hash, o->pixel_bind_plan_hash, 1) ||
-                     !xnPackAllowsSpec(d->shaderPack != nil, d->packPreferSpec,
+        if (spec && (__builtin_expect(t_wa == 2u, 0) || !xnFixedShadersOn(o->geom_bind_plan_hash, 1) ||
+                     !xnPackAllowsSpec(d->shaderPack != nil,
                                        o->pack_stage[0] != NULL, o->pack_stage[1] != NULL,
                                        spec->pack_stage[0] != NULL, spec->pack_stage[1] != NULL, 1))) {
           kept_spec = spec;
@@ -9346,7 +9049,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
         int ok_draw = 0, geom_ok = 0, geom_spec = 0, ps_spec = 0, ps_tried = 0, specialized = 0;
         BOOL spec_has_geom = NO, spec_has_ps = NO;
         uint64_t geom_args = args;
-        // R86-20b-1: a stage with a 64-bit image atomic is statically legacy-only (DXIL_ABI_F_LEGACY_ONLY).
+        // a stage with a 64-bit image atomic is statically legacy-only (DXIL_ABI_F_LEGACY_ONLY).
         // No heap or bind work; one fallback reason (12) instead of a bind-time 7 / 8.
         const BOOL msc_legacy_only = xnMscLegacyOnly(o->msc_abi ? ((const DxilAbi *)o->msc_abi)->flags : 0u,
                                                      o->geom_msc_abi ? ((const DxilAbi *)o->geom_msc_abi)->flags : 0u);
@@ -9355,8 +9058,8 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           spec = NULL; kept_spec = NULL;
           if (o->msc_abi) {
             d->mscPsFallbacks++; d->mscPsFbReason[XN_MSC_FB_ATOM64]++;
-            xn_psmiss_note(&d->psMiss, o->key32, x->pipeline, XN_MSC_FB_ATOM64);   // R86-59B
-            xnAuditMscFallback(o->key32, XN_AUDIT_ST_PS, XN_MSC_FB_ATOM64);   // R86-45
+            xn_psmiss_note(&d->psMiss, o->key32, x->pipeline, XN_MSC_FB_ATOM64);
+            xnAuditMscFallback(o->key32, XN_AUDIT_ST_PS, XN_MSC_FB_ATOM64);
           }
         }
         for (; !msc_legacy_only;) {
@@ -9388,7 +9091,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
             ExecNbCtx nbc = {
               .mem = d->mem,
               .view_shadow = d->viewShadow,
-              .views_live = d->mscLiveViews,
               .view_rows = d->c.view_rows,
               .samplers = d->mscLiveSamplers,
               .sampler_rows = d->c.sampler_rows,
@@ -9398,8 +9100,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
               .dirty = &d->nbDirty,
               .pipe_handle = x->pipeline,
               .plan_hash = o->geom_bind_plan_hash,
-              .variant_id = 0u,
-              .epoch = ++d->nbEpoch,
               .on_view_row = (d->curHw != 2u && d->nHw > 2u) ? nb_on_view_row : NULL,
             };
             uint64_t root = 0;
@@ -9434,11 +9134,11 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
             }
           }
           if (ok_draw || !kept_spec ||
-              !xnPackAllowsSpec(d->shaderPack != nil, d->packPreferSpec,
+              !xnPackAllowsSpec(d->shaderPack != nil,
                                 o->pack_stage[0] != NULL, o->pack_stage[1] != NULL,
                                 kept_spec->pack_stage[0] != NULL, kept_spec->pack_stage[1] != NULL,
                                 /*mandatory: o cannot bind*/ 0)) break;
-          // R86-28: o cannot bind this draw: retry once with the spec as the class repair, exactly as before R86-28.
+          // o cannot bind this draw: retry once with the spec as the class repair, exactly as before
           d->mscLast1dUavCount = saved_1d_uav;
           spec = kept_spec;
           kept_spec = NULL;
@@ -9448,8 +9148,8 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           else {
             d->mscPsFallbacks++;
             if (fb_reason < XN_MSC_FB_N) d->mscPsFbReason[fb_reason]++;
-            xn_psmiss_note(&d->psMiss, o->key32, x->pipeline, fb_reason);   // R86-59B
-            xnAuditMscFallback(o->key32, XN_AUDIT_ST_PS, fb_reason);   // R86-45
+            xn_psmiss_note(&d->psMiss, o->key32, x->pipeline, fb_reason);
+            xnAuditMscFallback(o->key32, XN_AUDIT_ST_PS, fb_reason);
           }
         }
         if (kept_spec && kept_spec != class_tried && !too_new && ok_draw) atomic_fetch_add_explicit(&d->packKeptOverSpecGfx, 1u, memory_order_relaxed);
@@ -9524,7 +9224,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           ExecNbCtx nbc = {
             .mem = d->mem,
             .view_shadow = d->viewShadow,
-            .views_live = d->mscLiveViews,
             .view_rows = d->c.view_rows,
             .samplers = d->mscLiveSamplers,
             .sampler_rows = d->c.sampler_rows,
@@ -9534,8 +9233,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
             .dirty = &d->nbDirty,
             .pipe_handle = x->pipeline,
             .plan_hash = o->geom_bind_plan_hash,
-            .variant_id = 0u,
-            .epoch = ++d->nbEpoch,
             .on_view_row = (d->curHw != 2u && d->nHw > 2u) ? nb_on_view_row : NULL,
           };
           if (o->ngeom_bind_slots > 0u && o->geom_bind_slots != NULL) {
@@ -9583,13 +9280,13 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           }
         }
       }
-      // R86-20b-1: a legacy draw of a 64-bit image atomic pipeline runs only on RG32Uint/Sint + ShaderAtomic rows.
+      // a legacy draw of a 64-bit image atomic pipeline runs only on RG32Uint/Sint + ShaderAtomic rows.
       if (__builtin_expect(o->atomic64 != 0u, 0) && !frag_is_msc &&
           (!atom64_legacy_ok(d, o, b, &b->pixel, s, (const ExecBindSlot *)o->pixel_bind_slots, o->npixel_bind_slots) ||
            (!geom_is_msc &&
             !atom64_legacy_ok(d, o, b, &b->geometry, s, (const ExecBindSlot *)o->geom_bind_slots, o->ngeom_bind_slots))))
         continue;
-      // R86-90B (BAR_VIS_MODE=3): Render-stage UAV writes via non-MSC legacy/NB paths or writable MSC GLOBAL_HEAP
+      // Render-stage UAV writes via non-MSC legacy/NB paths or writable MSC GLOBAL_HEAP
       // must mark sl_note_render_touch() when SharedLinear resources are active, mirroring dispatch()'s fail-closed check.
       if (__builtin_expect(sl_active(d) && !sl_render_dirty_all(d), 0)) {
         const uint32_t ss_o = o->stage_stores, ss_dp = draw_pipe->stage_stores;
@@ -9621,42 +9318,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           if (mark_sl) sl_note_render_touch(d);
         }
       }
-      // Wave W12-B: Render-stage image UAV writes via non-MSC or writable GLOBAL_HEAP record a wildcard write
-      // in d->rtaTrack when shared RT placement heaps are active (never taints unrelated non-shared passes).
-      if (__builtin_expect(rta_shared_active(d), 0)) {
-        const uint32_t ss_o = o->stage_stores, ss_dp = draw_pipe->stage_stores;
-        const BOOL any_img_store = !(ss_o & XN_STAGE_STORES_KNOWN) || !(ss_dp & XN_STAGE_STORES_KNOWN) ||
-                                   ((ss_o | ss_dp) & XN_STAGE_STORES_IMG) != 0u;
-        if (any_img_store) {
-          const uint32_t gss = o->geom_stage_stores, pss = o->ps_stage_stores;
-          const BOOL g_may_wr = !(gss & XN_STAGE_STORES_KNOWN) || (gss & XN_STAGE_STORES_IMG) != 0u;
-          const BOOL p_may_wr = !(pss & XN_STAGE_STORES_KNOWN) || (pss & XN_STAGE_STORES_IMG) != 0u;
-          BOOL mark_rta = NO;
-          if (g_may_wr) {
-            if (!geom_is_msc) {
-              mark_rta = YES;
-            } else {
-              const DxilAbi *ga = (draw_pipe->geom_msc_abi && draw_pipe->geom_msc_abi_bytes == sizeof(DxilAbi))
-                                      ? (const DxilAbi *)draw_pipe->geom_msc_abi : NULL;
-              if (!ga || ((ga->flags & DXIL_ABI_F_GLOBAL_HEAP) && xn_abi_global_may_write(ga->flags) &&
-                          !(gss & XN_STAGE_STORES_IMG_STATIC)))
-                mark_rta = YES;
-            }
-          }
-          if (!mark_rta && p_may_wr) {
-            if (!frag_is_msc) {
-              mark_rta = YES;
-            } else {
-              const DxilAbi *pa = (draw_pipe->msc_abi && draw_pipe->msc_abi_bytes == sizeof(DxilAbi))
-                                      ? (const DxilAbi *)draw_pipe->msc_abi : NULL;
-              if (!pa || ((pa->flags & DXIL_ABI_F_GLOBAL_HEAP) && xn_abi_global_may_write(pa->flags) &&
-                          !(pss & XN_STAGE_STORES_IMG_STATIC)))
-                mark_rta = YES;
-            }
-          }
-          if (mark_rta) rta_record_write_render_id(d, 0ull, 0u);
-        }
-      }
       if (d->shaderPack) {
         for (unsigned k = 0; k < 2; ++k) {
           __unsafe_unretained XNPackedStage *packed = (__bridge XNPackedStage *)draw_pipe->pack_stage[k];
@@ -9683,8 +9344,6 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
       const uint32_t alt_lanes = __builtin_expect(t_wa == 2u, 0) ? 0u : shader_alt_lanes(run_pipe, draw_pipe->object, draw_pipe->shader_alt[0]);
       const BOOL alt_whole = alt_lanes && mesh && !(x->flags & EXEC_DRAW_THREADS);   // a draw counted in threads would get other groups
       if (__builtin_expect(alt_lanes && !alt_whole, 0)) run_pipe = draw_pipe->object;
-      if (__builtin_expect(ms_count, 0)) { depth_state = ms_draw(d, s, b, x, o, r, !mesh && !args && m->topology == 4u && !(x->flags & EXEC_DRAW_INDEXED) && geom_is_msc); query = UINT32_MAX; }
-      else if (__builtin_expect(o->marks != 0u, 0) && ms_on(d)) ms_live(d, s, b, x, o, !mesh && !args && m->topology == 4u && !(x->flags & EXEC_DRAW_INDEXED) && geom_is_msc);
       if (pipeline != run_pipe || raster == UINT32_MAX) { [r setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)run_pipe]; pipeline = run_pipe; }
       if (__builtin_expect(draw_log != NULL, 0)) xnDrawWith(draw_log, run_pipe, (uint8_t)(gridLayersKind(o, draw_pipe) | (run_pipe != draw_pipe->object ? 8u : 0u)));
       static const MTLPrimitiveType types[] = {0, MTLPrimitiveTypePoint, MTLPrimitiveTypeLine, MTLPrimitiveTypeLineStrip, MTLPrimitiveTypeTriangle, MTLPrimitiveTypeTriangleStrip};
@@ -9728,7 +9387,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           // the driver to re-execute the previous draw's grid (confirmed by test_mdi_mesh_smoke PROBE_BUG_CHECK).
           // (M5 Pro, Metal 4.) Every path here writes the mesh-stage table per draw (MSC msc_bind_stage 0/1/2, else
           // env() vt index 0). Never add an ICB / MDI / "skip unchanged setAddress" shadow-dedup in front of this call:
-          // it would silently turn into wrong TG counts, duplicated draws and double blending. R86-31 retired the
+          // it would silently turn into wrong TG counts, duplicated draws and double blending. retired the
           // XNATIVE_IND_ZERO_PROBE injection that used to follow this call for exactly that reason.
           [r drawMeshThreadgroupsWithIndirectBuffer:args threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:g];
         }
@@ -9746,9 +9405,8 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
       else if (execTopoExpands(m->topology)) { if (c[0] / 3 && x->instances) [r drawPrimitives:t vertexStart:x->first vertexCount:(NSUInteger)execTopoVertices(m->topology, c[0]) instanceCount:x->instances baseInstance:x->base_instance]; }
       else if (c[0] && x->instances) [r drawPrimitives:t vertexStart:x->first vertexCount:c[0] instanceCount:x->instances baseInstance:x->base_instance];
     }
-    if (__builtin_expect(order != NULL, 0)) ind_idx = ind_after;
   }
-  d->rdBounded = bounded;   // R86-51: what a kept encoder's next render_draws resumes from
+  d->rdBounded = bounded;   // what a kept encoder's next render_draws resumes from
 }
 #undef RASTER_NE
 
@@ -9786,7 +9444,7 @@ static BOOL prepare_render_tail(__unsafe_unretained ExecMetal *d, const ExecStre
   return YES;
 }
 
-// ---- R86-51: XNATIVE_RP_KEEP_OPEN (exec_rp_keep.h). A pass's attachments as the join sees them.
+// XNATIVE_RP_KEEP_OPEN (exec_rp_keep.h). A pass's attachments as the join sees them.
 static void rk_sig(const ExecPass *p, XnRkPass *g) {
   memset(g, 0, sizeof *g);
   g->width = p->width; g->height = p->height; g->layers = p->layers;
@@ -9893,7 +9551,7 @@ static BOOL rk_try_append(__unsafe_unretained ExecMetal *d, const ExecStream *s,
       const ExecDraw *x = &s->draws[k];
       const ExecObject *po = execObject(x->pipeline);
       ndraws++;
-      queried |= x->query != 0 || ms_counts(d, x);
+      queried |= x->query != 0;
       stores |= rk_draw_stores(po);
       if (!po || po->kind != EXEC_PIPE_GRAPHICS || !(po->stage_stores & XN_STAGE_STORES_KNOWN) ||
           (po->stage_stores & XN_STAGE_STORES_MEM) != 0u)
@@ -9969,7 +9627,7 @@ static BOOL rk_try_append(__unsafe_unretained ExecMetal *d, const ExecStream *s,
       if (!d->rk.defer_labels[li].queue_only) { any_instream_lbl = YES; break; }
     }
     if (any_instream_lbl && !stores && !d->rk.label_bar && !lbl_br_ovf) {
-      // Wave W17-C: Pass the real per-stage next_buf_r_all (from xnCoGfxStageReadPolicy via co_build_pass)
+      // Pass the real per-stage next_buf_r_all (from xnCoGfxStageReadPolicy via co_build_pass)
       // and include all tracked shader buffer read ranges in lbl_br[] instead of hardcoded next_buf_r_all=1.
       co_build_pass(d, s, from, to, NO);
       co_built_for_lbl = YES;
@@ -10007,7 +9665,7 @@ static BOOL rk_try_append(__unsafe_unretained ExecMetal *d, const ExecStream *s,
   d->scopedGeom = d->scopedFrag = 0;
   d->warGeom = d->warFrag = 0;
   d->warUnscoped &= (uint8_t)~(XA_GEOM | XA_FRAG);
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9: U gains these draws as one more pass
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // U gains these draws as one more pass
     if (!co_built_for_lbl) co_build_pass(d, s, from, to, NO);
     xn_co_note_pass(&d->co, !((d->prevDirtyForDisp | d->prevDirtyForBlit) & (kGeometry | MTLStageFragment)), &d->coNextP);
     d->coNextPValid = NO;
@@ -10045,7 +9703,7 @@ static BOOL rk_try_append(__unsafe_unretained ExecMetal *d, const ExecStream *s,
 // With 16x16 the GPU now and then loses pieces of tiles of compressed targets (black blocks), and no wait helps: never 4, 5 or 7 in play.
 // Mode 8 is mode 7 with 32x16 for passes with targets. The game showed one suspicious piece in 2,595 pictures, so it stays off too.
 // Mode 9 is mode 7 for the passes whose targets are all plain (xn_plain_targets.inc) and mode 6 for the others. That is the form for play.
-uint32_t g_xn_tiles, g_xn_twice_tiles = 3;
+uint32_t g_xn_tiles;
 __attribute__((constructor)) static void tiles_env(void) { const char *v = getenv("XNATIVE_TILES"); if (v && v[0] >= '0' && v[0] <= '9' && !v[1]) g_xn_tiles = (uint32_t)(v[0] - '0'); }
 // The first colour's format of the passes that small tiles made shorter: the main scene, the decals, half floats.
 static BOOL small_tiles_help(MTLPixelFormat f) { return f == MTLPixelFormatRG8Unorm || f == MTLPixelFormatRGBA8Unorm_sRGB || f == MTLPixelFormatR32Float || f == MTLPixelFormatRGBA16Float; }
@@ -10093,18 +9751,14 @@ static BOOL tile_size(MTL4RenderPassDescriptor *q, uint32_t n) {
 #include "xn_plain_targets.inc"
 static BOOL tw_begin(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h);   // xn_pass_twice.inc
 static void tw_runs(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, BOOL use_direct_ind, uint64_t clamped_base);
-static BOOL gc_begin(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_t from, uint32_t to, uint32_t w, uint32_t h, uint32_t mode, BOOL *layers_first);   // xn_grid_check.inc
-static uint32_t gc_plant(const ExecStream *s, uint32_t from, uint32_t to);
 // xn_wait_check.inc
 extern uint32_t g_xn_wait_check; static uint32_t wc_last_draw(void); static BOOL wc_copied(const ExecPass *a);
 static int wc_begin(__unsafe_unretained ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, uint16_t no_write_mask, BOOL stores, BOOL queried, BOOL other);
 static void wc_log(int run);
 static BOOL wc_before(__unsafe_unretained ExecMetal *d, const ExecStream *s, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, BOOL use_direct_ind, uint64_t clamped_base);
 static void wc_after(__unsafe_unretained ExecMetal *d, const ExecStream *s, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, BOOL use_direct_ind, uint64_t clamped_base);
-static void gc_runs(__unsafe_unretained ExecMetal *d, const ExecStream *s, MTL4RenderPassDescriptor *q, uint32_t from, uint32_t to, uint32_t w, uint32_t h, BOOL use_direct_ind, uint64_t clamped_base, uint32_t n, BOOL layers_first);
 static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_t from, uint32_t to, uint64_t pre_clamped, BOOL has_pre_clamped) {
-  // Review #35 L1: Pre-materialize any lazy render-pass attachment BEFORE flush_pending_tex_upgrades
-  // so same-pass SRV sampling of a rematerialized attachment (e.g., RO depth SRV or mip SRV) sees live VIEWS[].
+  // Materialize attachments before flushing upgrades so this pass can sample their new views.
   for (uint32_t i = from; i < to; i++) if (s->ops[i].op == EXEC_OP_PASS) {
     const ExecPass *p0 = &s->passes[s->ops[i].at];
     for (int k = 0; k < 10; k++) {
@@ -10114,9 +9768,9 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     if (__builtin_expect((__atomic_load_n(&g_xn_plain_targets, __ATOMIC_RELAXED) | g_plain_made) != 0u, 0)) plain_targets(d, p0);
     break;
   }
-  flush_pending_tex_upgrades(d);
-  if (d->rkEnc && rk_try_append(d, s, from, to, pre_clamped, has_pre_clamped)) return;   // R86-51 (else rk_try_append closed it)
-  const ExecPass *a = NULL, *z = NULL; uint32_t n = 0; NSMutableData *rec = nil; BOOL queried = NO, ms_pass = NO;
+  flush_pending_tex_upgrades(d, YES);
+  if (d->rkEnc && rk_try_append(d, s, from, to, pre_clamped, has_pre_clamped)) return;
+  const ExecPass *a = NULL, *z = NULL; uint32_t n = 0; NSMutableData *rec = nil; BOOL queried = NO;
   int rk_stores = 0;
   BOOL any_depth_write = NO, any_stencil_write = NO, any_depth_test = NO, any_stencil_test = NO, any_depth_bounds = NO;
   uint32_t any_color_write = 0u;
@@ -10128,9 +9782,9 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     if (!p->depth.read_only) depth_ro = NO;
     if (!p->stencil.read_only) stencil_ro = NO;
     for (uint32_t k = p->first_draw; k < p->first_draw + p->draws; k++) {
-      const ExecDraw *x = &s->draws[k]; const BOOL ms = ms_counts(d, x); ms_pass |= ms; queried |= ms || x->query != 0;
+      const ExecDraw *x = &s->draws[k]; queried |= x->query != 0;
       const ExecObject *po = execObject(x->pipeline);
-      rk_stores |= rk_draw_stores(po);   // R86-51
+      rk_stores |= rk_draw_stores(po);
       if (xnBoundsTest(&s->rasters[x->raster])) any_depth_bounds = YES;   // reads the depth without DepthEnable
       if (!po || po->kind != EXEC_PIPE_GRAPHICS) {
         any_depth_write = YES;
@@ -10179,7 +9833,7 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     clamped_base = cl.gpu;
     Record *rp = (Record *)rec.mutableBytes;
     for (uint32_t j = 0; j < n_over; j++) rp[j].dst = clamped_base + (uint64_t)j * 20ull;
-    // R86-67B Rank #4: `over` only reads indirect draw args and writes fresh scratch + status.
+    // `over` only reads indirect draw args and writes fresh scratch + status.
     // Pass its exact read ranges instead of c == NULL so it doesn't fail CULL_OVL as c_null!
     BOOL over_co = d->co.mode != 0u && d->coInOps && !d->co.cur_valid && !max_barriers_on(d) &&
                    !(s->flags & EXEC_ORDER_TOTAL);
@@ -10200,8 +9854,6 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     records(d, rec.bytes, n_over);
     if (over_co) co_op_end(d);
   }
-  if (__builtin_expect(__atomic_load_n(&g_xn_mark_look, __ATOMIC_RELAXED) == 1u, 0)) ml_snapshot(d, s, from, to);
-  if (__builtin_expect(ms_on(d), 0)) ms_draws(d, s, from, to);
   if (atomic_load_explicit(&d->msc1dDirty, memory_order_acquire)) {
     BOOL pass_needs_1d_sync = NO;
     for (uint32_t i = from; i < to && !pass_needs_1d_sync; i++) {
@@ -10273,8 +9925,7 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
       }
     }
     // Any remaining unmatched pending clear could be sampled via bindless SRV by this pass: flush before encoding.
-    // flush_pending_clears ends with flush_pending_tex_upgrades, which may open compute encoder d->w;
-    // shut(d) MUST close d->w before writeTimestampIntoHeap / renderCommandEncoderWithDescriptor!
+    // Close any compute encoder opened by the flush before writing timestamps or starting the render pass.
     if (d->nPendingClears > 0) { flush_pending_clears(d); shut(d); }
   }
   MTL4RenderPassDescriptor *q = [MTL4RenderPassDescriptor new];
@@ -10332,24 +9983,15 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     tile_size(q, tiles != 9u ? tiles : small_tiles_pass(a) && targets_plain(d, a) ? 7u : 6u);
   }
   // xn_grid_layers.inc, behind tile_size: TILES 6 looks for a pass without any target, and the depth image of the layers comes after it. gl_n: the layers this pass is drawn in.
-  // gc_n (xn_grid_check.inc): the pass is drawn twice, once in so many layers and once as always, gc_layers_first says in which order, and what it wrote is compared.
-  uint32_t gl_n = 0u, gc_n = 0u; BOOL gl_depth = NO, gc_layers_first = NO;
+  uint32_t gl_n = 0u; BOOL gl_depth = NO;
   if (__builtin_expect(tw == UINT32_MAX, 0) && !queried) {
-    const uint32_t gl_ask = __atomic_load_n(&g_xn_grid_layers, __ATOMIC_RELAXED), gc_mode = __atomic_load_n(&g_xn_grid_check, __ATOMIC_RELAXED);
-    if (__builtin_expect(gc_mode != 0u, 0) && !pd_on && !has_pre_clamped) {
-      gc_n = gridLayersOf(s, from, to, w, h, gl_ask >= 2u ? gl_ask : 8u);
-      if (gc_n && !gc_begin(d, s, from, to, w, h, gc_mode, &gc_layers_first)) gc_n = 0u;
-      shut(d);   // gc_begin looks at the images the pass writes, which may have had to be made: no compute encoder may stay open under the render encoder
-    }
-    gl_n = gc_n ? (gc_layers_first ? gc_n : 0u) : gridLayersOf(s, from, to, w, h, gl_ask);
+    gl_n = gridLayersOf(s, from, to, w, h, __atomic_load_n(&g_xn_grid_layers, __ATOMIC_RELAXED));
     if (gl_n) gl_n = gridLayersPass(d, q, gl_n, w, h, &gl_depth);
-    if (gc_n && gc_layers_first && !gl_n) gc_n = 0u;   // no depth image for the layers: no check either, the pass is drawn as always
   }
   if (__builtin_expect((d->scaleFlags & EXEC_SCALE_FG_TITLES) != 0, 0) && a == z && a->color[0].texture)
     fg_snapshot_title_scene(d, s, a, q.colorAttachments[0], w, h);
   if (__builtin_expect(fg_cam_probe_wanted(d), 0))
-    fg_cam_cb_probe(d, s, a);   // R86-67A gCameraCB capture (O(1) hint fast path)
-  if (ms_pass) { q.visibilityResultBuffer = ms_samples(d); q.visibilityResultType = MTLVisibilityResultTypeAccumulate; }   // exec_mark_save.inc
+    fg_cam_cb_probe(d, s, a);   // gCameraCB capture (O(1) hint fast path)
   else if (queried) { q.visibilityResultBuffer = d->queries; q.visibilityResultType = MTLVisibilityResultTypeAccumulate;   // EXEC_OP_QUERY_ZERO before a query counts
   }
   uint32_t obs_nrt = 0u, obs_ds_fmt = 0u;
@@ -10369,7 +10011,7 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
   }
   int wc = 0;   // xn_wait_check.inc: this pass is drawn as in play and twice more behind a full wait
   if (__builtin_expect(__atomic_load_n(&g_xn_wait_check, __ATOMIC_RELAXED) != 0u, 0) && !pd_on && tw != UINT32_MAX) {
-    wc = wc_begin(d, s, a, q, from, to, w, h, rk_no_write_mask, rk_stores != 0, queried, gc_n || gl_n || (s->flags & EXEC_ORDER_TOTAL) || d->timed || ms_pass ||
+    wc = wc_begin(d, s, a, q, from, to, w, h, rk_no_write_mask, rk_stores != 0, queried, gl_n || (s->flags & EXEC_ORDER_TOTAL) || d->timed ||
                   (__atomic_load_n(&g_xn_wires, __ATOMIC_RELAXED) == 3u && wa_wants(d, s, from, to)));
     if ((wc == 2 || wc == 4) && !wc_before(d, s, q, from, to, w, h, use_direct_ind, clamped_base)) return;
   }
@@ -10391,7 +10033,7 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
   if (rt_reuse) d->pendingForFrag |= MTLStageFragment;
   if (__builtin_expect(__atomic_load_n(&g_xn_wait_check, __ATOMIC_RELAXED) != 0u, 0) && wc_copied(a)) d->pendingForFrag |= MTLStageBlit;   // xn_wait_check.inc still copies this target
   const BOOL wires = __builtin_expect(__atomic_load_n(&g_xn_wires, __ATOMIC_RELAXED) == 3u, 0) && wa_wants(d, s, from, to);   // xn_wires_after.inc; a pass drawn twice (xn_pass_twice.inc) leaves its wires out every time
-  BOOL defer = !wires && !wc && !pd_on && !gl_n && !gc_n && !has_pre_clamped && prepare_render_tail(d, s, from, to, n, queried);
+  BOOL defer = !wires && !wc && !pd_on && !gl_n && !has_pre_clamped && prepare_render_tail(d, s, from, to, n, queried);
   d->ticketQueried |= queried;
   id<MTL4RenderCommandEncoder> r = (d->f && !d->f->encodeFailed) ? [d->f->commands renderCommandEncoderWithDescriptor:q] : nil;
   if (!r) { note_encoder_fail(d, "render encoder"); return; }
@@ -10411,10 +10053,6 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
   }
   xnPlanDigestRenderBegin(&d->planDig, w, h, a->layers > 1 ? a->layers : 1u, tw == UINT32_MAX ? 1u : 0u, queried ? 1u : 0u);
   BOOL pass_touches_sl = NO;
-  RtaIdPair pass_rta[10];
-  uint32_t n_pass_rta = 0u;
-  const BOOL rta_on = rta_shared_active(d);
-  if (__builtin_expect(rta_on, 0)) rta_sync_share_gen(d);
   for (int k = 0; k < 10; k++) {
     const ExecTarget *t = target(a, k); if (!t->texture) continue;
     const ExecObject *o = execObject(t->texture);
@@ -10422,13 +10060,6 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     else if (sl_active(d)) {
       uint64_t sl_va = 0ull, sl_n = 0ull;
       if (tex_sl_guest_range(canon_base(t->texture), &sl_va, &sl_n)) pass_touches_sl = YES;
-    }
-    if (__builtin_expect(rta_on, 0)) {
-      RtaIdPair idp;
-      if (rta_obj_shared_id(o, &idp)) {
-        rta_promote_conflict_render(d, idp.heap_id, idp.slot_id);
-        pass_rta[n_pass_rta++] = idp;
-      }
     }
     uint32_t fmt = o ? o->format : 0u;
     MTLRenderPassAttachmentDescriptor *x = k < 8 ? (MTLRenderPassAttachmentDescriptor *)q.colorAttachments[(NSUInteger)k] : k == 8 ? q.depthAttachment : q.stencilAttachment;
@@ -10448,28 +10079,10 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     xnPlanDigestRenderAttach(&d->planDig, (uint32_t)k, fmt, (uint32_t)t->level, (uint32_t)t->slice,
                              (uint32_t)x.loadAction, (uint32_t)x.storeAction, cw[0], cw[1], cw[2], cw[3]);
   }
-  if (__builtin_expect(rta_on && xnRtAliasTrackHasAny(&d->rtaTrack), 0)) {
-    // If any draw in this pass may write an image UAV (or has unknown stores), fail-closed before first_render()
-    // so any dirty shared-heap writer flushes with ResourceAlias before this pass executes.
-    BOOL pass_may_wr_img = NO;
-    for (uint32_t i = from; i < to && !pass_may_wr_img; i++) {
-      if (s->ops[i].op != EXEC_OP_PASS) continue;
-      const ExecPass *ps = &s->passes[s->ops[i].at];
-      for (uint32_t dk = ps->first_draw; dk < ps->first_draw + ps->draws; dk++) {
-        const ExecObject *po = execObject(s->draws[dk].pipeline);
-        if (!po || po->kind != EXEC_PIPE_GRAPHICS || !(po->stage_stores & XN_STAGE_STORES_KNOWN) ||
-            (po->stage_stores & XN_STAGE_STORES_IMG) != 0u) {
-          pass_may_wr_img = YES;
-          break;
-        }
-      }
-    }
-    if (pass_may_wr_img) rta_promote_all_render(d);
-  }
-  if (__builtin_expect(d->co.mode != 0u, 0)) co_build_pass(d, s, from, to, defer); // R85-9: this pass's U entry
-  d->rkOpenStores = (uint8_t)(rk_stores ? 1u : 0u);   // R86-51 K3(a)
+  if (__builtin_expect(d->co.mode != 0u, 0)) co_build_pass(d, s, from, to, defer); // this pass's U entry
+  d->rkOpenStores = (uint8_t)(rk_stores ? 1u : 0u);
   {
-    // Wave W14-B (Fix 2): Track whether this render pass can write guest buffer / SL memory.
+    // Track whether this render pass can write guest buffer / SL memory.
     BOOL pass_may_wr_buf = pass_touches_sl;
     if (!pass_may_wr_buf && rk_stores) {
       for (uint32_t i = from; i < to && !pass_may_wr_buf; i++) {
@@ -10489,9 +10102,6 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
   }
   uint32_t ren_open_bars = first_render(d, r, YES);
   if (pass_touches_sl) sl_note_render_touch(d);
-  for (uint32_t ri = 0u; ri < n_pass_rta; ri++) {
-    rta_record_write_render_id(d, pass_rta[ri].heap_id, pass_rta[ri].slot_id);
-  }
   if (__builtin_expect(d->obsActive && d->f && d->f->obsAdmitted, 0)) {
     XnObsPassBegin pb;
     memset(&pb, 0, sizeof pb);
@@ -10530,21 +10140,20 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     return;
   }
   d->rdBounded = NO;   // a fresh encoder: default depth bounds
-  if (__builtin_expect(gc_n != 0u, 0)) t_gc_skip = gc_plant(s, from, to);   // xn_grid_check.inc: UINT32_MAX unless its planted fault is asked for
-  if (__builtin_expect(wc == 4, 0)) t_gc_skip = wc_last_draw();
+  if (__builtin_expect(wc == 4, 0)) t_wait_skip = wc_last_draw();
   if (wires) { t_wa = 1u; wa_note(s, from, to, use_direct_ind, clamped_base); }
   if (__builtin_expect(wc != 0, 0)) wc_log(0);
   render_draws(d, r, s, from, to, w, h, use_direct_ind, clamped_base);
   g_draw_log = NULL;
   t_wa = 0u;
-  t_gc_skip = UINT32_MAX;
+  t_wait_skip = UINT32_MAX;
   if (__builtin_expect(gl_n != 0u, 0)) { d->gridLayerEnc = nil; d->gridLayerN = 0u; d->gridLayerDepth = NO; }   // its draws are in: no later encoder at this address may be taken for it
   if (__builtin_expect(d->obsGeomEnd, 0))
     [r writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex | MTLRenderStageObject | MTLRenderStageMesh intoHeap:cur_heap(d) atIndex:d->obsGeomEnd - 1u];
   if (t1 != UINT32_MAX) [r writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:cur_heap(d) atIndex:t1];
   else if (__builtin_expect(d->passProf && pt1 != UINT32_MAX, 0)) [r writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:cur_heap(d) atIndex:pt1];
   else if (__builtin_expect(obs_own_ts, 0)) [r writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:cur_heap(d) atIndex:ot1];
-  // R86-51 / R86-90B: keep the encoder open for the next compatible pass (exec_rp_keep.h K1); rk_close ends it later.
+  // keep the encoder open for the next compatible pass (exec_rp_keep.h K1); rk_close ends it later.
   uint16_t rk_sdc = 0u, rk_ldc = 0u;
   const uint32_t rk_why = rk_keep_why(d, s, q, from, to, a, z, t1 != UINT32_MAX || pt1 != UINT32_MAX || obs_own_ts || wc != 0,
                                       queried, tw != UINT32_MAX, rk_no_write_mask, rk_clear_mask, &rk_sdc, &rk_ldc);
@@ -10723,7 +10332,6 @@ static void render(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32
     }
   }
   if (__builtin_expect(wc != 0, 0)) wc_after(d, s, q, from, to, w, h, use_direct_ind, clamped_base);
-  if (__builtin_expect(gc_n != 0u, 0)) gc_runs(d, s, q, from, to, w, h, use_direct_ind, clamped_base, gc_n, gc_layers_first);   // xn_grid_check.inc: the pass once more, the other way
   if (__builtin_expect(twice, 0)) { if (again) { t_tw_wires = wires; tw_runs(d, s, a, q, from, to, w, h, use_direct_ind, clamped_base); t_tw_wires = NO; } return; }
   if (__builtin_expect(pd_on, 0)) {
     const ExecDraw *x0 = NULL;
@@ -10927,7 +10535,7 @@ static void sync_scaler_reset_locked(__unsafe_unretained ExecMetal *d) {
     d->lastScaler = NULL;
   }
 }
-static void msc_tv_retire_deferred(__unsafe_unretained ExecMetal *d, NSMutableArray *views);   // R86-17: defined after retire_demat_cb
+static void msc_tv_retire_deferred(__unsafe_unretained ExecMetal *d, NSMutableArray *views);   // defined after retire_demat_cb
 static void retire_after_p2(__unsafe_unretained ExecMetal *d, NSMutableArray *views, uint64_t p2_ev);
 static id<MTLTexture> fg_ensure_tex(__unsafe_unretained ExecMetal *d, id<MTLTexture> __strong *slot,
                                     MTLPixelFormat fmt, uint32_t w, uint32_t h,
@@ -11150,7 +10758,7 @@ static BOOL blit2d_render(__unsafe_unretained ExecMetal *d, id<MTLTexture> st, i
   d->pendingForBlit |= MTLStageFragment;
   return YES;
 }
-// ---- R86-66B: whole-frame FG motion gate (exec_fg_motion_gate.h has the rule and the kernel).
+// whole-frame FG motion gate (exec_fg_motion_gate.h has the rule and the kernel).
 // t_present2_async adds fg_motion_stats to the P2's first FG encoder (ce0); t_show2 feeds the counts it wrote into the
 // slot's args buffer to the hysteresis once that P2 completed and drops the synthetic frame when the gate says so.
 _Static_assert(XN_FG_GATE_ARGS_OFF >= kP2PairArgsOff + sizeof(XnCompPairArgs), "gate records overlap the comp2d_pair args");
@@ -11307,7 +10915,7 @@ static void hb_on_present(__unsafe_unretained ExecMetal *d) {
   }
 }
 static BOOL fg_init_filters(__unsafe_unretained ExecMetal *d) {
-  fg_gate_init(d);   // R86-66B
+  fg_gate_init(d);
   if (d->fgGuideDepth && d->fgGuideFloat && d->fgGuard) return YES;
   MTLCompileOptions *options = [MTLCompileOptions new];
   options.mathMode = MTLMathModeSafe;
@@ -11326,7 +10934,7 @@ static BOOL fg_init_filters(__unsafe_unretained ExecMetal *d) {
     *pipes[i] = pipe;
     xnLedgerTrackMtl(d->ledger, (id<MTLAllocation>)pipe, XN_LEDGER_PIPELINE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
   }
-  // R86-56: optional. Without fg_guard_comp present2 keeps the unfused fg_guard + comp2d pair.
+  // optional. Without fg_guard_comp present2 keeps the unfused fg_guard + comp2d pair.
   id<MTLComputePipelineState> __strong *opt[] = {&d->fgGuardComp};
   NSString *opt_names[] = {@"fg_guard_comp"};
   for (unsigned i = 0; i < 1; i++) {
@@ -11512,9 +11120,6 @@ static BOOL fg_kind_encode(__unsafe_unretained ExecMetal *d, id<MTL4CommandBuffe
   __atomic_store_n(&g_xn_frame_gen_ran, XN_FG_KIND_APPLE, __ATOMIC_RELAXED);
   return NO;
 }
-// ANR and Redstone keep interpolating during fast motion unless ANR_FAST is zero.
-static inline BOOL fg_gate_now(__unsafe_unretained ExecMetal *d) { return !(d->fgKind && __atomic_load_n(&g_xn_anr_fast, __ATOMIC_RELAXED)); }
-
 // The interpolator is about to be replaced. The GPU may still run it, in the ticket being encoded or one committed before (t_present2) or in a present on its
 // own queue (t_present2_async): it is kept until both have ended. Nothing waits. fg_interp_sweep lets go of those that are done, at the presents after.
 static void fg_interp_retire(__unsafe_unretained ExecMetal *d) {
@@ -11652,7 +11257,7 @@ static BOOL scale_fx_spatial_run(__unsafe_unretained ExecMetal *d, id<MTLTexture
       dst.pixelFormat == fx.outputTextureFormat && dst.storageMode == MTLStorageModePrivate && !tex_on_buffer(dst) &&
       dst.width == dw && dst.height == dh) {
     if (execTextureEnsureUsage(d->e, dst_h, (uint32_t)req_out)) {
-      flush_pending_tex_upgrades(d);
+      flush_pending_tex_upgrades(d, YES);
       dst = texture_mat(d, dst_h);
     }
   }
@@ -11792,7 +11397,7 @@ static BOOL fg_snapshot_guides(__unsafe_unretained ExecMetal *d, const ExecCopy 
   MTLTextureUsage use = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
   uint32_t widx = d->fgGuideWriteIdx & 1u;
   if (d->f && d->fgGuideBusyVal[widx] > d->f->needP2DoneEv) d->f->needP2DoneEv = d->fgGuideBusyVal[widx];
-  // R86-92B: On dynamic render-target resize (adaptive resolution), drain any in-flight P2
+  // On dynamic render-target resize (adaptive resolution), drain any in-flight P2
   // reading this guide slot before fg_ensure_tex drops the old fgDepth/fgMotion textures.
   BOOL guide_resize = (d->fgDepth[widx] && (d->fgDepth[widx].width != w || d->fgDepth[widx].height != h)) ||
                       (d->fgMotion[widx] && (d->fgMotion[widx].width != w || d->fgMotion[widx].height != h));
@@ -11828,7 +11433,7 @@ static BOOL fg_snapshot_guides(__unsafe_unretained ExecMetal *d, const ExecCopy 
   d->fgFar[widx] = fmaxf(planes[0], planes[1]);
   if (d->fgNear[widx] >= d->fgFar[widx]) { d->fgNear[widx] = 0.1f; d->fgFar[widx] = 10000.f; }
   d->fgFov[widx] = radians > 0 && radians < M_PI ? radians * (180.f / (float)M_PI) : 60.f;
-  // R86-67A: the FFX frameTimeDelta (ms float bits in to_va >> 32; sanitized to [1, 250] ms, else 0 = not supplied).
+  // the FFX frameTimeDelta (ms float bits in to_va >> 32; sanitized to [1, 250] ms, else 0 = not supplied).
   d->fgDeltaSec[widx] = xn_fg_ftd_unpack(x->to_va) * 1e-3f;
   return YES;
 }
@@ -11840,7 +11445,7 @@ static void scale_guides(__unsafe_unretained ExecMetal *d, const ExecCopy *x, id
       if (want_reset && d->fgHasGuides) d->fgWantReset = YES;
       return;
     }
-    // R86-15 C4: the previous frame's guides were never presented (a dropped present). The next pair would
+    // the previous frame's guides were never presented (a dropped present). The next pair would
     // interpolate N-1 -> N+1 with N+1 -> N motion vectors (every moving thing doubles): reset the history instead.
     BOOL skipped = d->fgHasGuides && d->fgGuideSeq != d->fgConsumedGuideSeq;
     d->fgHasGuides = fg_snapshot_guides(d, x, z, m);
@@ -11881,11 +11486,11 @@ static void fg_stands_in(__unsafe_unretained ExecMetal *d, BOOL now) {
 // by output / content itself, and contentWidth / contentHeight default to inputWidth / inputHeight).
 typedef struct { float mv_to_out[2]; uint32_t flags, pad; } FgGuardArgs;  // == exec_fg.inc FgGuardArgs
 _Static_assert(sizeof(FgGuardArgs) == 16, "FgGuardArgs layout");
-// R86-56 == exec_p2_fuse_core.h FgCompArgs (fg_guard_comp): the guard constants, then comp2d's has1 / srgb1 / dw / dh,
+// == exec_p2_fuse_core.h FgCompArgs (fg_guard_comp): the guard constants, then comp2d's has1 / srgb1 / dw / dh
 // and how the unfused 'guarded' intermediate stored the guard value (exec_p2_fuse_core.h p2_store_load).
 typedef struct { FgGuardArgs ga; uint32_t has1, srgb1, dw, dh, quant, pad0, pad1, pad2; } FgCompArgs;
 _Static_assert(sizeof(FgCompArgs) == 48, "FgCompArgs layout");
-// fg_guard constants: flags 0 = the interpolator's picture as it is, only broken values repaired (R86-74A). The guide
+// fg_guard constants: flags 0 = the interpolator's picture as it is, only broken values repaired. The guide
 // motion (render pixels * fgMvScale[gidx]) to scene-output pixels goes along; the shader reads it only with bit 3.
 static FgGuardArgs fg_guard_args(__unsafe_unretained const ExecMetal *d, id<MTLTexture> motion, uint32_t gidx, uint32_t sw, uint32_t sh) {
   FgGuardArgs a = {{0.0f, 0.0f}, 0u, 0u};
@@ -11895,8 +11500,8 @@ static FgGuardArgs fg_guard_args(__unsafe_unretained const ExecMetal *d, id<MTLT
   }
   return a;
 }
-// R86-67A: MetalFX fi.deltaTime (seconds) from the title's own FFX frameTimeDelta for
-// the guides being interpolated (slot gidx), else cpu_dt (the clamped CPU present interval, the pre-R86-67A value).
+// MetalFX fi.deltaTime (seconds) from the title's own FFX frameTimeDelta for
+// the guides being interpolated (slot gidx), else cpu_dt.
 // History resets stay on the CPU interval (dt_ns > 250 ms): presentation pacing is not simulation time.
 static float fg_fi_delta_time(__unsafe_unretained ExecMetal *d, uint32_t gidx, float cpu_dt) {
   static int said = 0;
@@ -11914,7 +11519,7 @@ static float fg_fi_delta_time(__unsafe_unretained ExecMetal *d, uint32_t gidx, f
   return cpu_dt;
 }
 
-// R86-67A: feed validated, FP64-reanchored worldToViewMatrix and unjittered
+// feed validated, FP64-reanchored worldToViewMatrix and unjittered
 // viewToClipMatrix (plus exact CB aspectRatio) to MTL4FXFrameInterpolator, failing closed to matrix_identity_float4x4
 // (MetalFX's "not supplied" sentinel) whenever unavailable, or any Criteria 1..5 check fails.
 static void fg_fi_apply_cam_matrices(__unsafe_unretained ExecMetal *d, id<MTL4FXFrameInterpolator> fi, uint32_t gidx,
@@ -11969,7 +11574,7 @@ static inline BOOL fsr4_tex_readable(id<MTLTexture> t) {
   return t != nil && !t.framebufferOnly && (!t.usage || (t.usage & MTLTextureUsageShaderRead) != 0);
 }
 
-// W19-F1: Sanitize raw HDR color for FSR4 (prepare_color.metal has no NaN/Inf management).
+// Sanitize raw HDR color for FSR4 (prepare_color.metal has no NaN/Inf management).
 // Maps NaN/negative to 0.0 and +Inf to 65504.0 into a private non-aliased texture on d->w,
 // ordered after all prior color producers and before shut(d) / FSR4 consumption.
 // Apple's upscaler: lamps brighter than this many times the mean are dimmed with their colour kept (exec_kernels.inc finite_hdr); 0 leaves them, as before. Control line "set APPLE_LAMPS".
@@ -12060,26 +11665,16 @@ static BOOL scale_fsr4(__unsafe_unretained ExecMetal *d, const ExecCopy *x, id<M
 
   const BOOL hoist_guides = (d->scaleFlags & EXEC_SCALE_FRAME_GEN) != 0;
 
-  // R86-83A (Rank 2): native inline Metal 4 FSR 4.1.2 encoding directly on hw0's MTL4CommandBuffer,
+  // native inline Metal 4 FSR 4.1.2 encoding directly on hw0's MTL4CommandBuffer
   // eliminating the Metal 4 <-> Metal 3 fsr4Queue split & fsr4Event handoff.
   {
     pthread_mutex_lock(&d->scaler_lock);
     sync_scaler_reset_locked(d);
     BOOL reset = !d->fsr4Used || (x->fill & 1);
     pthread_mutex_unlock(&d->scaler_lock);
-    // fsr411_runtime.h:1800 queue_before uses MTL4VisibilityOptionDevice (not ResourceAlias, and MTLStageAll
-    // excludes MTLStageResourceState). Flush any pending alias / SharedLinear / mapping-edit state with VIS
-    // before shut(d) so FSR 4 sees 100% coherent color, depth, and motion-vector inputs.
-    rta_sync_share_gen(d);
-    BOOL rta_fsr_dirty = NO;
-    if (xnRtAliasTrackHasAny(&d->rtaTrack)) {
-      XnRtAliasConflict fc;
-      if (xnRtAliasTrackCollectAll(&d->rtaTrack, &fc) && ((fc.enc_disp | fc.prev_disp) != 0ull))
-        rta_fsr_dirty = YES;
-    }
+    // Flush pending aliases and mapping edits before the scaler reads its inputs.
     BOOL pre_alias_dirty = ((d->encAliasDirtyForDisp | d->prevAliasDirtyForDisp) != 0) ||
                            ((d->slEncDirtyForDisp | d->slPrevDirtyForDisp) != 0) ||
-                           rta_fsr_dirty ||
                            ((d->xaMask & XA_DISP) != 0) ||
                            (d->synced_gen < d->edit_gen);
     if (pre_alias_dirty) {
@@ -12233,12 +11828,7 @@ static BOOL scale_fsr4(__unsafe_unretained ExecMetal *d, const ExecCopy *x, id<M
       note_encoder_fail(d, "FSR4 output conversion");
       return YES;
     }
-    if (!hoist_guides) {
-      scale_guides(d, x, z, m, mv, reset);
-      point(d);
-    } else if (!direct) {
-      point(d);
-    }
+    if (!hoist_guides || !direct) point(d);
     return YES;
   }
 
@@ -12251,7 +11841,7 @@ static BOOL scale_fx(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
   d->fgScaleNo++;
   BOOL refused = NO;   // FSR 4 or Arm's
   touch_obj(d, co); touch_obj(d, do_); touch_obj(d, zo); touch_obj(d, mo); if (ro) touch_obj(d, ro);
-  d->fgLastDepthRoot = (zo->view && zo->parent) ? zo->parent : (ExecHandle)x->from_va;   // R86-67A CB probe
+  d->fgLastDepthRoot = (zo->view && zo->parent) ? zo->parent : (ExecHandle)x->from_va;
   d->fgLastMotionRoot = (mo->view && mo->parent) ? mo->parent : (ExecHandle)(x->from_va >> 32);
   id<MTLTexture> c = texture_mat(d, x->from_texture), dt = texture_mat(d, x->to_texture);
   if ((d->scaleFlags & EXEC_SCALE_METALFX_SPATIAL) && c && dt &&
@@ -12279,7 +11869,7 @@ static BOOL scale_fx(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
     XnFsr4 *now = fsr4_wanted(d);
     const BOOL arm = nss_wanted(d);
     if (now != d->fsr4Now || arm != d->nssNow) { d->fsr4Now = now; d->nssNow = arm; d->fsr4Used = NO; }   // its own history is of long ago, or none
-    // R86-84A: Upgrade standalone Private 2D 1080p RGBA16F/RG11B10F targets to ShaderWrite so FSR 4.1.2 writes
+    // Upgrade standalone Private 2D 1080p RGBA16F/RG11B10F targets to ShaderWrite so FSR 4.1.2 writes
     // directly without a temporary RGBA16F copy + blit2d_render pass.
     BOOL fsr4_direct_fmt = dt && (dt.pixelFormat == MTLPixelFormatRGBA16Float ||
                                   dt.pixelFormat == MTLPixelFormatRG11B10Float);
@@ -12293,7 +11883,7 @@ static BOOL scale_fx(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
          dt != texture_root(c) && dt != texture_root(z) && dt != texture_root(m)));
     if (fsr4_want_sw &&
         execTextureEnsureUsage(d->e, x->to_texture, MTLTextureUsageShaderWrite)) {
-      flush_pending_tex_upgrades(d);
+      flush_pending_tex_upgrades(d, YES);
       dt = texture_mat(d, x->to_texture);
     }
     if (scale_fsr4(d, x, c, z, m, dt, j, mv, pre)) { fg_stands_in(d, NO); xnUpscalerRan(arm ? XN_RAN_ARM : now == d->fsr4 ? XN_RAN_FSR4 : now == d->fsr4More[0] ? XN_RAN_FSR4_BIG : XN_RAN_FSR4_MAX); return YES; }
@@ -12327,7 +11917,7 @@ static BOOL scale_fx(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
       dt.pixelFormat == fx.outputTextureFormat && dt.storageMode == MTLStorageModePrivate && !tex_on_buffer(dt) &&
       dt.width == x->to_origin[0] && dt.height == x->to_origin[1]) {
     if (execTextureEnsureUsage(d->e, x->to_texture, (uint32_t)req_out)) {
-      flush_pending_tex_upgrades(d);
+      flush_pending_tex_upgrades(d, YES);
       dt = texture_mat(d, x->to_texture);
     }
   }
@@ -12562,8 +12152,8 @@ static MTLStages copy_one(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
               x->to_texture, dw, dh, (unsigned long)dt.pixelFormat, (unsigned long)dt.usage, d->blit2d != nil);
     }
     if ((dt.usage & MTLTextureUsageShaderWrite) && (st.usage & MTLTextureUsageShaderRead) && d->blit2d) {
-      const BOOL blit_src_al = obj_is_non_rta_aliased_tex(x->from_texture);
-      const BOOL blit_dst_al = obj_is_non_rta_aliased_tex(x->to_texture);
+      const BOOL blit_src_al = obj_is_aliased_tex(x->from_texture);
+      const BOOL blit_dst_al = obj_is_aliased_tex(x->to_texture);
       if (__builtin_expect(d->passProf, 0) && d->ppSeg.kind != PP_KIND_BLIT && pp_can_split_blit_enc(d)) shut(d);
       uint32_t args[4] = {sw, sh, dw, dh};
       Piece p = put(d, args, sizeof args);
@@ -12671,7 +12261,7 @@ static MTLStages copy(__unsafe_unretained ExecMetal *d, const ExecCopy *x) {
     if (g_xn_levels_check) unfilled_done(d, x->to_texture, x->to_level, UINT32_MAX);   // as much as the game wants there
     if (g_xn_levels_check) left_filled(d, x->to_texture, x->to_level, 0, 0, 0);
     d->rowsAnyQueue = YES;
-    flush_pending_tex_upgrades(d);
+    flush_pending_tex_upgrades(d, YES);
     d->rowsAnyQueue = NO;
   }
   return used;
@@ -12832,10 +12422,8 @@ static void clear(__unsafe_unretained ExecMetal *d, const ExecStream *s, const E
     const ExecObject *cbo = pc.base ? execObject(pc.base) : NULL;
     BOOL is_sl_clear = (__atomic_load_n(&o->shared_lin, __ATOMIC_ACQUIRE) != 0u) ||
                        (cbo && __atomic_load_n(&cbo->shared_lin, __ATOMIC_ACQUIRE) != 0u);
-    RtaIdPair clr_rta_id;
-    BOOL is_rt_alias_clear = rta_shared_active(d) && rta_obj_shared_id(o, &clr_rta_id);
     if (is_sl_clear || o->lin || (cbo && cbo->lin)) sl_note_render_touch(d);
-    if (!is_sl_clear && !is_rt_alias_clear && o->samples <= 1 && !(s->flags & EXEC_ORDER_TOTAL) && !max_barriers_on(d) && (!d->timed || timed_can_opt_on(d)) && !pd_on) {
+    if (!is_sl_clear && o->samples <= 1 && !(s->flags & EXEC_ORDER_TOTAL) && !max_barriers_on(d) && (!d->timed || timed_can_opt_on(d)) && !pd_on) {
       xnHunt(XN_HUNT_A06_OF);
       enqueue_pending_clear(d, &pc, d->op);
     } else {
@@ -12845,12 +12433,6 @@ static void clear(__unsafe_unretained ExecMetal *d, const ExecStream *s, const E
     return;
   }
   if (pending_clear_has_base(d, x->texture)) flush_pending_clears(d);
-  RtaIdPair fb_clr_rta;
-  const BOOL fb_has_rta = rta_shared_active(d) && rta_obj_shared_id(o, &fb_clr_rta);
-  if (fb_has_rta) {
-    rta_sync_share_gen(d);
-    rta_promote_conflict_copy(d, fb_clr_rta.heap_id, fb_clr_rta.slot_id, NO, YES, NO);
-  }
   point(d);
   d->pendingForBlit |= d->pendingForDisp | (d->prevDirtyForBlit & (kGeometry | MTLStageFragment));
   uint32_t block, n = execFormatBytes(o->format, x->plane, &block), wide = at(o->width, x->level), tall = at(o->height, x->level); ExecRect all = {0, 0, (int32_t)wide, (int32_t)tall};
@@ -12862,8 +12444,7 @@ static void clear(__unsafe_unretained ExecMetal *d, const ExecStream *s, const E
       Region r = {row, row * h, MTLSizeMake(w, h, 1), MTLOriginMake((NSUInteger)q->left, y, deep ? x->slice : 0)}; to_texture(d, o, x->level, deep ? 0 : x->slice, x->plane, &r, p.buffer, p.offset);
     }
   }
-  if (obj_is_non_rta_aliased_tex(x->texture)) alias_note_enc_at(d, MTLStageBlit, XN_BV_AD_CLEAR);
-  if (fb_has_rta) rta_record_write_enc_id(d, fb_clr_rta.heap_id, fb_clr_rta.slot_id, MTLStageBlit);
+  if (obj_is_aliased_tex(x->texture)) alias_note_enc_at(d, MTLStageBlit, XN_BV_AD_CLEAR);
   d->pendingForGeom |= (d->dirtyForGeom & kWorkNoAs);
   d->pendingForFrag |= (d->dirtyForFrag & kWorkNoAs);
   point(d);
@@ -12874,7 +12455,7 @@ static void *nb_alloc_upload(void *ud, uint64_t bytes, uint64_t align, uint64_t 
   if (out_gpu) *out_gpu = p.gpu;
   return p.cpu;
 }
-// MscDescEntry {gpuVA, textureViewID, metadata}: exec_bind_memo.h (W22-A3: shared with the CB re-resolve).
+// MscDescEntry {gpuVA, textureViewID, metadata}: exec_bind_memo.h.
 
 static _Atomic uint32_t g_exact_n, g_exact_ordinary, g_exact_unsure, g_exact_unread;   // [EXACT_SAMP]: samplers of pipelines that the scene's bias acts on
 // Whether a pipeline's stage uses this sampler only for reads that name their level (include/exec.h). What is not known keeps the scene's bias.
@@ -12892,7 +12473,7 @@ static void exact_samp_print(void) {
           atomic_load_explicit(&g_exact_unsure, memory_order_relaxed), atomic_load_explicit(&g_exact_unread, memory_order_relaxed));
 }
 // exact: this shader uses it only for reads that name their level. It gets the game's own bias, not the scene's.
-static uint64_t msc_make_const_sampler(__unsafe_unretained ExecMetal *d, const uint32_t w[4], uint8_t cmp, uint32_t exact, uint32_t *out_bias_bits) {
+static uint64_t msc_make_const_sampler(__unsafe_unretained ExecMetal *d, const uint32_t w[4], uint8_t cmp, uint32_t exact) {
   static const int8_t wraps[8] = {
     MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat,
     MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeMirrorClampToEdge,
@@ -12902,7 +12483,6 @@ static uint64_t msc_make_const_sampler(__unsafe_unretained ExecMetal *d, const u
   for (uint32_t i = 0; i < d->nMscConstSamps; i++) {
     if (d->mscConstSamps[i].cmp == cmp && d->mscConstSamps[i].exact == exact && memcmp(d->mscConstSamps[i].w, w, 16) == 0) {
       uint64_t rid = d->mscConstSamps[i].res_id;
-      if (out_bias_bits) *out_bias_bits = d->mscConstSamps[i].bias_bits;
       [d->lock unlock];
       return rid;
     }
@@ -12928,7 +12508,6 @@ static uint64_t msc_make_const_sampler(__unsafe_unretained ExecMetal *d, const u
   if (s.lodMaxClamp < s.lodMinClamp) s.lodMaxClamp = s.lodMinClamp;
   if (!execSamplerReduction(s, w[0])) return 0ull;
   float bias = execSamplerBias(w, cmp || exact, d->c.scene_lod_bias);
-  uint32_t bias_bits = 0u;
   static _Atomic uint32_t n_logged;   // each distinct sampler comes here once
   if (atomic_fetch_add_explicit(&n_logged, 1u, memory_order_relaxed) < 128u)
     fprintf(stderr, "[SAMPLER_BIAS] game=%.3f used=%.3f exact=%u aniso=%u mip=%u cmp=%d lod=%.2f..%.2f w=%08x,%08x,%08x,%08x\n",
@@ -12947,10 +12526,9 @@ static uint64_t msc_make_const_sampler(__unsafe_unretained ExecMetal *d, const u
   [d->kept addObject:ss];
   if (d->nMscConstSamps < kMscConstSampCacheSize) {
     MscConstSampEntry *ce = &d->mscConstSamps[d->nMscConstSamps++];
-    memcpy(ce->w, w, 16); ce->cmp = cmp; ce->exact = (uint8_t)exact; ce->res_id = rid; ce->bias_bits = bias_bits;
+    memcpy(ce->w, w, 16); ce->cmp = cmp; ce->exact = (uint8_t)exact; ce->res_id = rid;
   }
   [d->lock unlock];
-  if (out_bias_bits) *out_bias_bits = bias_bits;
   return rid;
 }
 
@@ -13013,11 +12591,11 @@ static id<MTLTexture> msc_get_null_uav(__unsafe_unretained ExecMetal *d, uint32_
   if (tex) {
     resident_ensure(d, (id<MTLAllocation>)tex, XN_LEDGER_TEX_STORAGE);
     d->mscNullUav[want_ty][comp_ty] = tex;
-    __atomic_store_n(&d->mscNullUavId[want_ty][comp_ty], tex.gpuResourceID._impl, __ATOMIC_RELEASE);   // W26-A; the bind helper reads it
+    __atomic_store_n(&d->mscNullUavId[want_ty][comp_ty], tex.gpuResourceID._impl, __ATOMIC_RELEASE);
   }
   return tex;
 }
-// W26-A: msc_get_null_uav's resource id (0: none), without loading the texture once it exists.
+// msc_get_null_uav's resource id (0: none), without loading the texture once it exists.
 static inline uint64_t msc_null_uav_id(__unsafe_unretained ExecMetal *d, uint32_t want_ty, uint8_t comp_ty) {
   want_ty = msc_type_for_1d(want_ty);
   if (want_ty >= 8u || comp_ty >= 3u) return 0ull;
@@ -13025,7 +12603,7 @@ static inline uint64_t msc_null_uav_id(__unsafe_unretained ExecMetal *d, uint32_
   return d->mscNullUavId[want_ty][comp_ty];
 }
 
-// R86-60B: the DX_ATOM_U64 legacy-parity sink (xnMscAtom64Route). 1x1 RG32Uint with ShaderAtomic: the one format Metal
+// the DX_ATOM_U64 legacy-parity sink (xnMscAtom64Route). 1x1 RG32Uint with ShaderAtomic: the one format Metal
 // allows the ulong texture atomic on (Apple9 only; callers reach here only behind xnMscUavBindable, i.e. atomic64Ok). Its
 // contents are never read: the MSC op's bounds guard limits it to texel (0,0) and no resource or row aliases it.
 static id<MTLTexture> msc_atom64_sink(__unsafe_unretained ExecMetal *d) {
@@ -13045,7 +12623,7 @@ static id<MTLTexture> msc_atom64_sink(__unsafe_unretained ExecMetal *d) {
   }
   return tex;
 }
-// R86-60B: one reason-7 exit of msc_bind_stage (XN_R7_*): count it and log the first 24 under XNATIVE_MSC_STATS.
+// one reason-7 exit of msc_bind_stage (XN_R7_*): count it and log the first 24 under XNATIVE_MSC_STATS.
 static void msc_r7_note(__unsafe_unretained ExecMetal *d, int geom, int is_pixel, uint32_t why, const ExecObject *o, uint32_t i,
                         const DxilResEntry *re, uint32_t row, uint32_t a, uint32_t b) {
   const uint32_t st = geom ? 2u : is_pixel ? 1u : 0u;
@@ -13084,7 +12662,7 @@ static inline uint32_t msc_vcls_host(uint32_t word1) {
   return (b >> 1) | ((b & 1u) << 1);
 }
 
-// ---- Wave W22-A1/A2: msc_bind_stage's memo recorder (exec_bind_memo.h; exec thread). A fresh bind run with a recorder
+// msc_bind_stage's memo recorder (exec_bind_memo.h; exec thread). A fresh bind run with a recorder
 // R notes every view row it reads (the row's seqlock version, sampled BEFORE the read), every object handle whose
 // liveness it observed, the epochs it consumed (ep_flags) and, in program order, each side effect a hit must replay
 // (R->log). Anything the replay cannot reproduce sets R->byp and the bind is not stored.
@@ -13136,7 +12714,7 @@ static inline void memo_rec_dep(MscMemoRec *R, uint32_t row) {
 }
 static inline void memo_rec_live(MscMemoRec *R, ExecHandle h) {
   if (!R || !h) return;
-  const uint64_t bit = 1ull << ((uint32_t)h & 63u);   // W26-A: a clear bit proves h is not listed (as dep_bloom)
+  const uint64_t bit = 1ull << ((uint32_t)h & 63u);   // a clear bit proves h is not listed (as dep_bloom)
   if (R->live_bloom & bit) {
     for (uint32_t i = 0; i < R->nlive; i++)
       if (R->live[i] == (uint32_t)h) return;
@@ -13165,7 +12743,7 @@ static inline void msc_memo_dyn(MscMemoDyn *dy, __unsafe_unretained const ExecMe
   dy->gb[2] = ce ? ce->group_base[2] : 0u;
   if (m->mesh_dyn && ce) memcpy(dy->disp, ce->dispatch, sizeof dy->disp);
   if (m->glob_res && ce) { dy->window = ce->window; dy->reserved = ce->reserved; }
-  // d->uavDirty raw UAV index; R86-6 (RB-1b): the ticket's own slot when it has one.
+  // d->uavDirty raw UAV index; (RB-1b): the ticket's own slot when it has one.
   if (m->use_global)
     dy->uw116 = d->mscViewRows * 2u + (d->f->dirtySlot < EXEC_RB_SLOTS ? 1056u + d->f->dirtySlot : 1049u);
 }
@@ -13243,7 +12821,7 @@ static int msc_resolve_raw_view_slot(__unsafe_unretained ExecMetal *d, const Exe
   uint32_t row = w[4] & 0xffffffu;
   int ours = (((w[0] ^ 0x54230001u) | (w[6] ^ ~w[4])) == 0u);
   if (ours && row != 0u && row < d->c.view_rows && d->viewShadow) {
-    memo_rec_dep(R, row);   // W22-A1: before the shadow read
+    memo_rec_dep(R, row);   // before the shadow read
     const GpuViewRow *sr = &d->viewShadow[row];
     uint32_t g0 = __atomic_load_n(&sr->generation, __ATOMIC_ACQUIRE);
     if (g0 == w[5] && !(__builtin_expect(g_execNbPlant != NULL, 0) && g_execNbPlant())) {
@@ -13273,7 +12851,7 @@ static int msc_resolve_raw_view_slot(__unsafe_unretained ExecMetal *d, const Exe
 }
 
 static uint64_t msc_get_null_buf_gpu(__unsafe_unretained ExecMetal *d) {
-  if (__builtin_expect(d->mscNullBufGpu != 0ull, 1)) return d->mscNullBufGpu;   // W26-A
+  if (__builtin_expect(d->mscNullBufGpu != 0ull, 1)) return d->mscNullBufGpu;
   if (!d->mscNullBuf) {
     id<MTLBuffer> b = [d->device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
     if (b) {
@@ -13530,16 +13108,16 @@ static void msc_mark_1d_writable_dirty(__unsafe_unretained ExecMetal *d) {
   [d->lock unlock];
 }
 
-// R86-17 (F1): drop a row's cached type views with the same discipline as its mscRow2dSwiz (deferRetire: GPU-ordered
+// drop a row's cached type views with the same discipline as its mscRow2dSwiz (deferRetire: GPU-ordered
 // retirement after the queued work; nil: the caller's path already retires the row, release now). Under d->lock.
 static void msc_tv_clear_row_locked_inner(__unsafe_unretained ExecMetal *d, uint32_t row, NSMutableArray *deferRetire);
 static void msc_tv_clear_row_locked(__unsafe_unretained ExecMetal *d, uint32_t row, NSMutableArray *deferRetire) {
-  execNbRowVerBegin(row_ver(d, row));   // W22-A1: a memoized bind may name one of these views
+  execNbRowVerBegin(row_ver(d, row));   // a memoized bind may name one of these views
   msc_tv_clear_row_locked_inner(d, row, deferRetire);
   execNbRowVerEnd(row_ver(d, row));
 }
 static void msc_tv_clear_row_locked_inner(__unsafe_unretained ExecMetal *d, uint32_t row, NSMutableArray *deferRetire) {
-  if (d->mscRowFv && row < d->c.view_rows && d->mscRowFv[row]) {   // R86-48: the row's format views, same discipline
+  if (d->mscRowFv && row < d->c.view_rows && d->mscRowFv[row]) {   // the row's format views, same discipline
     MscFvRow *fr = d->mscRowFv[row];
     d->mscRowFv[row] = NULL;
     for (int k = 0; k < 2; k++) {
@@ -13710,7 +13288,7 @@ static BOOL msc_setup_1d_row_body(__unsafe_unretained ExecMetal *d, uint32_t row
   if (out_write_id) *out_write_id = wt ? m2.gpuResourceID._impl : 0ull;
   return YES;
 }
-// W22-A3 (A3-4): the 1D mirrors (mscRow2d / mscRow2dSwiz / the row's type views) are per-row inputs of msc_bind_stage's
+// the 1D mirrors (mscRow2d / mscRow2dSwiz / the row's type views) are per-row inputs of msc_bind_stage's
 // SRV-1D binds, so every writer brackets them with the row's seqlock version (nesting-safe: setup calls clear).
 static void msc_clear_1d_row_locked(__unsafe_unretained ExecMetal *d, uint32_t row, NSMutableArray *deferRetire) {
   _Atomic uint32_t *rv = row_ver(d, row);
@@ -13733,7 +13311,7 @@ static BOOL msc_setup_1d_row_locked(__unsafe_unretained ExecMetal *d, uint32_t r
 // shader's declared MTLTextureType `want_ty`, or 0 (the caller then fails the bind with reason 7 as before).
 // bound_id is what the row binds now (the row texture or its swizzle view); a view is only ever derived from, and
 // cached against, that exact texture, so a row whose storage changed can never bind a stale view. Views share the
-// row texture's storage and are made resident (ledger + commit) before their ID is returned (D6 rule 1). Exec thread.
+// row texture's storage and are made resident (ledger + commit) before their ID is returned.
 // wr: the image is written (vo and bound_id are the row's write texture). Its views are kept apart from the ones that are read (XN_TV_WR in
 // ty), have no swizzle, and there is none for storage that is not there yet: the caller then falls back as before.
 enum { XN_TV_WR = 0x80u };
@@ -13828,7 +13406,7 @@ static uint64_t msc_typeview_id(__unsafe_unretained ExecMetal *d, uint32_t row, 
   }
   if (way < 0) way = !tr->tv[0] ? 0 : !tr->tv[1] ? 1 : (int)(tr->next & 1u);
   const BOOL tv_replace = tr->tv[way] != NULL;
-  if (tv_replace) execNbRowVerBegin(row_ver(d, row));   // W22-A1: a memoized bind may name the replaced view
+  if (tv_replace) execNbRowVerBegin(row_ver(d, row));   // a memoized bind may name the replaced view
   if (tr->tv[way]) {   // an older view may still be named by queued work: retire it after that work
     id<MTLTexture> old = (id<MTLTexture>)CFBridgingRelease(tr->tv[way]);
     tr->tv[way] = NULL;
@@ -13885,12 +13463,12 @@ static uint64_t msc_typeview_known(__unsafe_unretained ExecMetal *d, uint32_t ro
 }
 
 
-// R86-48: the gpuResourceID of a same-storage pixel-format view of view row `row`'s bound write
+// the gpuResourceID of a same-storage pixel-format view of view row `row`'s bound write
 // texture in the MSC UAV's declared class `want_cls`, or 0 (the caller then fails the bind with reason 8 as before).
 // bound_id is the row's write gpuResourceID; the view is only ever derived from, and cached against, the texture that
 // binds it now (wo's object), so a row whose storage changed can never bind a stale view. exec_msc_fmtview.h decides
 // which reinterpretations are bit-exact and Metal-legal (32-bit channels, integer target, PixelFormatView already on
-// the storage). Views are made resident (ledger + commit) before their ID is returned (D6 rule 1). Exec thread.
+// the storage). Views are made resident (ledger + commit) before their ID is returned.
 static uint64_t msc_fmtview_id(__unsafe_unretained ExecMetal *d, uint32_t row, const ExecObject *wo, uint32_t want_cls, uint64_t bound_id,
                                uint32_t *why_out) {
   *why_out = XN_FV_ROW;
@@ -13952,7 +13530,7 @@ static uint64_t msc_fmtview_id(__unsafe_unretained ExecMetal *d, uint32_t row, c
   (void)xnLedgerEnsureCommittedMtl(d->ledger, fv, tex, nil, nil, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
   if (way < 0) (void)xnFvFind(&fr->w, bound_id, pf, &way, &stale);
   const BOOL fv_replace = fr->fv[way] != NULL;
-  if (fv_replace) execNbRowVerBegin(row_ver(d, row));   // W22-A1: a memoized bind may name the replaced view
+  if (fv_replace) execNbRowVerBegin(row_ver(d, row));   // a memoized bind may name the replaced view
   if (fr->fv[way]) {   // an older view may still be named by queued work: retire it after that work
     id<MTLTexture> old = (id<MTLTexture>)CFBridgingRelease(fr->fv[way]);
     fr->fv[way] = NULL;
@@ -14000,7 +13578,7 @@ static void msc_sync_1d_to_2d(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCo
       started = YES;
       d->ticketDidGlobalSync = YES;
       d->msc1dSyncs++;
-      [e barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_raw(d, XN_PD_BARRIER_ENCODER, MTLStageDispatch | MTLStageBlit, MTLStageBlit, MTL4VisibilityOptionDevice, 8);
+      [e barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_note(d, MTL4VisibilityOptionDevice, 8);
     }
     d->msc1dCopies += n;
     for (uint32_t k = 0; k < n; k++) {
@@ -14020,7 +13598,7 @@ static void msc_sync_1d_to_2d(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCo
     if (left) [d->lock lock];
   } while (left);
   if (!started) return;
-  [e barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; bp_raw(d, XN_PD_BARRIER_ENCODER, MTLStageBlit, MTLStageDispatch, MTL4VisibilityOptionDevice, 8);
+  [e barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; bp_note(d, MTL4VisibilityOptionDevice, 8);
 }
 
 static void msc_sync_2d_to_1d(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCommandEncoder> e) {
@@ -14056,8 +13634,8 @@ static void msc_sync_2d_to_1d(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCo
   [d->lock unlock];
   d->mscLast1dUavCount = 0u;
   if (n == 0u) return;
-  d->msc2d1dSyncs++;   // R86-13c: [MSC_CS] 2d1d=
-  [e barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_raw(d, XN_PD_BARRIER_ENCODER, MTLStageDispatch, MTLStageBlit, MTL4VisibilityOptionDevice, 8);
+  d->msc2d1dSyncs++;   // [MSC_CS] 2d1d=
+  [e barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_note(d, MTL4VisibilityOptionDevice, 8);
   for (uint32_t k = 0; k < n; k++) {
     id<MTLTexture> s2 = srcs[k], d1 = dsts[k], bm2 = base_m2s[k];
     NSUInteger mips = MIN(s2.mipmapLevelCount, d1.mipmapLevelCount);
@@ -14076,7 +13654,7 @@ static void msc_sync_2d_to_1d(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCo
       }
     }
   }
-  [e barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_raw(d, XN_PD_BARRIER_ENCODER, MTLStageBlit, MTLStageDispatch | MTLStageBlit, MTL4VisibilityOptionDevice, 8);
+  [e barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; bp_note(d, MTL4VisibilityOptionDevice, 8);
   if (any_unaliased || atomic_load_explicit(&d->msc1dUnaliasedCount, memory_order_acquire) != 0u) {
     [d->lock lock];
     for (uint32_t k = 0; k < n; k++) {
@@ -14137,30 +13715,28 @@ static inline void facts_raw_view(VariantProof *f, const DxilResEntry *re, const
 }
 
 // Returns 1 on success (sets argument table buffers 0/1/2), 0 on fail-closed fallback (sets fb_reason 1..11).
-// ---- R86-13 (BAR_DEFER): msc_bind_stage's access collector for the title dispatch being bound (d->bdColl,
+// msc_bind_stage's access collector for the title dispatch being bound (d->bdColl
 // stage 2 only). It records what the binder binds, in the proof's spaces (exec_bar_defer.h): buffers as guest-VA ranges,
 // textures as storage roots. Anything it cannot place exactly widens the class (*_all) or marks the set inexact.
 enum { BD_SRC_SRV = 1, BD_SRC_UAV = 2 };
-// One guest-VA range, recorded in physical-page space (R86-13b): every buffer range of the proof goes through here, so
+// One guest-VA range, recorded in physical-page space: every buffer range of the proof goes through here, so
 // all of them live in that one space. Two VAs that map the same physical page (MEM_RB_MULTI_VA) name the same physical
 // bytes: exact. The GPU page table is fixed for the whole epoch (memGpuSubmit runs only at ticket begin, exec.c;
-// dev.begin resets the epoch; EXEC_OP_MAP / any non-dispatch op in works() marks it untracked). R86-13c (13c-2a): one
+// dev.begin resets the epoch; EXEC_OP_MAP / any non-dispatch op in works() marks it untracked). (13c-2a): one
 // lockless walk of the table (memGpuPhysRuns: exec thread, no copyEnter CAS, no second walk); more than 16 physical
 // runs merge across the closest physical gaps into a superset (sound: only adds bytes; XnBdAcc.merged). A range that
 // cannot be placed (> 1 GiB: BUF_BIG; outside mem / unbacked / host pages: BUF_UNBACKED) widens the buffer classes
 // (13c-2b: a 4 MiB .. 1 GiB range goes through the BUF_BIG cache, d->bdBig: one walk per (lo, hi, table version))
 // only: buffers never alias textures (private Metal storage). A writable view is also read (RMW, atomics).
 _Static_assert(MEM_PAGE == (1ull << XN_BD_PG_SHIFT) && (MEM_LO % MEM_PAGE) == 0ull && MEM_NONE == XN_BD_PG_NONE &&
-               XN_BD_PHYS_OK == 0, "R86-13b: physical-page space");
-// R86-13c (13c-2b) / R86-83A: memGpuPhysRunsSl as an XnBdWalkSl (ud: the Mem).
+               XN_BD_PHYS_OK == 0, "physical-page space");
+// memGpuPhysRunsSl as an XnBdWalkSl (ud: the Mem).
 static uint32_t bd_mem_walk_sl(void *ud, uint64_t lo, uint64_t hi, uint64_t (*runs)[2], uint32_t cap, uint32_t *nr, int *has_sl) {
   return memGpuPhysRunsSl((Mem *)ud, lo, hi - lo, runs, cap, nr, has_sl);
 }
-#include "exec_fixed_check.inc"
 static void bd_buf(__unsafe_unretained ExecMetal *d, XnBdAcc *a, uint64_t lo, uint64_t hi, BOOL write) {
   if (lo >= hi) return;
-  if (fcOn() && write) fcNoteWrite(lo, hi);
-  // R86-86A (Wave V4 Rank 3): when read buffer class is already widened (e.g. GLOBAL_RO_PROVEN or an earlier
+  // when read buffer class is already widened (e.g. GLOBAL_RO_PROVEN or an earlier
   // widened slot), a non-write check_sl is 0 and adding read runs is a no-op; skip memGpuPhysRunsSl() completely.
   if (!write && a->buf_r_all) return;
   const uint64_t npg = ((hi - 1ull) >> XN_BD_PG_SHIFT) - (lo >> XN_BD_PG_SHIFT) + 1ull;
@@ -14182,7 +13758,7 @@ static void bd_buf(__unsafe_unretained ExecMetal *d, XnBdAcc *a, uint64_t lo, ui
       why = XN_BD_WHY_BUF_UNBACKED;
     }
   } else if (__builtin_expect(d->bdBig != NULL, 1)) {
-    // R86-13c (13c-2b) / R86-83A: > 4 MiB: the BUF_BIG cache (one walk per (lo, hi, tableGen, linGen); caches exact has_sl).
+    // > 4 MiB: the BUF_BIG cache (one walk per (lo, hi, tableGen, linGen); caches exact has_sl).
     const XnBdBigEntry *e;
     int hit;
     const uint32_t r = xn_bd_big_get_sl(d->bdBig, lo, hi, memGpuTableGen(d->mem), memLinLeaseGen(d->mem),
@@ -14257,7 +13833,7 @@ static uint64_t bd_tex_root(ExecHandle h) {
   return 0ull;
 }
 // One bound SRV / UAV texture (its view row). No row / no view object: unbounded texture class.
-// R86-13c (13c-1): 1D / 1DArray views get the same storage-root key as any other view (they were inexact). Every
+// 1D / 1DArray views get the same storage-root key as any other view (they were inexact). Every
 // storage such a view reaches (the 1D texture, the base's height-1 mirror bo->msc_m2 or a view of it, a standalone
 // row mirror) is storage of that one root, and each write to it is (a) a dispatch write, collected as tw of the root
 // (1D UAVs bind the row's mirror; key = root of write_h), (b) a sync blit that full Dispatch <-> Blit encoder barrier
@@ -14265,7 +13841,7 @@ static uint64_t bd_tex_root(ExecHandle h) {
 // ... Blit -> Dispatch|Blit), so it races no dispatch on either side, or (c) a non-dispatch op (upload, copy, render
 // pass, xnative kernel), already untracked. A lazy view bound to a dummy keeps its own root (conservative); > 16 1D
 // UAVs fail the bind (MSC_FAIL 7: no MSC program, INEX_FB). D1_BOUND is a diagnostics bit only.
-// R86-67B: the subresource box of root `key` that a binding of view h can touch. Views are
+// the subresource box of root `key` that a binding of view h can touch. Views are
 // flat (execTextureViewTyped: parent = the root, base_level / base_slice absolute in it), so a view of key covers
 // exactly levels [base_level, +levels) x slices [base_slice, +slices) of it; Metal views never reach outside that range.
 // The root itself, anything not a direct view of key, a 1D / 1DArray binding or texture (the MSC 2D mirrors, 13c-1),
@@ -14286,10 +13862,10 @@ static void bd_coll_tex(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const Exec
     xn_bd_widen_tex_sl(a, wr ? 1 : 0, XN_BD_WHY_TEX_NULL, sl_active(d));
     return;
   }
-  const uint64_t box = t.box;   // R86-67B
+  const uint64_t box = t.box;
   xn_bd_acc_tex_r_box(a, key, box);
   if (wr) xn_bd_acc_tex_w_box(a, key, box);
-  // R86-67B: a SharedLinear root IS guest memory (R86-63D: a linear texture on mem's dense buffer; ShaderWrite / RT
+  // a SharedLinear root IS guest memory (: a linear texture on mem's dense buffer; ShaderWrite / RT
   // are in its usage envelope), so the same bytes a raw / typed buffer binding names: the access is also those bytes.
   // Keys alone never met a buffer range (texture and buffer classes are disjoint), which missed e.g. an SL SRV read
   // racing a later raw-buffer store to its guest pages.
@@ -14299,22 +13875,10 @@ static void bd_coll_tex(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const Exec
     bd_buf(d, a, sl_va, sl_va + sl_n, NO);
     if (wr) bd_buf(d, a, sl_va, sl_va + sl_n, YES);
   }
-  if (__builtin_expect(rta_shared_active(d), 0)) {
-    RtaIdPair idp;
-    if (rta_obj_shared_id(t.root, &idp)) {
-      const uint64_t heap_key = (1ull << 62) | idp.heap_id;
-      xn_bd_acc_tex_r_box(a, heap_key, XN_BD_BOX_FULL);
-      rta_disp_note_access(d, idp.heap_id, idp.slot_id);
-      if (wr) {
-        xn_bd_acc_tex_w_box(a, heap_key, XN_BD_BOX_FULL);
-        rta_disp_note_write(d, idp.heap_id, idp.slot_id);
-      }
-    }
-  }
 }
-// R86-67B (route=nb): the access set of a legacy-MSL native-bind dispatch whose pipeline carries
+// the access set of a legacy-MSL native-bind dispatch whose pipeline carries
 // XN_STAGE_STORES_NB_EXACT (every guest access is through a static slot; include/exec.h), re-read side-effect free
-// from the descriptors execNbResolve just bound (same thread, same encode point). Per slot (flags are the OR over the
+// from the descriptors execNbResolveEx just bound (same thread, same encode point). Per slot (flags are the OR over the
 // slot's uses, gpuc2BindPlanExtractSlots): SAMPLER none; CB the V# (bd_coll_slot; heap-relative bases widen); BUFFER the
 // V#'s bytes only for linear, bounds-checked forms (no swizzle / add-tid, OOB mode 0, or mode 3 with stride 0: the
 // resolver's fast forms, whose shader limit never exceeds num_records * stride), anything else widens the class; VIEW
@@ -14375,10 +13939,9 @@ static void bd_coll_nb(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const ExecO
     xn_bd_widen_buf(a, 0, XN_BD_WHY_INEX_GLOB);
   }
   const ExecNbCtx nbc = {
-    .mem = d->mem, .view_shadow = d->viewShadow, .views_live = d->mscLiveViews, .view_rows = d->c.view_rows,
+    .mem = d->mem, .view_shadow = d->viewShadow, .view_rows = d->c.view_rows,
     .samplers = d->mscLiveSamplers, .sampler_rows = d->c.sampler_rows, .alloc_upload = NULL, .alloc_ud = NULL,
-    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u, .variant_id = 0u,
-    .epoch = d->nbEpoch,
+    .ended_ticket = execEnded(d->e), .dirty = &d->nbDirty, .pipe_handle = 0u, .plan_hash = 0u,
   };
   for (uint32_t k = 0; k < n; k++) {
     const ExecBindSlot *bs = &slots[k];
@@ -14438,7 +14001,7 @@ static void bd_coll_nb(__unsafe_unretained ExecMetal *d, XnBdAcc *a, const ExecO
     }
   }
 }
-// R86-90B (BAR_VIS_MODE=3): check MSC render-stage (VS/MS/PS) raw/typed UAV buffer descriptors for SharedLinear overlap.
+// check MSC render-stage (VS/MS/PS) raw/typed UAV buffer descriptors for SharedLinear overlap.
 static inline void msc_note_render_uav_vbuf_sl(__unsafe_unretained ExecMetal *d, const uint32_t *w, uint64_t bound) {
   if (!sl_active(d) || sl_render_dirty_all(d)) return;
   if (w && (w[0] | w[1] | w[2] | w[3]) == 0u && bound == 0ull) return;
@@ -14458,8 +14021,8 @@ static inline void msc_note_render_uav_vbuf_sl(__unsafe_unretained ExecMetal *d,
       (memGpuRangeBarFacts(d->mem, lo, hi - lo, MEM_BAR_SL) & MEM_BAR_SL))
     sl_note_render_touch(d);
 }
-// A bound buffer V# (raw / typed; w NULL: unread): the BAR_DEFER collector's access (R86-13) or, for a render-stage UAV,
-// its SharedLinear note. W22-A1: with a recorder, logged for replay (every gate is re-evaluated then).
+// A bound buffer V# (raw / typed; w NULL: unread): the BAR_DEFER collector's access or, for a render-stage UAV
+// its SharedLinear note. : with a recorder, logged for replay (every gate is re-evaluated then).
 static inline void msc_note_vbuf(__unsafe_unretained ExecMetal *d, MscMemoRec *R, XnBdAcc *bdc, const ExecObject *o, int stage,
                                  const uint32_t *w, uint64_t bound, int uav) {
   if (bdc) {
@@ -14470,7 +14033,7 @@ static inline void msc_note_vbuf(__unsafe_unretained ExecMetal *d, MscMemoRec *R
     if (R) mscMemoLogSlv(&R->log, w, bound);
   }
 }
-// The bind itself (msc_bind_stage below runs its prologue, then this directly or through the W22-A1 memo). R: the memo
+// The bind itself. R: the memo
 // recorder of a bind that may be stored (NULL: a plain bind). Callers guarantee abi is valid and n_stage_slots <= 128.
 static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                                const ExecStageData *sb, int stage,
@@ -14478,12 +14041,11 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
                                __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape,
                                MscMemoRec *R) {
   const int geom = stage == 0, is_pixel = stage == 1;
-  XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // R86-13: the title dispatch's access collector (else NULL)
+  XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // the title dispatch's access collector (else NULL)
   const int bdl = bdc != NULL;
   uint32_t needs_1d;
   const DxilAbi *abi = geom ? o->geom_msc_abi : o->msc_abi;
   const uint64_t *sids = geom ? o->geom_msc_const_samp_ids : o->msc_const_samp_ids;
-  const uint32_t *bias = geom ? o->geom_msc_const_samp_bias : o->msc_const_samp_bias;
   const ExecBindSlot *stage_slots = geom ? o->geom_bind_slots : is_pixel ? o->pixel_bind_slots : o->bind_slots;
   uint32_t n_stage_slots = geom ? o->ngeom_bind_slots : is_pixel ? o->npixel_bind_slots : o->nbind_slots;
   uint64_t stage_plan_hash = geom ? o->geom_bind_plan_hash : is_pixel ? o->pixel_bind_plan_hash : o->bind_plan_hash;
@@ -14491,13 +14053,12 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
 
   uint32_t raw_v[128][4];
   uint8_t raw_v_ok[128];
-  NativeSlot slots_buf[128];   // W22-A0(c): MSC binds read the resolved slots on the CPU only: no GPU slot upload
+  NativeSlot slots_buf[128];   // MSC binds read the resolved slots on the CPU only: no GPU slot upload
   const BOOL vrow_cb = d->curHw != 2u && d->nHw > 2u;
   ExecNbDescCache *const dc = d->descCache;
   ExecNbCtx nbc = {
     .mem = d->mem,
     .view_shadow = d->viewShadow,
-    .views_live = d->mscLiveViews,
     .view_rows = d->c.view_rows,
     .samplers = d->mscLiveSamplers,
     .sampler_rows = d->c.sampler_rows,
@@ -14507,8 +14068,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     .dirty = &d->nbDirty,
     .pipe_handle = 0u,
     .plan_hash = stage_plan_hash,
-    .variant_id = 0u,
-    .epoch = ++d->nbEpoch,
     .on_view_row = vrow_cb ? (R ? memo_on_view_row : nb_on_view_row) : NULL,
     .out_raw_v = raw_v,
     .out_raw_ok = raw_v_ok,
@@ -14522,7 +14081,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     .dcache = dc,
     .dc_row_ver = d->rowVer,
   };
-  if (dc)   // W22-A3: O(1); flushes on a new ticket / page table / window table / sampler epoch / row tables
+  if (dc)   // O(1); flushes on a new ticket / page table / window table / sampler epoch / row tables
     execNbDcBegin(dc, d->f->ticket, memGpuWindowGeneration(d->mem), memGpuTableGen(d->mem),
                   atomic_load_explicit(&d->samplerEpoch, memory_order_acquire), d->c.view_rows, d->c.sampler_rows,
                   d->viewShadow, d->mscLiveSamplers, d->rowVer);
@@ -14545,10 +14104,10 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         if (R->dep_row[k] != UINT32_MAX) memo_rec_dep_ver(R, R->dep_row[k], R->dep_ver[k]);
     }
   }
-  // W22-A0(d): the resolver already noted each resolved VIEW slot's row (on_view_row, same gate as nb_on_view_row's).
+  // the resolver already noted each resolved VIEW slot's row (on_view_row, same gate as nb_on_view_row's).
   #define MSC_SLOT_ROW_NOTED(re) ((re)->bp_slot != 0xfffeu && (re)->bp_slot < n_stage_slots && stage_slots && \
                                   stage_slots[(re)->bp_slot].opcode_class == BIND_OP_VIEW)
-  // W26-A: R's list already holds this row from the resolver's snapshot (the loop above; its first snapshot wins, and a
+  // R's list already holds this row from the resolver's snapshot (the loop above; its first snapshot wins, and a
   // full list has already set R->byp), so memo_rec_dep would re-read the version and find the row.
   #define MSC_SLOT_DEP_RECORDED(re, row_) (R && (re)->bp_slot != 0xfffeu && (re)->bp_slot < n_stage_slots && stage_slots && \
                                            R->dep_row[(re)->bp_slot] == (row_))
@@ -14557,7 +14116,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
   mo->n_vsb = 0u;
 
   uint32_t nres = abi->n_res_heap;
-  // W26-A: packed stages live in d->shaderPack's immutable table (set once at create): no retain needed here or below.
+  // packed stages live in d->shaderPack's immutable table (set once at create): no retain needed here or below.
   __unsafe_unretained XNPackedStage *guard = pack_shape ? (__bridge XNPackedStage *)o->pack_stage[0] : nil;
   uint32_t matched_textures = 0;
   if (guard && !guard->count) guard = nil;
@@ -14647,7 +14206,6 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
       if (msc_generic_null(re, sl)) continue;
       if (uav && xnMscUavNullAsZero(re->atomic_u32) &&
           ((sl->flags & NATIVE_SLOT_F_NULL) || !sl->write_or_compare_id)) continue;
-      if (__builtin_expect(__atomic_load_n(&g_xn_fixed_wrong, __ATOMIC_RELAXED), 0) && re->comp_ty != 3u && stage == 2) { *fb_reason = uav ? 8u : 6u; return 0; }
       if ((sl->flags & NATIVE_SLOT_F_NULL) || !(uav ? sl->write_or_compare_id : sl->address_or_read_id) ||
           (re->comp_ty != 3u && ((sl->flags >> NATIVE_SLOT_VCLS_SHIFT) & 3u) != re->comp_ty) ||
           (!uav && (re->atomic_u32 == DX_SRV_NORM_UNORM || re->atomic_u32 == DX_SRV_NORM_SNORM) &&
@@ -14669,7 +14227,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     msc_sync_mem_bands(d);
     nr_alloc = nres ? nres : 1u;
     ns_alloc = nsamp ? nsamp : 1u;
-    // W22-A1: a wrap bumps mscRingLap (a memoized global bind names its slices only while the lap is unchanged).
+    // a wrap bumps mscRingLap (a memoized global bind names its slices only while the lap is unchanged).
     static_res_base = d->mscStaticResBase + mscMemoRingTake(&d->mscResRingCur, nr_alloc, kMscStaticRingRes, &d->mscRingLap);
     static_samp_base = d->mscStaticSampBase + mscMemoRingTake(&d->mscSampRingCur, ns_alloc, kMscStaticRingSamp, &d->mscRingLap);
     hunt_ring(d, 0, static_res_base - d->mscStaticResBase); hunt_ring(d, 1, static_samp_base - d->mscStaticSampBase);
@@ -14725,7 +14283,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
       case DX_BIND_CB:
       case DX_BIND_CB_RAW: {
         uint64_t host_gpu = 0ull, bytes = 0ull;
-        uint32_t bd_w[4] = {0, 0, 0, 0};   // R86-13: the V# behind host_gpu (bd_wok)
+        uint32_t bd_w[4] = {0, 0, 0, 0};   // the V# behind host_gpu (bd_wok)
         int bd_wok = 0;
         if (re->bp_slot == 0xfffeu) {
           uint32_t w[4] = {0, 0, 0, 0};
@@ -14737,16 +14295,16 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           const uint64_t *win = memGpuWindowTableHost(d->mem);
           if (!win) { MSC_FAIL(4u); break; }
           uint32_t lim_dw;
-          execNbCbDecode(w, b->view_heap, b->sampler_heap, win, &host_gpu, &lim_dw);   // W22-A3: the shared decode
+          execNbCbDecode(w, b->view_heap, b->sampler_heap, win, &host_gpu, &lim_dw);   // the shared decode
           bytes = (uint64_t)lim_dw * 4ull;
         } else {
           if (re->bp_slot >= n_stage_slots || !slots_cpu) { MSC_FAIL(4u); break; }
           const NativeSlot *sl = &slots_cpu[re->bp_slot];
           host_gpu = sl->address_or_read_id;
           bytes = (uint64_t)sl->byte_length * 4ull;
-          // R86-13 / R86-86A: native bind already read a CB / buffer slot's V# into raw_v[bp_slot] (a view slot names a texture: unbounded)
+          // native bind already read a CB / buffer slot's V# into raw_v[bp_slot] (a view slot names a texture: unbounded)
           const ExecBindSlot *bs = stage_slots ? &stage_slots[re->bp_slot] : NULL;
-          // W22-A1: a recorded bind always reads it (a replay re-evaluates the collector's buf_r_all early-out).
+          // a recorded bind always reads it (a replay re-evaluates the collector's buf_r_all early-out).
           if (bdl && (R || !bdc->buf_r_all) &&
               bs && (bs->opcode_class == 1u || bs->opcode_class == 4u))
             bd_wok = msc_get_slot_vsharp(&nbc, b, sb, s, stage_slots, n_stage_slots, re->bp_slot, raw_v, raw_v_ok, 128u, bd_w);
@@ -14765,7 +14323,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         }
         if (re->min_bytes > 0u && bytes < (uint64_t)re->min_bytes) { *fb_reason = 4u; return 0; }
         if (bdl) {
-          if (bdc) bd_coll_vbuf(d, bdc, bd_wok ? bd_w : NULL, bytes, NO);   // R86-13
+          if (bdc) bd_coll_vbuf(d, bdc, bd_wok ? bd_w : NULL, bytes, NO);
           if (R) mscMemoLogBdc(&R->log, i, bd_wok ? bd_w : NULL, bytes);
         }
         rheap[i] = (MscDescEntry){ host_gpu, 0ull, bytes };
@@ -14827,15 +14385,15 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         }
         uint32_t row = sl->generation;
         const ExecObject *vo = NULL;
-        uint64_t tv_id = 0ull;   // R86-17 (F1): a view of the bound texture with the declared type
+        uint64_t tv_id = 0ull;   // a view of the bound texture with the declared type
         if (row > 0u && row < d->c.view_rows && d->rowMeta) {
-          if (!MSC_SLOT_DEP_RECORDED(re, row)) memo_rec_dep(R, row);   // W22-A1: before rowMeta (the resolver's earlier snapshot of the row wins)
+          if (!MSC_SLOT_DEP_RECORDED(re, row)) memo_rec_dep(R, row);   // before rowMeta (the resolver's earlier snapshot of the row wins)
           ExecHandle vh = d->rowMeta[row].view_h;
           vo = vh ? execObject(vh) : NULL;
           if (vo) memo_rec_live(R, vh);
           if (!vo || vo->type != want_ty) {
             if (vo && d->mscTypeView) {
-              // W22-A1: the type view depends on the storage object (materialize / usage swaps bump usageEpoch). A
+              // the type view depends on the storage object (materialize / usage swaps bump usageEpoch). A
               // replay counts what a repeat of this bind would: a cache hit for a view this bind created.
               const uint64_t h0 = d->tvHits + d->tvCreated, dm0 = d->tvDummy;
               tv_id = msc_typeview_known(d, row, vh, vo, want_ty, sl->address_or_read_id);
@@ -14856,9 +14414,9 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         if (guard) {
           matched_textures += msc_pack_guard_match(d, d->rowPackCache, guard, i, row, vo, bind_id, NO);
         }
-        if (tv_id) bind_id = tv_id;   // R86-17 (F1): after the pack guard, which matches the row's own texture
+        if (tv_id) bind_id = tv_id;   // after the pack guard, which matches the row's own texture
         if (want_ty == MTLTextureType1D || want_ty == MTLTextureType1DArray) {
-          // W22-A3 (A3-4): memoizable. The 1D mirrors (mscRow2d / mscRow2dSwiz) are rowVer-bracketed by their only
+          // memoizable. The 1D mirrors (mscRow2d / mscRow2dSwiz) are rowVer-bracketed by their only
           // writers (msc_setup / clear_1d_row_locked), the row's version is recorded before they are read, and the
           // lazy-dummy choice depends on the storage object's materialization (usageEpoch).
           needs_1d = 1u;
@@ -14900,25 +14458,20 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
           bind_id = m2_id;
         }
-        if (row > 0u && !MSC_SLOT_ROW_NOTED(re)) {   // W22-A0(d): a resolved VIEW slot's row is already noted
+        if (row > 0u && !MSC_SLOT_ROW_NOTED(re)) {   // a resolved VIEW slot's row is already noted
           nb_on_view_row((__bridge void *)d, row);
           if (R) mscMemoLogRow(&R->log, row);
         }
-        if (__builtin_expect(stage == 2 && vo != NULL && rta_shared_active(d), 0)) {
-          memo_rec_byp(R, MSC_MEMO_BYP_RTA);
-          RtaIdPair idp;
-          if (rta_obj_shared_id(vo, &idp)) rta_disp_note_access(d, idp.heap_id, idp.slot_id);
-        }
         if (bdl) {
-          if (bdc) bd_coll_tex(d, bdc, o, row, NO, want_ty);   // R86-13
+          if (bdc) bd_coll_tex(d, bdc, o, row, NO, want_ty);
           if (R) mscMemoLogBdt(&R->log, row, 0, want_ty);
         }
         rheap[i] = (MscDescEntry){ 0ull, bind_id, 0ull };
         break;
       }
       case DX_BIND_UAV: {
-        // R86-26: a DX_ATOM_U64 entry (64-bit texture atomic) binds only on Apple9 with XNATIVE_MSC_ATOM64 on; any
-        // unknown atomic_u32 never. Else the legacy pipeline runs (reason 12, the R86-20b-1 route).
+        // a DX_ATOM_U64 entry (64-bit texture atomic) binds only on Apple9 with XNATIVE_MSC_ATOM64 on; any
+        // unknown atomic_u32 never. Else the legacy pipeline runs.
         if (!xnMscUavBindable(re->atomic_u32, d->atomic64Ok, msc_atom64_on())) {
           if (re->atomic_u32 == XN_ATOM_U64) d->mscAtom64Refused++;
           MSC_FAIL(XN_MSC_FB_ATOM64); break;
@@ -14941,7 +14494,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         if (!(sl->flags & NATIVE_SLOT_F_NULL) && !xnClassRawOk(re, (sl->flags >> NATIVE_SLOT_VCLS_SHIFT) & 3u)) { *fb_reason = 8u; return 0; }   // a fact, not the shader's wish: no view in another format, the general form writes it
         if (xnMscAtom64Route(msc_atom64_sink_on(), re->atomic_u32, re->bp_slot != 0xfffeu, sl->write_or_compare_id,
                              sl->flags, want_ty) == XN_A64_SINK) {
-          // R86-60B (XNATIVE_MSC_ATOM64_SINK): the legacy guard skips this entry's op (null slot, or a row whose class
+          // the legacy guard skips this entry's op (null slot, or a row whose class
           // is not uint: e.g. RG32Float row 4437), and a DX_ATOM_U64 entry has no other use (exec_msc_typeview.h), so
           // bind the sink: observably the legacy skip. Bookkeeping as the native DX_ATOM_U64 bind (and as LS notes the
           // legacy route's static UAV rows): the slot's row, if any, is a written UAV row (over-approximation: safe).
@@ -14959,7 +14512,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
           const BOOL srow_ok = srow > 0u && srow < d->c.view_rows;
           if (srow_ok) nb_on_view_row((__bridge void *)d, srow);
-          if (bdc && srow_ok) bd_coll_tex(d, bdc, o, srow, YES, want_ty);   // R86-13
+          if (bdc && srow_ok) bd_coll_tex(d, bdc, o, srow, YES, want_ty);
           rheap[i] = (MscDescEntry){ 0ull, sk.gpuResourceID._impl, 0ull };
           if (srow_ok && n_uav_tmp < DXIL_MAX_RES_HEAP) uav_rows_tmp[n_uav_tmp++] = srow;
           d->mscAtom64Sinks++;
@@ -14967,14 +14520,14 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         }
         if ((sl->flags & NATIVE_SLOT_F_NULL) || sl->write_or_compare_id == 0ull) {
           if (xnMscUavNullAsZero(re->atomic_u32)) {
-            // R86-69: DX_ATOM_U32_ONLY UAV is exclusively used by DXOP_GET_DIMS (is_null)-guarded 32-bit image
+            // DX_ATOM_U32_ONLY UAV is exclusively used by DXOP_GET_DIMS (is_null)-guarded 32-bit image
             // atomics; binding textureViewID 0 makes air.is_null_texture return true -> dims=0 -> atomic skipped.
             rheap[i] = (MscDescEntry){ 0ull, 0ull, 0ull };
             if (any_cls) tb_modes[i] = 0u;
             break;
           }
           if (re->atomic_u32 || ((abi->flags & DXIL_ABI_F_SLOT_CLASSES) && !msc_generic_null(re, sl))) {
-            // R86-20b-0: this exit bypasses MSC_FAIL; name the entry (a null atomic UAV, or a guarded class null).
+            // this exit bypasses MSC_FAIL; name the entry (a null atomic UAV, or a guarded class null).
             if ((dump_all || d->mscStats))
               fprintf(stderr, "[MSC_DIAG %s r8_null] key=%08x res[%u] bp=%u\n",
                       geom ? "ms" : is_pixel ? "ps" : "cs", o->key32, i, re->bp_slot);
@@ -14990,7 +14543,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           break;
         }
         uint32_t vcls = (sl->flags >> NATIVE_SLOT_VCLS_SHIFT) & 3u;
-        uint64_t fv_bind = 0ull;   // R86-48: a format view of the row's write texture in the declared class
+        uint64_t fv_bind = 0ull;   // a format view of the row's write texture in the declared class
         if (any_cls) {
           tb_modes[i] = vcls;
         } else {
@@ -15002,21 +14555,21 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
           if (vcls != want_cls && d->mscFmtView && !re->atomic_u32 &&
               want_ty != MTLTextureType1D && want_ty != MTLTextureType1DArray) {
-            // R86-48: a non-atomic UAV whose row texture has the declared type but another
+            // a non-atomic UAV whose row texture has the declared type but another
             // component class binds a same-storage view in the declared class when exec_msc_fmtview.h proves the
             // reinterpretation bit-exact (32-bit channels, integer target, PixelFormatView already on the storage).
             // Anything else keeps reason 8 below. Atomic UAVs keep their own gates (never reach here).
             const uint32_t frow = sl->generation;
-            if (frow > 0u && frow < d->c.view_rows) memo_rec_dep(R, frow);   // W22-A1: before rowMeta
+            if (frow > 0u && frow < d->c.view_rows) memo_rec_dep(R, frow);   // before rowMeta
             const ExecHandle fwh = (frow > 0u && frow < d->c.view_rows && d->rowMeta) ? d->rowMeta[frow].write_h : 0u;
             const ExecObject *fwo = fwh ? execObject(fwh) : NULL;
             if (fwo) memo_rec_live(R, fwh);
             uint32_t fv_why = XN_FV_ROW;
             if (fwo && fwo->type == want_ty) {
-              // W22-A1: the format view depends on the storage object (usage / swaps bump usageEpoch); a replay counts
+              // the format view depends on the storage object (usage / swaps bump usageEpoch); a replay counts
               // a cache hit for a view this bind created (what a repeat of it would count).
               const uint64_t fh0 = d->fvHits + d->fvCreated;
-              mscMemoStatAdd(&g_msc_memo_stats.lock_calls, 1u);   // W22-A3: msc_fmtview_id takes d->lock
+              mscMemoStatAdd(&g_msc_memo_stats.lock_calls, 1u);   // msc_fmtview_id takes d->lock
               fv_bind = msc_fmtview_id(d, frow, fwo, want_cls, sl->write_or_compare_id, &fv_why);
               if (R) {
                 R->ep_flags |= MSC_MEMO_EF_USE;
@@ -15048,7 +14601,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         }
         uint32_t row = sl->generation;
         if (row > 0u && row < d->c.view_rows && d->rowMeta) {
-          if (!MSC_SLOT_DEP_RECORDED(re, row)) memo_rec_dep(R, row);   // W22-A1: before rowMeta
+          if (!MSC_SLOT_DEP_RECORDED(re, row)) memo_rec_dep(R, row);   // before rowMeta
           ExecHandle wh = d->rowMeta[row].write_h;
           const ExecObject *wo = wh ? execObject(wh) : NULL;
           if (wo) memo_rec_live(R, wh);
@@ -15064,7 +14617,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
             msc_r7_note(d, geom, is_pixel, XN_R7_UAV_TY, o, i, re, row, wo ? (uint32_t)wo->type : 99u, want_ty);
             MSC_FAIL(7u); break;
           }
-          if (R) mscMemoLogSlw(&R->log, (uint32_t)wh);   // W22-A1: the replay re-evaluates the gates below
+          if (R) mscMemoLogSlw(&R->log, (uint32_t)wh);   // the replay re-evaluates the gates below
           if ((__atomic_load_n(&wo->shared_lin, __ATOMIC_ACQUIRE) || wo->lin)) {
             if (stage == 2) {
               if (bd_wimg(d, o)) {
@@ -15075,28 +14628,16 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
               sl_note_render_touch(d);
             }
           }
-          if (__builtin_expect(rta_shared_active(d), 0)) {
-            memo_rec_byp(R, MSC_MEMO_BYP_RTA);
-            RtaIdPair idp;
-            if (rta_obj_shared_id(wo, &idp)) {
-              if (stage == 2) {
-                rta_disp_note_access(d, idp.heap_id, idp.slot_id);
-                if (bd_wimg(d, o)) rta_disp_note_write(d, idp.heap_id, idp.slot_id);
-              } else {
-                rta_record_write_render_id(d, idp.heap_id, idp.slot_id);
-              }
-            }
-          }
           if (guard) {
             matched_textures += msc_pack_guard_match(d, d->rowPackCache, guard, i, row, wo, sl->write_or_compare_id, YES);
           }
           if (re->atomic_u32 == XN_ATOM_U64) {
-            // R86-26: RWTexture2D<uint64_t> (air.atomic_{max,min}_explicit_texture_2d.u.v4i64) runs on the row's write
+            // RWTexture2D<uint64_t> (air.atomic_{max,min}_explicit_texture_2d.u.v4i64) runs on the row's write
             // texture, whose gpuResourceID goes in the heap below as for any UAV: it must be an RG32Uint view over
             // RG32Uint + ShaderAtomic storage (the parent's for a view). An RG32Float / RG32Sint / R32 row, or storage
             // without ShaderAtomic, runs the legacy fallback instead (its kind guard / atom64_legacy_ok cover it).
             const ExecObject *bo = (wo->view && wo->parent) ? execObject(wo->parent) : wo;
-            if (R) {   // W22-A1: storage usage (usageEpoch) and the parent's liveness
+            if (R) {   // storage usage (usageEpoch) and the parent's liveness
               R->ep_flags |= MSC_MEMO_EF_USE;
               if (bo && bo != wo) memo_rec_live(R, wo->parent);
             }
@@ -15113,10 +14654,10 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
             d->mscAtom64Binds++;
             if (R) mscMemoLogStat(&R->log, MSC_ST_ATOM64_BINDS, 1u);
           } else if (re->atomic_u32) {
-            // R86-19b-1 / R86-68C: check backing storage usage (matching DX_ATOM_U64) and allow writable R8Uint parity
+            // check backing storage usage (matching DX_ATOM_U64) and allow writable R8Uint parity
             // when XNATIVE_MSC_R32_ATOMIC_FIX=1 (mode 2; Metal forbids ShaderAtomic on R8Uint).
             const ExecObject *bo = (msc_r32_atomic_fix_on() && wo->view && wo->parent) ? execObject(wo->parent) : wo;
-            if (R) {   // W22-A1: storage usage (usageEpoch) and the parent's liveness
+            if (R) {   // storage usage (usageEpoch) and the parent's liveness
               R->ep_flags |= MSC_MEMO_EF_USE;
               if (bo && bo != wo) memo_rec_live(R, wo->parent);
             }
@@ -15141,9 +14682,9 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           break;
         }
         uint64_t bind_id = sl->write_or_compare_id;
-        if (fv_bind) bind_id = fv_bind;   // R86-48: after the pack guard, which matches the row's own texture
+        if (fv_bind) bind_id = fv_bind;   // after the pack guard, which matches the row's own texture
         if (want_ty == MTLTextureType1D || want_ty == MTLTextureType1DArray) {
-          // W22-A1: mscLast1dUav (the per-compute-bind dedup list) is not replayable. W22-A3: such stages are bypassed
+          // mscLast1dUav (the per-compute-bind dedup list) is not replayable. : such stages are bypassed
           // statically (MscBindPlan.static_byp) before the lookup; this catches anything the plan did not see.
           memo_rec_byp(R, MSC_MEMO_BYP_1D);
           needs_1d = 1u;
@@ -15170,12 +14711,12 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
           bind_id = m2_id;
         }
-        if (row > 0u && !MSC_SLOT_ROW_NOTED(re)) {   // W22-A0(d): a resolved VIEW slot's row is already noted
+        if (row > 0u && !MSC_SLOT_ROW_NOTED(re)) {   // a resolved VIEW slot's row is already noted
           nb_on_view_row((__bridge void *)d, row);
           if (R) mscMemoLogRow(&R->log, row);
         }
         if (bdl) {
-          if (bdc) bd_coll_tex(d, bdc, o, row, YES, want_ty);   // R86-13
+          if (bdc) bd_coll_tex(d, bdc, o, row, YES, want_ty);
           if (R) mscMemoLogBdt(&R->log, row, 1, want_ty);
         }
         rheap[i] = (MscDescEntry){ 0ull, bind_id, 0ull };
@@ -15198,7 +14739,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
           }
           buf_sizes[i] = (uint32_t)rheap[i].metadata;
           if (re->min_bytes > 0u && buf_sizes[i] < re->min_bytes) { *fb_reason = 9u; return 0; }
-          msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_RAW_UAV);   // R86-13
+          msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_RAW_UAV);
           break;
         }
         if (re->bp_slot >= n_stage_slots || !slots_cpu) { MSC_FAIL(9u); break; }
@@ -15219,7 +14760,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
             if (raw_stride != 0u) slots_cpu[re->bp_slot].stride_format = raw_stride;
             buf_sizes[i] = (uint32_t)rheap[i].metadata;
             if (re->min_bytes > 0u && buf_sizes[i] < re->min_bytes) { *fb_reason = 9u; return 0; }
-            msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_RAW_UAV);   // R86-13
+            msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_RAW_UAV);
             break;
           }
           if (diag_rb) fprintf(stderr, "[MSC_DIAG rb_slot] key=%08x res[%u] bp=%u flags=0x%x addr=0x%llx len=%u stride=%u gen=%u\n",
@@ -15235,12 +14776,12 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
         if (re->min_bytes > 0u && bytes < (uint64_t)re->min_bytes) { *fb_reason = 9u; return 0; }
         rheap[i] = (MscDescEntry){ sl->address_or_read_id, 0ull, bytes };
         buf_sizes[i] = (uint32_t)bytes;
-        if (R) {   // W22-A1: always read the slot's V# (bd_coll_slot / the SL gate below only skip it), then log it
+        if (R) {   // always read the slot's V# (bd_coll_slot / the SL gate below only skip it), then log it
           uint32_t rw[4] = {0, 0, 0, 0};
           const int rw_ok = msc_get_slot_vsharp(&nbc, b, sb, s, stage_slots, n_stage_slots, re->bp_slot, raw_v, raw_v_ok, 128u, rw);
           msc_note_vbuf(d, R, bdc, o, stage, rw_ok ? rw : NULL, bytes, re->kind == DX_BIND_RAW_UAV);
         } else if (bdc) bd_coll_slot(d, bdc, &nbc, b, sb, s, stage_slots, n_stage_slots, re->bp_slot, raw_v, raw_v_ok, 128u, bytes,
-                                     re->kind == DX_BIND_RAW_UAV && bd_wmem(d, o));   // R86-13 / R86-86A
+                                     re->kind == DX_BIND_RAW_UAV && bd_wmem(d, o));
         else if (stage != 2 && re->kind == DX_BIND_RAW_UAV && sl_active(d) && !sl_render_dirty_all(d)) {
           uint32_t rw[4] = {0, 0, 0, 0};
           const int rw_ok = msc_get_slot_vsharp(&nbc, b, sb, s, stage_slots, n_stage_slots, re->bp_slot, raw_v, raw_v_ok, 128u, rw);
@@ -15288,7 +14829,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
             vproofMergeTb(&cfacts, re->bp_slot, re->user_word, re->first_byte, obs_m);
           }
         }
-        msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_TYPED_UAV);   // R86-13
+        msc_note_vbuf(d, R, bdc, o, stage, w, rheap[i].metadata, re->kind == DX_BIND_TYPED_UAV);
         break;
       }
       case DX_BIND_VS_BASES:
@@ -15337,7 +14878,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
       if (nu > 104u) nu = 104u;
       memcpy(uw, src_u, (size_t)nu * 4u);
     }
-    rb_slot_lazy(d, o, n_uav_tmp);   // R86-63F: static UAV rows (a writer the store summary may not show)
+    rb_slot_lazy(d, o, n_uav_tmp);   // static UAV rows (a writer the store summary may not show)
     if (use_global) {
       uw[109] = d->mscViewRows;
       uw[110] = d->mscSampRows;
@@ -15355,7 +14896,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
       memcpy(uw + 512u, buf_sizes, nres * sizeof *buf_sizes);
     }
   }
-  // W22-A1: the dynamic words (group base, mesh dispatch, global bases + uw[116], the top table's env tail, the rheap
+  // the dynamic words (group base, mesh dispatch, global bases + uw[116], the top table's env tail, the rheap
   // entries naming the user CB / mesh grid / VS bases) through the helper patch hits share.
   mo->has_ucb = (uint8_t)has_ucb;
   mo->use_global = (uint8_t)use_global;
@@ -15371,7 +14912,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
     const DxilSampEntry *se = &abi->samp_heap[i];
     if (se->kind == DX_SBIND_CONST) {
       if (!sids || sids[i] == 0ull) { *fb_reason = 11u; return 0; }
-      sheap[i] = (MscDescEntry){ sids[i], 0ull, bias ? (uint64_t)bias[i] : 0ull };
+      sheap[i] = (MscDescEntry){ sids[i], 0ull, 0ull };
     } else if (se->kind == DX_SBIND_SLOT) {
       if (se->bp_slot >= n_stage_slots || !slots_cpu) { *fb_reason = 11u; return 0; }
       const NativeSlot *sl = &slots_cpu[se->bp_slot];
@@ -15398,7 +14939,7 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
       if (bytes && (!rheap[i].gpuVA || rheap[i].metadata != bytes)) *pack_shape = NO;
     }
   }
-  if (R) {   // W22-A1: what this bind bound (msc_memo_store copies it into the entry)
+  if (R) {   // what this bind bound (msc_memo_store copies it into the entry)
     mo->rheap_cpu = (uint8_t *)rheap;
     mo->sheap_cpu = (uint8_t *)sheap;
     mo->top_cpu = (uint8_t *)top_cpu;
@@ -15429,8 +14970,8 @@ static int msc_bind_stage_core(__unsafe_unretained ExecMetal *d, const ExecObjec
   #undef MSC_SLOT_DEP_RECORDED
 }
 
-// ---- Wave W22-A1/A2: the stage bind memo (exec_bind_memo.h; spec opus55_w22a_bind_memo_spec.md). Exec thread. ----
-// W22-A3: the kind of resource a res entry / native-bind slot reads (MscBindPlan.kw_cls).
+// the stage bind memo. Exec thread.
+// the kind of resource a res entry / native-bind slot reads (MscBindPlan.kw_cls).
 static inline uint8_t msc_memo_res_cls(uint32_t kind) {
   switch (kind) {
     case DX_BIND_CB: case DX_BIND_CB_RAW: return MSC_KWC_CB;
@@ -15446,7 +14987,7 @@ static inline uint8_t msc_memo_op_cls(uint32_t opc) {
     default: return MSC_KWC_BUF;
   }
 }
-// W22-A3 (A3-0 / A3-1): every reader of the plan's root words (mscMemoPlanVol: kw_cls, the CB-only words and their
+// every reader of the plan's root words (mscMemoPlanVol: kw_cls, the CB-only words and their
 // re-resolvable CB readers), the static 1D-UAV bypass and the BUF_SIZES mirror flag. A reader is cb only when the bind
 // writes nothing for it but rheap[res] / uw[512 + res] from the CB decode: a CB / CB_RAW entry through a BIND_OP_CB slot
 // (stride_format 0: uw[128 + k] never changes) or heap-direct, or a reader-less BIND_OP_CB slot (read + checked only).
@@ -15605,7 +15146,7 @@ static const MscBindPlan *msc_memo_plan(const ExecObject *o, int stage, const Dx
   return (p && p->owner == o && p->abi == abi && p->slots == slots) ? p : NULL;
 }
 // 0: not memoizable (no stream user words, or a referenced word out of range: the bind fails closed anyway).
-// act: the referenced root words' actual values (W22-A3: the key zeroes the plan's CB-only words when normalized).
+// act: the referenced root words' actual values.
 static int msc_memo_key(__unsafe_unretained ExecMetal *d, MscMemoKey *k, uint32_t *act, const MscBindPlan *p, const ExecObject *o,
                         const DxilAbi *abi, const ExecBindSlot *slots, const ExecBind *b, const ExecStageData *sb,
                         const ExecStream *s, int stage, const gpuEnv *ce, uint64_t stage_args, const XnBdAcc *bdc,
@@ -15650,7 +15191,7 @@ static inline void msc_memo_epochs(__unsafe_unretained ExecMetal *d, MscMemoEpoc
   c->view_rows = d->mscViewRows;
   c->samp_rows = d->mscSampRows;
 }
-// *diff_out (W22-A3): the normalized CB-only words whose actual value differs from the entry's (re-resolved on a hit).
+// *diff_out: the normalized CB-only words whose actual value differs from the entry's (re-resolved on a hit).
 // kin: e has another key, every differing word counts (msc_memo_kin_resolve reads what they name).
 static uint32_t msc_memo_valid(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, const MscMemoEpochs *cur, const uint32_t *act, int kin,
                                uint32_t *diff_out) {
@@ -15660,7 +15201,7 @@ static uint32_t msc_memo_valid(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, 
   if (mscMemoCheckRows(e->deps, e->ndeps, d->rowVer, d->c.view_rows) != MSC_MEMO_OK) return MSC_MEMO_MISS_ROW;
   for (uint32_t i = 0; i < e->nlive; i++)
     if (!execObject((ExecHandle)e->live[i])) return MSC_MEMO_MISS_ROW;
-  // W22-A3: diff BEFORE the range recheck: the re-resolved words' descriptors are re-read with their own dirty check,
+  // diff BEFORE the range recheck: the re-resolved words' descriptors are re-read with their own dirty check
   // and the entry's nb_gen only advances when every range was rechecked (mscMemoCheckNb).
   const uint32_t diff = kin ? mscMemoKinDiff(e, act) : mscMemoVolDiff(e->plan, &e->key, act, e->kw_act);
   if (cur->nb_gen != e->ep.nb_gen) {   // new tracked GPU writes: exact recheck of the entry's descriptor ranges
@@ -15671,7 +15212,7 @@ static uint32_t msc_memo_valid(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, 
   *diff_out = diff;
   return MSC_MEMO_OK;
 }
-// W22-A3: the CB re-resolve's descriptor read (execNbReadGuestDesc's checks: tracker overflow, unretired tracked GPU
+// the CB re-resolve's descriptor read (execNbReadGuestDesc's checks: tracker overflow, unretired tracked GPU
 // writes over the 16 bytes, readability; an unmapped page reads zeros).
 typedef struct {
   __unsafe_unretained ExecMetal *d;
@@ -15869,7 +15410,7 @@ static void msc_memo_replay(__unsafe_unretained ExecMetal *d, const MscMemoEnt *
 }
 // A valid entry: rebind (pure) or re-apply into fresh pieces (patch). 0 only on an upload / ring allocation failure,
 // before any side effect beyond the idempotent band sync / ticket slot (the caller then binds fresh).
-// W22-A3: diff != 0 (a normalized key whose CB-only words moved) re-resolves those CB readers FIRST, with no side
+// diff != 0 (a normalized key whose CB-only words moved) re-resolves those CB readers FIRST, with no side
 // effect; an abort (*vol_abort = 1, return 0) sends the caller down the recorded fresh-bind path. Otherwise the hit is
 // a patch (never pure) whose rheap / uw[512 + res] carry the re-resolved CBs (*vol_n of them).
 static int msc_memo_apply(__unsafe_unretained ExecMetal *d, const MscMemoEnt *e, const ExecObject *o, const ExecStageData *sb, int stage,
@@ -15887,7 +15428,7 @@ static int msc_memo_apply(__unsafe_unretained ExecMetal *d, const MscMemoEnt *e,
     return 0;
   }
   if (m->use_global) msc_sync_mem_bands(d);
-  if (m->has_ucb) rb_slot_lazy(d, o, m->n_uav);   // R86-63F: before uw[116] names the ticket's slot
+  if (m->has_ucb) rb_slot_lazy(d, o, m->n_uav);   // before uw[116] names the ticket's slot
   MscMemoDyn dy;
   msc_memo_dyn(&dy, d, stage, ce, stage_args, m);
   const uint32_t nu = m->has_ucb ? e->key.nu : 0u;
@@ -15937,7 +15478,6 @@ static int msc_memo_apply(__unsafe_unretained ExecMetal *d, const MscMemoEnt *e,
   }
   *vol_n = nvo;
   msc_memo_replay(d, e, o, stage, bdc, vo, nvo);
-  ++d->nbEpoch;
   if (stage == 2) d->mscLast1dUavCount = 0u;
   d->mscNeeds1dSync = m->needs_1d;
   if (m->has_guard && pack_shape) *pack_shape = m->pack_shape ? YES : NO;
@@ -15973,10 +15513,9 @@ static int msc_memo_store(__unsafe_unretained ExecMetal *d, MscMemoRec *R, const
   MscMemoEnt *e = mscMemoVictim(T, k, h, &evict);
   if (evict) {
     mscMemoStatAdd(&g_msc_memo_stats.evict, 1u);
-    mscMemoGhostNote(T, mscMemoKeyHash(&e->key));   // W22-A3 census: a later miss on it is an eviction miss
+    mscMemoGhostNote(T, mscMemoKeyHash(&e->key));   // census: a later miss on it is an eviction miss
   }
   e->serial = T->serial;
-  e->stamp = ++T->stamp;
   e->key = *k;
   memcpy(e->kw_act, act, (size_t)k->nkw * sizeof *act);
   e->plan = plan;
@@ -16025,7 +15564,7 @@ static int msc_memo_verify_cmp(__unsafe_unretained ExecMetal *d, const MscMemoEn
 // entry re-applied with the fresh dynamic inputs and the fresh pieces' addresses) must equal it bit for bit, as must
 // the replay log, the pack shape and the 1D flag; the fresh dependencies must be a subset of the entry's. The fresh
 // bind is the one that runs; the entry is not re-stored.
-// W22-A3: with diff != 0 the prediction includes the CB re-resolve (into the scratch image, after msc_fill_dyn); a
+// with diff != 0 the prediction includes the CB re-resolve (into the scratch image, after msc_fill_dyn); a
 // re-resolve abort counts vol_abort (the hit would have bound fresh), never vbad.
 static int msc_memo_verify(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, const ExecObject *o, const ExecBind *b, const ExecStageData *sb,
                            int stage, const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
@@ -16105,14 +15644,14 @@ static int msc_memo_verify(__unsafe_unretained ExecMetal *d, MscMemoEnt *e, cons
   }
   return ok;
 }
-// W22-A3: one 1-in-16 timing sample (ns, n: the outcome's pair); x16 into ns3d once 3D frames are measured (bind_ms_pf).
+// one 1-in-16 timing sample (ns, n: the outcome's pair); x16 into ns3d once 3D frames are measured (bind_ms_pf).
 static inline void msc_memo_time(__unsafe_unretained const ExecMetal *d, _Atomic uint64_t *ns, _Atomic uint64_t *n, uint64_t t0) {
   const uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
   mscMemoStatAdd(ns, dt);
   mscMemoStatAdd(n, 1u);
   if (d->starveCpuLastFrame > 0u) mscMemoStatAdd(&g_msc_memo_stats.ns3d, dt * 1024u);
 }
-// W22-A3 (A3-0) census of a key miss with no entry (counters + the first 16 family misses under XNATIVE_MSC_STATS).
+// census of a key miss with no entry (counters + the first 16 family misses under XNATIVE_MSC_STATS).
 static void msc_memo_census(__unsafe_unretained ExecMetal *d, const MscMemoCensus *c, const MscMemoKey *k, const MscBindPlan *plan) {
   MscMemoStats *S = &g_msc_memo_stats;
   switch (c->kind) {
@@ -16166,7 +15705,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
                          uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape) {
   MscMemoStats *S = &g_msc_memo_stats;
   mscMemoStatAdd(&S->lookups, 1u);
-  // W22-A3: every 1,024th bind reaching the hook is timed (bypasses too), from the top: plan + key + lookup included.
+  // every 1,024th bind reaching the hook is timed (bypasses too), from the top: plan + key + lookup included.
   const int timed = ((++d->memoTick) & 1023u) == 0u;
   const uint64_t t0 = timed ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0ull;
   const int geom = stage == 0, is_pixel = stage == 1;
@@ -16176,7 +15715,6 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
   XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;
   int byp = -1;
   if (out_facts || execNbDumpFactsEnabled() || d->mscVerbose) byp = MSC_MEMO_BYP_FACTS;
-  else if (rta_shared_active(d)) byp = MSC_MEMO_BYP_RTA;
   const MscBindPlan *plan = NULL;
   MscMemoKey key;
   uint32_t act[MSC_MEMO_MAX_KW];
@@ -16184,7 +15722,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
     plan = msc_memo_plan(o, stage, abi, slots, nslots);
     if (!plan || plan->bypass)
       byp = MSC_MEMO_BYP_CAP;
-    else if (plan->static_byp != 0xffu)   // W22-A3 (A3-0): never storable: skip the key, hash, epochs and recorder
+    else if (plan->static_byp != 0xffu)   // never storable: skip the key, hash, epochs and recorder
       byp = plan->static_byp;
     else if (!msc_memo_key(d, &key, act, plan, o, abi, slots, b, sb, s, stage, ce, stage_args, bdc, pack_shape))
       byp = MSC_MEMO_BYP_CAP;
@@ -16236,7 +15774,7 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
       if (timed) msc_memo_time(d, &S->byp_ns, &S->byp_n, t0);
       return r;
     }
-    // W22-A3: a CB re-resolve aborted (dirty / unreadable / below min_bytes): bind fresh with the recorder; its store
+    // a CB re-resolve aborted (dirty / unreadable / below min_bytes): bind fresh with the recorder; its store
     // replaces this key's entry (same normalized key).
     if (kin) {   // an unknown key after all
       mscMemoStatAdd(vol_abort == 2 ? &S->kin_other : &S->kin_abort, 1u);
@@ -16272,14 +15810,14 @@ static int msc_memo_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, 
 }
 #include "exec_quick_bind.inc"
 // Returns 1 on success (sets argument table buffers 0/1/2), 0 on fail-closed fallback (sets fb_reason 1..12).
-// Wave W22-A1/A2: the prologue's fail-closed checks run on every bind; the bind itself runs plain (XNATIVE_BIND_MEMO=0)
+// the prologue's fail-closed checks run on every bind; the bind itself runs plain (XNATIVE_BIND_MEMO=0)
 // or through the stage memo.
 static int msc_bind_stage_of(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b,
                           const ExecStageData *sb, int stage,
                           const ExecStream *s, const gpuEnv *ce, uint64_t stage_args,
                           __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, VariantProof *out_facts, BOOL *pack_shape) {
   const int geom = stage == 0, is_pixel = stage == 1;
-  XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // R86-13: the title dispatch's access collector (else NULL)
+  XnBdAcc *bdc = stage == 2 ? d->bdColl : NULL;   // the title dispatch's access collector (else NULL)
   if (bdc) xn_bd_acc_clear(bdc);
   const DxilAbi *abi = geom ? o->geom_msc_abi : o->msc_abi;
   if (!abi || (geom ? o->geom_msc_abi_bytes : o->msc_abi_bytes) != sizeof *abi) { *fb_reason = 1u; return 0; }
@@ -16287,7 +15825,7 @@ static int msc_bind_stage_of(__unsafe_unretained ExecMetal *d, const ExecObject 
   if (n_stage_slots > 128u) { *fb_reason = 1u; return 0; }
   if (bdc && (abi->flags & DXIL_ABI_F_GLOBAL_HEAP) &&
       !xn_abi_global_may_write(abi->flags)) {
-    // R86-86A (Wave V4 Rank 3): bd_acc_dispatch() widens buf_r_all for GLOBAL_RO_PROVEN anyway;
+    // bd_acc_dispatch() widens buf_r_all for GLOBAL_RO_PROVEN anyway;
     // pre-setting it here lets bd_buf() / bd_coll_vbuf() short-circuit memGpuPhysRunsSl() on all CB / SRV buffers.
     xn_bd_widen_buf(bdc, 0, XN_BD_WHY_INEX_GLOB);
   }
@@ -16335,7 +15873,7 @@ static int msc_bind_stage(__unsafe_unretained ExecMetal *d, const ExecObject *o,
 }
 
 
-// R86-16d: F1 type-view fallback exit counters (with the other [MSC_*] lines under XNATIVE_MSC_STATS).
+// F1 type-view fallback exit counters (with the other [MSC_*] lines under XNATIVE_MSC_STATS).
 static void msc_print_r86_16d_stats(__unsafe_unretained ExecMetal *d) {
   fprintf(stderr, "[MSC_FMTVIEW] on=%u hits=%llu created=%llu fail=%llu stale=%llu evict=%llu live=%llu "
                   "fail_why=(pair:%llu usage:%llu type:%llu row:%llu)\n",
@@ -16355,7 +15893,7 @@ static void msc_print_r86_16d_stats(__unsafe_unretained ExecMetal *d) {
   fprintf(stderr, "[MSC_ATOM_PARITY] mode=%d fix=%d rg=%llu r8=%llu\n", msc_atom_parity_mode(),
           msc_r32_atomic_fix_on(), (unsigned long long)d->mscAtomParity[0], (unsigned long long)d->mscAtomParity[1]);
 }
-// R86-59B: the top XN_PSMISS_TOP (key32, pipe, reason) MSC PS fallbacks of the run (always noted; printed with [MSC_PS]).
+// the top XN_PSMISS_TOP (key32, pipe, reason) MSC PS fallbacks of the run (always noted; printed with [MSC_PS]).
 // key32 is diagnostic only (the pipe handle disambiguates collisions); guest= needs the keymap (XNATIVE_PASS_PROF etc.).
 static void msc_ps_miss_print(const XnPsMissTab *t) {
   if (!t->total) return;
@@ -16374,16 +15912,16 @@ static void msc_ps_miss_print(const XnPsMissTab *t) {
           t->used, n, (unsigned long long)shown, (unsigned long long)t->dropped);
 }
 
-// R86-13: the access set of the title dispatch just bound. Exact only when the MSC program ran (no fallback PSO) and
+// the access set of the title dispatch just bound. Exact only when the MSC program ran (no fallback PSO) and
 // neither the program it bound nor the guest pipeline reads memory outside its res_heap (GLOBAL_HEAP): then every
-// access is a binding the collector saw. Indirect: the args the command processor reads. R86-13c (13c-1): 1D image ops
+// access is a binding the collector saw. Indirect: the args the command processor reads. (13c-1): 1D image ops
 // / UAVs (DXIL_ABI_F_HAS_1D_*, mscNeeds1dSync, mscLast1dUavCount) no longer make the set inexact: the collector keys
 // 1D views by their storage root (bd_coll_tex has the proof); a bind that fails on them is not MSC (INEX_FB).
 static void bd_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecDispatch *x, const ExecObject *o, const ExecObject *uo, int ran_msc,
                             int ran_nb, BOOL pack_runs, const XnBdAcc *coll, XnBdAcc *a) {
-  // R86-67B (route=nb): bd_coll_nb collected the slot table of an NB_EXACT pipeline (no MSC ABI by construction).
+  // bd_coll_nb collected the slot table of an NB_EXACT pipeline (no MSC ABI by construction).
   if (ran_nb && !ran_msc && !coll->inexact) {
-    xnBdAccCopy(a, coll);   // header + live elements, not the 2 KB struct
+    xn_bd_acc_copy(a, coll);   // header + live elements, not the 2 KB struct
     if (x->flags & EXEC_DRAW_INDIRECT) bd_buf(d, a, x->args_va, x->args_va + 12ull, NO);
     return;
   }
@@ -16399,7 +15937,7 @@ static void bd_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecDispatch
       // Unverified packed GLOBAL_HEAP CS (e.g. WL 581) bypasses gpuc write analysis: fail closed.
       af = (af | DXIL_ABI_F_GLOBAL_WRITE) & ~DXIL_ABI_F_GLOBAL_RO_PROVEN;
     }
-    glob_bad = xn_bd_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, abi_may_write, pack_runs ? 1 : 0, pack_ro, 1);
+    glob_bad = xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, abi_may_write, pack_runs ? 1 : 0, pack_ro, 1);
   }
   if (!ran_msc || !oa || !ua || glob_bad || coll->inexact) {
     const BOOL bound = ran_msc && oa && ua;   // coll is valid only after a successful bind
@@ -16413,15 +15951,15 @@ static void bd_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecDispatch
     xn_bd_acc_reset_inexact(a, why, u);   // the union keeps the collector's bits, as before (decisive: why_inex only)
     return;
   }
-  xnBdAccCopy(a, coll);
+  xn_bd_acc_copy(a, coll);
   if (af & DXIL_ABI_F_GLOBAL_HEAP) {
-    // R86-69: GLOBAL_HEAP && GLOBAL_RO_PROVEN && !GLOBAL_WRITE preserves exact buf_w & tex_w; widen read classes only.
-    (void)xnBdAccSetGlobal(a, (af & DXIL_ABI_F_GLOBAL_TEX_READ) != 0u, 1);
+    // GLOBAL_HEAP && GLOBAL_RO_PROVEN && !GLOBAL_WRITE preserves exact buf_w & tex_w; widen read classes only.
+    (void)xn_bd_acc_set_global(a, (af & DXIL_ABI_F_GLOBAL_TEX_READ) != 0u, 1);
   }
   if (x->flags & EXEC_DRAW_INDIRECT) bd_buf(d, a, x->args_va, x->args_va + 12ull, NO);
 }
 // dispatch()'s per-dispatch notes (pass_prof / observer ops, plan digest, work meta). With a deferral decision
-// pending (R86-13) they follow it, so the digest and the encoder see barrier-then-dispatch as before.
+// pending they follow it, so the digest and the encoder see barrier-then-dispatch as before.
 static void disp_notes(__unsafe_unretained ExecMetal *d, const ExecDispatch *x, const ExecObject *o, BOOL ind, MTLSize n) {
   if (__builtin_expect(d->ppWorkActive || d->obsWork.active, 0)) {
     uint32_t gx = ind ? 0u : (uint32_t)n.width;
@@ -16435,8 +15973,11 @@ static void disp_notes(__unsafe_unretained ExecMetal *d, const ExecDispatch *x, 
                        ind ? 0u : (uint32_t)n.height,
                        ind ? 0u : (uint32_t)n.depth);
 }
-#include "exec_skin_look.inc"
-#include "exec_boom_jobs.inc"
+static uint8_t skin_kind(uint64_t guest) {
+  static const uint32_t shaders[] = {0x0a7f019bu, 0xe1d81158u, 0xe00f66beu, 0x4aa62061u, 0x0a0590a0u};
+  for (uint8_t i = 0; i < 5u; i++) if (shaders[i] == (uint32_t)(guest >> 32)) return i + 1u;
+  return 0;
+}
 uint32_t g_xn_boom_list;
 __attribute__((constructor)) static void boom_list_start(void) { g_xn_boom_list = xnBoomListStart(); }   // xn_group_list.h: 1 by default
 #include "exec_boom_skip.inc"
@@ -16470,8 +16011,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     const uint64_t groups = (uint64_t)n.width * n.height * n.depth;
     if (__builtin_expect(recs > 4096u || groups > 65536u, 0)) xnHuntCase(XN_HUNT_T3W, o->key32, groups << 32 | recs);
   }
-  if (o->skin && !ind && !thr && __builtin_expect(__atomic_load_n(&g_xn_skin_look, __ATOMIC_RELAXED) != 0u, 0)) sk_note(d, s, x, b, o->skin);
-  if (__builtin_expect(__atomic_load_n(&g_xn_boom_jobs, __ATOMIC_RELAXED) != 0u, 0) && !t_bl.bytes) bj_note(d, s, x, o, b, d->f->ticket);
   if (o->boom && !ind && !thr && !t_bl.bytes && !t_bl_check && __builtin_expect(__atomic_load_n(&g_xn_boom_skip, __ATOMIC_RELAXED) != 0u, 0)) {
     int single = 0;
     if (o->boom == 1u && !o->lists && __atomic_load_n(&g_xn_boom_list, __ATOMIC_RELAXED)) g_bl.all_nolist++;
@@ -16493,7 +16032,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
        (d->ppSeg.kind == PP_KIND_BLIT && pp_can_split_blit_enc(d)))) {
     shut(d);
   }
-  // R86-13: need_stage serves this title dispatch (it may leave the Dispatch -> Dispatch barrier decision to us).
+  // need_stage serves this title dispatch (it may leave the Dispatch -> Dispatch barrier decision to us).
   const BOOL bd_t = d->bdOn != 0u;
   if (__builtin_expect(bd_t, 0)) {
     d->bdTitle = ind ? 2u : 1u; d->bdReq = d->bdHeld = 0u;
@@ -16506,18 +16045,14 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   const BOOL bd_req = bd_t && d->bdReq, bd_held = bd_t && d->bdHeld;
   if (__builtin_expect(bd_t, 0)) d->bdTitle = d->bdReq = d->bdHeld = 0u;
   if (!e) { xnAlarmBad(XN_ALARM_WORK_LEFT_OUT, "dispatch, no encoder", 1, "pipeline key %08x", o ? o->key32 : 0u); return; }
-  // R86-82A / R86-85A: Separate prior-dispatch SL dirtiness & untracked status from this dispatch's own SL touches
+  // Separate prior-dispatch SL dirtiness & untracked status from this dispatch's own SL touches
   // when BAR_DEFER holds a barrier, so bd_emit_held() sees only prior dispatches and cannot wipe out this dispatch's own SL touch.
   const MTLStages sl_enc_pre = bd_held ? (d->slEncDirtyForDisp & MTLStageDispatch) : 0;
   const BOOL sl_untr_pre = bd_held ? d->slEncDispUntracked : NO;
   if (bd_held) { d->slEncDirtyForDisp &= ~MTLStageDispatch; d->slEncDispUntracked = NO; }
-  d->rtaDispConflictEnc = 0;
-  d->rtaDispConflictPrev = 0;
-  d->nRtaDispWrote = 0u;
-  d->rtaDispWroteOvf = NO;
   id<MTL4ArgumentTable> t = d->f->tables[2];
   uint64_t ce_gpu;
-  rb_slot_lazy(d, o, 0u);   // R86-63F: before this dispatch's env / MSC bind (uw[116]) names the slot
+  rb_slot_lazy(d, o, 0u);   // before this dispatch's env / MSC bind (uw[116]) names the slot
   gpuEnv *ce = env(d, b, &b->compute, op, thr ? c : NULL, t, &ce_gpu);
   d->csArg0 = ce_gpu;
   if (__builtin_expect(t_bl.bytes != 0u, 0)) { ce->group_base[0] = (uint32_t)t_bl.gpu; ce->group_base[1] = (uint32_t)(t_bl.gpu >> 32); ce->group_base[2] = t_bl.bytes; }
@@ -16525,19 +16060,18 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   if (!bd_t) disp_notes(d, x, o, ind, n);
   if (__builtin_expect(g_exec_store_note != NULL, 0) && !bd_t && disp_may_wr_buf) g_exec_store_note(NULL, 0, XN_STORE_BLIND, o->key32);
   if (__builtin_expect(o->rt_shader != 0u, 0) && xnAlarmPlant("ray_table")) ce->reserved = 0;
-  XnBdAcc fc_acc; BOOL fc_has = NO; if (fcOn()) g_fc.nbw = g_fc.ovf = 0;   // exec_fixed_check.inc
-  XnBdAcc bd_coll;   // R86-13: msc_bind_stage's collector (valid only after a successful bind with bdColl set)
+  XnBdAcc bd_coll;   // msc_bind_stage's collector (valid only after a successful bind with bdColl set)
   const ExecObject *use_o = o;
   PackRunMemo pm;
   pm.n = 0u;
   BOOL pack_shape = NO;
   int ran_msc = 0;
   void *const road = __builtin_expect(__atomic_load_n(&g_xn_smooth_road, __ATOMIC_RELAXED) != 0u, 0) && o->msc_abi ? road_form(o) : NULL;   // xn_road_form.inc
-  int ran_nb = 0;   // R86-67B: bd_coll holds the exact route=nb access set (bd_coll_nb)
+  int ran_nb = 0;   // bd_coll holds the exact route=nb access set (bd_coll_nb)
   uint32_t pp_fb_reason = 0u;
   if (__builtin_expect(o->msc_abi != NULL, 0)) {
     ExecNbPipeState *st = (ExecNbPipeState *)o->nb_state;
-    // R86-28: an optional class spec has no pack stage (its stock/ABI digests differ), so promoting it would silently
+    // an optional class spec has no pack stage (its stock/ABI digests differ), so promoting it would silently
     // drop o's packed CS. While o's pack row would run for this dispatch, bind o first and keep the spec only as the
     // class repair for a dispatch o itself cannot bind (kept_so below).
     const BOOL pack_base = pack_cs_runs_memo(&pm, d, o, ind, n, clamped_args, YES);
@@ -16550,8 +16084,8 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       if (__builtin_expect(road != NULL, 0)) kept_so = so && so->object && so->msc_abi ? so : NULL;   // the road form reads the general form's arguments
       else if (so && so->object && so->msc_abi) {
         const BOOL so_is_opt_cls = (((const DxilAbi *)so->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES) != 0u;
-        if ((!t_bl.bytes || so->lists) && (!so_is_opt_cls || xnFixedShadersOn(o->bind_plan_hash, 0u, 0)) &&
-            xnPackAllowsSpec(d->shaderPack != nil, d->packPreferSpec, pack_base, 0, so->pack_stage[0] != NULL, 0,
+        if ((!t_bl.bytes || so->lists) && (!so_is_opt_cls || xnFixedShadersOn(o->bind_plan_hash, 0)) &&
+            xnPackAllowsSpec(d->shaderPack != nil, pack_base, 0, so->pack_stage[0] != NULL, 0,
                              so_is_opt_cls)) {
           const int in_time = execNbSpecInTime(st, g_ready_pic);
           if (in_time && (!so_is_opt_cls || execNbClassTry(st, g_ready_pic))) {
@@ -16566,7 +16100,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     d->nbDirty.by_back = 0;
     uint32_t fb_reason = 0u;
     VariantProof obs_cf;
-    // Win #3 (W22-A): a bind only collects view-class facts while a consumer below can still use them (the warmup
+    // Win #3: a bind only collects view-class facts while a consumer below can still use them (the warmup
     // proof). Without them a failed bind returns its first error: a 6 / 8 fail re-binds once with facts (below), which
     // reproduces the facts-mode result exactly; any other first error is the same in both modes.
     const BOOL want_facts = st && !st->spec_disabled && !st->spec_requested && d->nbSpecReqFn;
@@ -16574,7 +16108,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     else obs_cf.enabled = 0u;
     uint32_t cls_fb = 0u;   // why the version with fixed formats could not be bound, for the line [RT_SHADER] below
     const ExecObject *facts_o = NULL;   // the bind whose fb_reason / obs_cf the 6 / 8 repair below reads
-    // R86-20b-1: statically legacy-only (64-bit image atomic): no bind attempt, reason 12.
+    // statically legacy-only (64-bit image atomic): no bind attempt, reason 12.
     const BOOL msc_legacy_only = xnMscLegacyOnly(((const DxilAbi *)o->msc_abi)->flags, 0u);
     if (msc_legacy_only) { use_o = o; fb_reason = XN_MSC_FB_ATOM64; }
     d->bdColl = bd_t ? &bd_coll : NULL;
@@ -16588,7 +16122,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         d->classCsMisses++;
         cls_fb = fb_reason;
         use_o = o;
-        d->rtaDispConflictEnc = 0; d->rtaDispConflictPrev = 0; d->nRtaDispWrote = 0u; d->rtaDispWroteOvf = NO;
         d->bdColl = bd_t ? &bd_coll : NULL;
         facts_o = o;
         msc_ok = msc_bind_stage(d, o, b, &b->compute, 2, s, ce, ce_gpu, t, &fb_reason, want_facts ? &obs_cf : NULL,
@@ -16601,11 +16134,10 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     if (kept_so) {
       if (msc_ok) {
         atomic_fetch_add_explicit(&d->packKeptOverSpecCs, 1u, memory_order_relaxed);
-      } else if (xnPackAllowsSpec(d->shaderPack != nil, d->packPreferSpec, pack_base, 0,
+      } else if (xnPackAllowsSpec(d->shaderPack != nil, pack_base, 0,
                                   kept_so->pack_stage[0] != NULL, 0, /*mandatory: o cannot bind*/ 0)) {
-        // o failed (e.g. a class mismatch, fb_reason 6/8): the spec is a class repair here, exactly as before R86-28.
+        // o failed (e.g. a class mismatch, fb_reason 6/8): the spec is a class repair here, exactly as before
         uint32_t fb2 = 0u;
-        d->rtaDispConflictEnc = 0; d->rtaDispConflictPrev = 0; d->nRtaDispWrote = 0u; d->rtaDispWroteOvf = NO;
         d->bdColl = bd_t ? &bd_coll : NULL;
         const int ok2 = msc_bind_stage(d, kept_so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL, &pack_shape);
         d->bdColl = NULL;
@@ -16619,9 +16151,9 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         }
       }
     }
-    // R86-28: an optional class spec of a CS whose pack row runs here would only be refused above; do not build it.
+    // an optional class spec of a CS whose pack row runs here would only be refused above; do not build it.
     if (msc_ok && st && !st->spec_disabled && !st->spec_requested && d->nbSpecReqFn &&
-        xnPackShouldSkipOptSpecReq(d->shaderPack != nil, d->packPreferSpec, pack_base, 0, 1u)) {
+        xnPackShouldSkipOptSpecReq(d->shaderPack != nil, pack_base, 0, 1u)) {
       st->spec_disabled = 1u;
       atomic_fetch_add_explicit(&d->packSkippedSpecReq, 1u, memory_order_relaxed);
     }
@@ -16668,7 +16200,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       // (it may still end on a later non-6 / 8 reason: then no repair, as before).
       uint32_t fbf = 0u;
       memset(&obs_cf, 0, sizeof obs_cf);
-      d->rtaDispConflictEnc = 0; d->rtaDispConflictPrev = 0; d->nRtaDispWrote = 0u; d->rtaDispWroteOvf = NO;
       d->bdColl = bd_t ? &bd_coll : NULL;
       const int okf = msc_bind_stage(d, facts_o, b, &b->compute, 2, s, ce, ce_gpu, t, &fbf, &obs_cf, &pack_shape);
       d->bdColl = NULL;
@@ -16708,7 +16239,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         const ExecObject *so = execObject(sh_cs2);
         if (so && so->object && so->msc_abi) {
           uint32_t fb2 = 0u;
-          d->rtaDispConflictEnc = 0; d->rtaDispConflictPrev = 0; d->nRtaDispWrote = 0u; d->rtaDispWroteOvf = NO;
           d->bdColl = bd_t ? &bd_coll : NULL;
           const int ok2 = msc_bind_stage(d, so, b, &b->compute, 2, s, ce, ce_gpu, t, &fb2, NULL, &pack_shape);
           d->bdColl = NULL;
@@ -16767,11 +16297,10 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       g = MTLSizeMake(mabi->gx ? mabi->gx : 1u, mabi->gy ? mabi->gy : 1u, mabi->gz ? mabi->gz : 1u);
       d->mscHits++;
     } else {
-      d->rtaDispConflictEnc = 0; d->rtaDispConflictPrev = 0; d->nRtaDispWrote = 0u; d->rtaDispWroteOvf = NO;
       pp_fb_reason = fb_reason;
       d->mscFallbacks++;
       if (fb_reason < XN_MSC_FB_N) d->mscFbReason[fb_reason]++;
-      xnAuditMscFallback(o->key32, XN_AUDIT_ST_CS, fb_reason);   // R86-45
+      xnAuditMscFallback(o->key32, XN_AUDIT_ST_CS, fb_reason);
       const uint64_t back_t0 = back_refused(d);
       ExecHandle fh = o->fallback_pipe;
       if (!fh && st) fh = atomic_load_explicit(&st->fallback_pipe, memory_order_acquire);
@@ -16801,11 +16330,10 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     uint8_t nb_raw_v_ok[128];
     const BOOL nb_want_raw = __builtin_expect(bd_t, 0) &&
                              (o->stage_stores & (XN_STAGE_STORES_NB_EXACT | XN_STAGE_STORES_NB_STATIC_WRITES)) &&
-                             !d->rpEnv && !d->rtEnv;
+                             !d->rpEnv;
     ExecNbCtx nbc = {
       .mem = d->mem,
       .view_shadow = d->viewShadow,
-      .views_live = d->mscLiveViews,
       .view_rows = d->c.view_rows,
       .samplers = d->mscLiveSamplers,
       .sampler_rows = d->c.sampler_rows,
@@ -16815,8 +16343,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       .dirty = &d->nbDirty,
       .pipe_handle = x->pipeline,
       .plan_hash = o->bind_plan_hash,
-      .variant_id = 0u,
-      .epoch = ++d->nbEpoch,
       .on_view_row = (d->curHw != 2u && d->nHw > 2u) ? nb_on_view_row : NULL,
       .out_raw_v = nb_want_raw ? nb_raw_v : NULL,
       .out_raw_ok = nb_want_raw ? nb_raw_v_ok : NULL,
@@ -16826,7 +16352,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     if (nb_resolve(d, o, 2, &nbc, b, &b->compute, s, (const ExecBindSlot *)o->bind_slots,
                       o->nbind_slots, &root_gpu, treq ? &cfacts : NULL) == EXEC_BIND_OK) {
       [t setAddress:root_gpu atIndex:1];
-      // R86-67B / R86-80A: NB_EXACT = whole access set in slots; NB_STATIC_WRITES = all writes
+      // NB_EXACT = whole access set in slots; NB_STATIC_WRITES = all writes
       // in static slots, reads widened only (may_write=0) for BVH / dynamic / escaped reads.
       if (nb_want_raw) {
         const BOOL nb_widen_r = !(o->stage_stores & XN_STAGE_STORES_NB_EXACT);
@@ -16872,17 +16398,17 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     t_bl.refused = 1u + (ran_msc ? 0u : 1u) + (use_o->lists ? 0u : 2u) + (use_o != o ? 4u : 0u) + (pp_fb_reason << 8);   // why, for the report
     return;
   }
-  // R86-20b-1: a legacy dispatch of a 64-bit image atomic pipeline runs only on RG32Uint/Sint + ShaderAtomic rows.
+  // a legacy dispatch of a 64-bit image atomic pipeline runs only on RG32Uint/Sint + ShaderAtomic rows.
   if (__builtin_expect(o->atomic64 != 0u, 0) && !ran_msc &&
       !atom64_legacy_ok(d, o, b, &b->compute, s, (const ExecBindSlot *)o->bind_slots, o->nbind_slots)) {
     if (bd_held) { d->slEncDirtyForDisp |= sl_enc_pre; if (sl_untr_pre) d->slEncDispUntracked = YES; }
     return;
   }
   if (__builtin_expect(bd_t, 0)) {
-    // R86-13: the decision need_stage left (bd_req), before any command of this dispatch: a held barrier whose proof
+    // the decision need_stage left (bd_req), before any command of this dispatch: a held barrier whose proof
     // fails is emitted now (shadow: the epoch closes where active mode would emit). Then this dispatch joins cur.
-    // R86-13c (13c-4): a held barrier may follow a consumer queue barrier need_stage emitted: queue, encoder, dispatch.
-    // R86-67B / R86-80A: a specialization bound in o's slot table must itself be NB_EXACT or NB_STATIC_WRITES.
+    // a held barrier may follow a consumer queue barrier need_stage emitted: queue, encoder, dispatch.
+    // a specialization bound in o's slot table must itself be NB_EXACT or NB_STATIC_WRITES.
     if (ran_nb && use_o != o) {
       if (!(use_o->stage_stores & (XN_STAGE_STORES_NB_EXACT | XN_STAGE_STORES_NB_STATIC_WRITES))) {
         ran_nb = 0;
@@ -16891,8 +16417,8 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         xn_bd_widen_tex_sl(&bd_coll, 0, XN_BD_WHY_INEX_GLOB, sl_active(d));
       }
     }
-    // R86-81A (Wave U2): audited nb_access slot table for route=msl packed CS shaders.
-    if (!ran_msc && !ran_nb && !d->rpEnv && !d->rtEnv &&
+    // audited nb_access slot table for route=msl packed CS shaders.
+    if (!ran_msc && !ran_nb && !d->rpEnv &&
         pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, NO)) {
       __unsafe_unretained const XNPackedStage *ps = (__bridge XNPackedStage *)use_o->pack_stage[0];
       if (ps && ps->packNbMode) {
@@ -16909,33 +16435,23 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     const BOOL bd_pack_runs = ran_msc && pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, YES);
     // The collected list becomes the dispatch's own list where it stands: nobody reads the collector again.
     bd_acc_dispatch(d, x, o, use_o, ran_msc, ran_nb, bd_pack_runs, &bd_coll, &bd_coll);
-    if (fcOn()) { fc_acc = bd_coll; fc_has = YES; }
     const MTLStages sl_cur_disp = bd_held ? (d->slEncDirtyForDisp & MTLStageDispatch) : 0;
     const BOOL sl_cur_untr = bd_held ? d->slEncDispUntracked : NO;
     if (bd_held) {
       d->slEncDirtyForDisp = (d->slEncDirtyForDisp & ~MTLStageDispatch) | sl_enc_pre;
       d->slEncDispUntracked = sl_untr_pre;
     }
-    // Wave W12-B: If BAR_DEFER held the Dispatch->Dispatch barrier and this dispatch has an intra-encoder
-    // shared-heap cross-texture alias conflict on Dispatch, promote it so bd_emit_held() emits ONE VIS barrier.
-    const BOOL rta_held_enc_conf = bd_held && ((d->rtaDispConflictEnc & MTLStageDispatch) != 0);
-    if (rta_held_enc_conf) { d->encAliasDirtyForDisp |= MTLStageDispatch; d->encAliasSrcDisp |= (uint16_t)(1u << XN_BV_AD_RTA); }
     uint32_t bd_r;
     if (bd_req) {
       d->bd.sl_active = (uint8_t)sl_active(d);
-      if (__builtin_expect(d->bd.alias_soft != 0u, 0) && rta_shared_active(d)) rta_sync_share_gen(d);   // this job names the heap; do the earlier ones?
       bd_r = xn_bd_decide(&d->bd, &bd_coll, ind, XN_BD_MODE_ALL);
-      if (bd_r != XN_BD_OK || rta_held_enc_conf) {
+      if (bd_r != XN_BD_OK) {
         if (bd_held) {
           bd_emit_held(d);
-          if (rta_held_enc_conf) d->rtaDispConflictEnc &= ~MTLStageDispatch;
         } else {
           bd_reset_epoch(d, YES, 0u);
         }
       }
-    } else if (rta_held_enc_conf) {
-      bd_emit_held(d);
-      d->rtaDispConflictEnc &= ~MTLStageDispatch;
     }
     if (sl_cur_disp) sl_note_enc(d, sl_cur_disp);
     if (sl_cur_untr) d->slEncDispUntracked = YES;
@@ -16956,7 +16472,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
                      (use_o->stage_stores & XN_STAGE_STORES_MEM) != 0u)) {
     disp_buf_note_enc(d);
   }
-  // R86-75A / R86-81A / R86-85A: fail closed for global barriers (and BAR_DEFER SL tracking) if this dispatch used
+  // fail closed for global barriers (and BAR_DEFER SL tracking) if this dispatch used
   // legacy/unproven bindings (or BAR_DEFER buffer collection was off) while SharedLinear textures exist. A GLOBAL_HEAP
   // CS proven strictly read-only on the global heap (DXIL_ABI_F_GLOBAL_RO_PROVEN && !DXIL_ABI_F_GLOBAL_WRITE, and
   // packed->globalRoProven when a packed variant runs) cannot write SL via global heap (static slots were already
@@ -16975,99 +16491,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
         const int abi_may_wr = xn_abi_global_may_write(oa->flags) || xn_abi_global_may_write(ua->flags);
         if ((pack_runs_sl && !pack_ro) || abi_may_wr != 0)
           sl_note_disp_touch_untracked(d);
-      }
-    }
-  }
-  // Wave W12-B: Exact per-heap cross-texture ResourceAlias visibility for RT placement-heap aliasing.
-  //  - Singleton heaps (nslots <= 1) NEVER alias -> zero taint.
-  //  - Shared heaps (nslots > 1): emit VIS strictly before this dispatch ONLY on a real cross-texture alias
-  //    transition (slot B != dirty writer slot A in the same shared heap, or opaque/GLOBAL_HEAP consumer while
-  //    d->rtaTrack is non-empty), then record this dispatch's own shared-heap writes (or global wildcard only
-  //    if an opaque/GLOBAL_HEAP shader may write a non-static image).
-  if (__builtin_expect(rta_shared_active(d), 0)) {
-    rta_sync_share_gen(d);
-    BOOL rta_opaque_cons = NO;
-    BOOL rta_opaque_wr = NO;
-    const uint32_t ss_o = o ? o->stage_stores : 0u;
-    const uint32_t ss_u = use_o ? use_o->stage_stores : 0u;
-    const BOOL may_wr_img = !((ss_o & XN_STAGE_STORES_KNOWN) && !(ss_o & XN_STAGE_STORES_IMG) &&
-                              (ss_u & XN_STAGE_STORES_KNOWN) && !(ss_u & XN_STAGE_STORES_IMG));
-    if (ran_msc) {
-      const DxilAbi *oa = (o && o->msc_abi && o->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)o->msc_abi : NULL;
-      const DxilAbi *ua = (use_o && use_o->msc_abi && use_o->msc_abi_bytes == sizeof(DxilAbi)) ? (const DxilAbi *)use_o->msc_abi : NULL;
-      if (!oa || !ua) {
-        rta_opaque_cons = YES;
-        rta_opaque_wr = may_wr_img;
-      } else if ((oa->flags | ua->flags) & DXIL_ABI_F_GLOBAL_HEAP) {
-        const BOOL pack_runs_rta = pack_cs_runs_memo(&pm, d, use_o, ind, n, clamped_args, YES);
-        __unsafe_unretained const XNPackedStage *pk = (pack_runs_rta && use_o->pack_stage[0]) ? (__bridge XNPackedStage *)use_o->pack_stage[0] : nil;
-        const int pack_ro = (pk && pk->globalRoProven) ? 1 : 0;
-        const int abi_may_wr = xn_abi_global_may_write(oa->flags) || xn_abi_global_may_write(ua->flags);
-        const BOOL glob_may_wr = (pack_runs_rta && !pack_ro) || (abi_may_wr != 0);
-        const BOOL glob_tex_rd = (((oa->flags | ua->flags) & DXIL_ABI_F_GLOBAL_TEX_READ) != 0u);
-        if (glob_may_wr || glob_tex_rd) rta_opaque_cons = YES;
-        const BOOL img_static_only = !pack_runs_rta &&
-                                     ((ss_o & XN_STAGE_STORES_IMG_STATIC) != 0u) &&
-                                     ((ss_u & XN_STAGE_STORES_IMG_STATIC) != 0u);
-        if (glob_may_wr && may_wr_img && !img_static_only) rta_opaque_wr = YES;
-      }
-    } else if (ran_nb) {
-      const BOOL nb_exact_both = ((ss_o & XN_STAGE_STORES_NB_EXACT) != 0u) &&
-                                 (use_o == o || (ss_u & XN_STAGE_STORES_NB_EXACT) != 0u);
-      if (!nb_exact_both) rta_opaque_cons = YES;
-    } else {
-      rta_opaque_cons = YES;
-      rta_opaque_wr = may_wr_img;
-    }
-    if (rta_opaque_cons && xnRtAliasTrackHasAny(&d->rtaTrack)) {
-      XnRtAliasConflict c;
-      if (xnRtAliasTrackCollectAll(&d->rtaTrack, &c)) {
-        d->rtaDispConflictEnc  |= (MTLStages)c.enc_disp;
-        d->rtaDispConflictPrev |= (MTLStages)c.prev_disp;
-      }
-    }
-    if (__builtin_expect(d->rtaDispConflictPrev != 0, 0)) {
-      const MTLStages after_p = d->rtaDispConflictPrev;
-      const MTLStages before_p = disp_before_stage(d);
-      [e barrierAfterQueueStages:after_p beforeStages:before_p visibilityOptions:VIS];
-      bp_digest(d, XN_PD_BARRIER_QUEUE, after_p, before_p, VIS);
-      COUNT(barriers, 1); bp_note(d, VIS, 2);
-      if (bar_opt_on()) { BAR_OPT_ADD(dec[XN_BV_KEEP_EXPLICIT], 1); BAR_OPT_ADD(ke_reason[XN_BV_KE_AD], 1); BAR_OPT_ADD(ad_hit[XN_BV_AD_RTA], 1); }
-      if (__builtin_expect(d->obsWork.active, 0)) obs_work_note_barrier(d);
-      d->prevDirtyForDisp &= ~after_p;
-      d->renderBufDirtyForDisp &= ~after_p;
-      d->prevDispBufDirtyForDisp &= ~after_p;
-      sl_clear_prev_disp(d, after_p, VIS);
-      alias_clear_prev_disp(d, after_p, VIS);
-      d->rtaDispConflictPrev = 0;
-    }
-    if (__builtin_expect(d->rtaDispConflictEnc != 0, 0)) {
-      const MTLStages after_e = d->rtaDispConflictEnc;
-      const MTLStages before_e = disp_before_stage(d);
-      [e barrierAfterEncoderStages:after_e beforeEncoderStages:before_e visibilityOptions:VIS];
-      bp_digest(d, XN_PD_BARRIER_ENCODER, after_e, before_e, VIS);
-      COUNT(barriers, 1); bp_note(d, VIS, 4);
-      if (bar_opt_on()) { BAR_OPT_ADD(dec[XN_BV_KEEP_EXPLICIT], 1); BAR_OPT_ADD(ke_reason[XN_BV_KE_AD], 1); BAR_OPT_ADD(ad_hit[XN_BV_AD_RTA], 1); }
-      if (__builtin_expect(d->obsWork.active, 0)) obs_work_note_barrier(d);
-      d->encDirtyForDisp &= ~after_e;
-      d->encDispBufDirtyForDisp &= ~after_e;
-      if (disp_may_wr_buf || (use_o != o && (!use_o || !(use_o->stage_stores & XN_STAGE_STORES_KNOWN) ||
-                                             (use_o->stage_stores & XN_STAGE_STORES_MEM) != 0u))) {
-        d->encDispBufDirtyForDisp |= MTLStageDispatch;
-      }
-      sl_clear_enc_disp(d, after_e, VIS);
-      alias_clear_enc_disp(d, after_e, VIS);
-      bd_reset_epoch(d, YES, 0u);
-      d->rtaDispConflictEnc = 0;
-    }
-    if (d->rtaDispWroteOvf) {
-      alias_note_enc_at(d, MTLStageDispatch, XN_BV_AD_RTA);
-    } else {
-      for (uint32_t wi = 0u; wi < d->nRtaDispWrote; ++wi) {
-        rta_record_write_enc_id(d, d->rtaDispWrote[wi].heap_id, d->rtaDispWrote[wi].slot_id, MTLStageDispatch);
-      }
-      if (rta_opaque_wr) {
-        rta_record_write_enc_id(d, 0ull, 0u, MTLStageDispatch);
       }
     }
   }
@@ -17100,10 +16523,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   if (__builtin_expect(o->rt_shader != 0u && !ran_msc && d->csArg0 != ce_gpu, 0))
     xnAlarmBad(XN_ALARM_RAY_BLIND, "our own text would read a converter heap as its env", 1, "%016llx", (unsigned long long)kXnRtShaders[o->rt_shader - 1u].hash);
   const BOOL ran_pack = pso != (__bridge id<MTLComputePipelineState>)use_o->object;
-  if (__builtin_expect(__atomic_load_n(&g_xn_copy_again, __ATOMIC_RELAXED) != 0u, 0))   // which form ran, for exec_waves.inc
-    g_cs_form = ran_pack ? 0u : !ran_msc ? 3u : use_o != o && (((const DxilAbi *)use_o->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES) ? 1u : 2u;
-  FcJob *fc = NULL;
-  if (fcOn() && ran_msc && use_o != o && (!ind || clamped_args) && (((const DxilAbi *)use_o->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)) fc = fcBegin(d, e, o, c, fc_has ? &fc_acc : NULL, pso != (__bridge id<MTLComputePipelineState>)use_o->object);
   void *const usual_pso = (__bridge void *)pso;
   // exec_form_facts.h: a copy that takes something for granted about the game's buffers only runs where that holds.
   XnFormRow *const form = o->form;
@@ -17140,23 +16559,6 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     [e dispatchThreadgroups:mn threadsPerThreadgroup:g];
   }
   if (__builtin_expect(hm != UINT32_MAX, 0)) hm_mark(e, d->f->ticket, hm, 1u);
-  if (__builtin_expect(fc != NULL, 0)) {   // the same again with the general version, twice
-    fcCopy(d, e, fc, 1u, NO);
-    uint32_t fr = 0u; BOOL shape = NO; const ExecObject *gen = msc_bind_stage(d, o, b, &b->compute, 2, s, ce, ce_gpu, t, &fr, NULL, &shape) ? o : NULL;
-    MTLSize gg = MTLSizeMake(o->group[0], o->group[1], o->group[2]), mn = n;
-    if (o->wave_split > 1u) mn.depth *= (NSUInteger)o->wave_split;
-    if (!gen) fprintf(stderr, "[FIXED_CHECK] key=%08x: the general version could not be bound (%u)\n", o->key32, fr);
-    else set_compute_pipe(d, e, (__bridge id<MTLComputePipelineState>)o->object);
-    for (uint32_t k = 2u; k < 4u; k++) {
-      fcCopy(d, e, fc, 0u, YES);
-      if (gen && !(k == 2u && fc->mode == 2u)) {
-        if (ind) [e dispatchThreadgroupsWithIndirectBuffer:clamped_args threadsPerThreadgroup:gg];
-        else [e dispatchThreadgroups:mn threadsPerThreadgroup:gg];
-      }
-      fcCopy(d, e, fc, k, NO);
-    }
-    [e barrierAfterStages:MTLStageDispatch | MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias];
-  }
   if (ran_msc) {
     msc_sync_2d_to_1d(d, e);
   } else if (d->msc1dWrCount > 0u) {
@@ -17166,22 +16568,19 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
       msc_mark_1d_writable_dirty(d);
     }
   }
-  // R86-59B: last, after the title dispatch and every command / table write that belongs to it.
+  // last, after the title dispatch and every command / table write that belongs to it.
 }
 #include "exec_size_net.inc"
 static void dispatch_now(__unsafe_unretained ExecMetal *d, const ExecStream *s, const ExecDispatch *x, uint32_t op, uint64_t clamped_args) {
   const ExecObject *o = execObject(x->pipeline);
-  const int save = __builtin_expect(o && o->marks, 0) && ms_on(d);   // exec_mark_save.inc
-  if (save) ms_step(d, s, x, o, 0);
   dispatch_one(d, s, x, op, clamped_args);
-  if (save) ms_step(d, s, x, o, 1);
   if (__builtin_expect(o && (o->part == 1u || o->part >= HN_APPEND_ARGS), 0)) sn_after(d, s, x, op, o->part);   // exec_size_net.inc
 }
 #include "exec_waves.inc"
 typedef struct { uint64_t ticket, view_heap; uint32_t op, pipe, key32, count[3]; } DispTrace;
 static DispTrace g_dtrace[1024];
 static ExecRtOps make_rt_ops(__unsafe_unretained ExecMetal *d);
-// R86-11 (S4 step 0): [RT_SUBOP] for pass_prof tickets only (else one not-taken branch on d->passProf). Around one RT
+// [RT_SUBOP] for pass_prof tickets only (else one not-taken branch on d->passProf). Around one RT
 // op (a BUILD_AS run: single / BLAS batch / build+size pairs; or a COPY_AS run): exec_rt's counters are diffed and,
 // while f->rtSubRecs has room and two counter slots are free, a Relaxed GPU timestamp pair is taken: t0 by the first
 // RT callback that reaches an encoder (rt_sub_t0: after the op's own entry barriers), t1 after the op on the open
@@ -17198,11 +16597,11 @@ static BOOL rt_sub_begin(__unsafe_unretained ExecMetal *d, RtSubSnap *sn) {
   }
   d->rtSubT0Done = NO;
   d->rtSubT0p1 = (sn->t0 != UINT32_MAX && sn->t1 != UINT32_MAX) ? sn->t0 + 1u : 0u;
-  // R86-12: armed: t0 is the first stamp of a fresh encoder (Relaxed mid-encoder stamps read 0 / out of order).
+  // armed: t0 is the first stamp of a fresh encoder (Relaxed mid-encoder stamps read 0 / out of order).
   if (d->rtSubT0p1 && d->w) shut(d);
   return YES;
 }
-// ---- R86-32 (exec_rt_batch.h): BLAS runs absorb interleaved WRITE_COMPACT_SIZE queries and
+// BLAS runs absorb interleaved WRITE_COMPACT_SIZE queries and
 // consecutive TLAS builds batch (N converts -> 1 barrier -> N builds -> 1 barrier).
 typedef struct { ExecRt *rt; const ExecStream *s; } RtBatchCtx;
 static int rt_batch_build_ok(void *c, const ExecBuildAS *b, const ExecCopyAS *const *pend, uint32_t npend) {
@@ -17214,7 +16613,7 @@ static int rt_batch_compact_ok(void *c, const ExecCopyAS *q, const ExecBuildAS *
   return execRtBatchCompactOk(((const RtBatchCtx *)c)->rt, q, builds, nb, pend, npend);
 }
 // RT_JOIN (exec_rt_batch.h, execRtBlasTailCollect): objects built behind the copies of the size words join the batch in front of them.
-static uint64_t g_rt_join_did[EXEC_RT_JOIN_WHYS], g_rt_join_builds, g_rt_join_changes, g_rt_join_said;   // executor thread
+static uint64_t g_rt_join_did[EXEC_RT_JOIN_WHYS], g_rt_join_builds, g_rt_join_said;   // executor thread
 static int rt_join_tail_ok(void *c, const ExecBuildAS *b, const ExecCopyAS *const *q, uint32_t nq, const ExecCopy *const *cp, uint32_t nc) {
   const RtBatchCtx *x = (const RtBatchCtx *)c;
   return execRtJoinTailOk(x->rt, x->s, b, q, nq, cp, nc);
@@ -17224,8 +16623,8 @@ static void rt_join_note(ExecRtJoinWhy why, uint32_t n) {
   const uint64_t f = xnProf3dFrame();
   if (f < g_rt_join_said + 300u) return;
   g_rt_join_said = f;
-  fprintf(stderr, "[RT_JOIN] f3d=%llu batches that took later builds in %llu (%llu builds; %llu only by mode 2) | not: nothing follows %llu, other work between %llu, memory changes hands %llu, other copy %llu, same object %llu, shared memory %llu\n",
-          (unsigned long long)f, (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_DONE], (unsigned long long)g_rt_join_builds, (unsigned long long)g_rt_join_changes, (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_NONE],
+  fprintf(stderr, "[RT_JOIN] f3d=%llu batches that took later builds in %llu (%llu builds) | not: nothing follows %llu, other work between %llu, memory changes hands %llu, other copy %llu, same object %llu, shared memory %llu\n",
+          (unsigned long long)f, (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_DONE], (unsigned long long)g_rt_join_builds, (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_NONE],
           (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_OTHER_OP], (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_BARRIER], (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_COPY],
           (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_HAZARD], (unsigned long long)g_rt_join_did[EXEC_RT_JOIN_MEMORY]);
 }
@@ -17251,7 +16650,7 @@ static void rt_sub_end(__unsafe_unretained ExecMetal *d, const RtSubSnap *sn, ui
   if (d->rtSubT0Done && d->w && sn->t1 != UINT32_MAX && f->nRtSub < 64u) {
     [d->w writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:cur_heap(d) atIndex:sn->t1];
     f->rtSubRecs[f->nRtSub++] = (RtSubRec){sn->t0, sn->t1, cat, 1u};
-    shut(d);   // R86-12: t1 is the encoder's last command (valid, like ppWorkEnd at shut)
+    shut(d);   // t1 is the encoder's last command (valid, like ppWorkEnd at shut)
   } else {
     c->untimed++;
   }
@@ -17298,14 +16697,14 @@ static void rt_split_end(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
   if (r->on & 1u) shut(d);
   memcpy(g_rt_split_last, g_kind_bars, sizeof g_rt_split_last);
 }
-// ---- R85-9 Stage A access sets (exec_cull_ovl.h). Buffers are guest-VA ranges: a range whose pages are unbacked or
+// access sets (exec_cull_ovl.h). Buffers are guest-VA ranges: a range whose pages are unbacked or
 // mapped at more than one VA could alias a range named by another VA, so it sets alias (no proof).
-// R86-84A: Pure access-set collection only — never mutate slEncDirty / slPrevDirtyFor* here (co_acc_* runs BEFORE
+// Pure access-set collection only — never mutate slEncDirty / slPrevDirtyFor* here (co_acc_* runs BEFORE
 // need_stage() / first_render(), so mutating SL dirty bits here poisoned the consumer's own incoming barrier; every
 // actual SL writer already records SL dirtiness after its barrier).
 static void co_buf(__unsafe_unretained ExecMetal *d, XnAcc *a, uint64_t va, uint64_t bytes, BOOL write) {
   if (!bytes) return;
-  // R86-88A (Wave V4 Bug B): Do NOT short-circuit when `!write && a->buf_r_all`: co_build_pass()
+  // Do NOT short-circuit when `!write && a->buf_r_all`: co_build_pass()
   // pre-sets buf_r_all=1 for bindless reads (waivable under WAR) while STILL requiring exact listed
   // SharedLinear reads in `a->br` (and alias checking) to be preserved.
   if (!a->alias && (va + bytes < va || (memGpuRangeBarFacts(d->mem, va, bytes, 0u) & BAR_RB) != 0u)) a->alias = 1u;
@@ -17316,11 +16715,11 @@ static void co_buf(__unsafe_unretained ExecMetal *d, XnAcc *a, uint64_t va, uint
   }
 }
 // A raw buffer V# as msc_resolve_raw_buf_desc reads it, in guest VA. 1: *bytes (0 for a null descriptor).
-// R86-71B: delegates to xn_co_vsharp_range() (rejects oob == 1u || oob == 2u, matching bd_coll_nb).
+// delegates to xn_co_vsharp_range() (rejects oob == 1u || oob == 2u, matching bd_coll_nb).
 static int co_vsharp(const uint32_t w[4], uint64_t *va, uint64_t *bytes) {
   return xn_co_vsharp_range(w, va, bytes);
 }
-// R86-67B Rank #4: resolve one texture view row to its exact storage-root key (sharing
+// resolve one texture view row to its exact storage-root key (sharing
 // bd_tex_root + SharedLinear guest-range soundness with BAR_DEFER). Fails closed to tex_r_all / tex_w_all on null
 // or out-of-range textures.
 static void co_coll_tex(__unsafe_unretained ExecMetal *d, XnAcc *a, BOOL write, uint32_t row) {
@@ -17375,7 +16774,7 @@ static inline void co_buf_r_nonalias_or_widen(__unsafe_unretained ExecMetal *d, 
   }
   xn_acc_buf_r(a, va, va + bytes);
 }
-// Wave W14-B (Fix 3: CULL_OVL p_rall=31,524): Sound per-stage read collector for graphics render passes.
+// Sound per-stage read collector for graphics render passes.
 // Only narrows buf_r_all / tex_r_all when provably sound; fails closed on bindless / vertex-fetch / pack / unknown.
 static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const ExecNbCtx *nbc, const ExecBind *b,
                              const ExecStageData *sb, const ExecStream *s, const ExecObject *po,
@@ -17391,7 +16790,7 @@ static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const E
   const uint32_t st_stores = is_pixel ? po->ps_stage_stores : po->geom_stage_stores;
   uint8_t br_all = 1u, tr_all = 1u;
   const uint32_t pol = xnCoGfxStageReadPolicy(
-      stage_absent, b != NULL ? 1 : 0, has_pack, (d->rpEnv || d->rtEnv) ? 1 : 0,
+      stage_absent, b != NULL ? 1 : 0, has_pack, (d->rpEnv) ? 1 : 0,
       abi != NULL ? 1 : 0, abi ? abi->flags : 0u, abi ? abi->n_res_heap : 0u, DXIL_MAX_RES_HEAP,
       1, abi ? xn_abi_global_may_write(abi->flags) : 1,
       DXIL_ABI_F_LEGACY_ONLY, DXIL_ABI_F_GLOBAL_HEAP, DXIL_ABI_F_GLOBAL_TEX_READ, DXIL_ABI_F_VERTEX_FETCH,
@@ -17481,7 +16880,7 @@ static void co_acc_gfx_stage(__unsafe_unretained ExecMetal *d, XnAcc *a, const E
     }
   }
 }
-// C = one dispatch. Exact for an MSC compute program without GLOBAL_HEAP, or (R86-67B) a
+// C = one dispatch. Exact for an MSC compute program without GLOBAL_HEAP, or a
 // route=nb legacy-MSL compute program carrying XN_STAGE_STORES_NB_EXACT. Raw buffers come from guest V#s and textures
 // from T# view rows resolved to their exact storage-root key (bd_tex_root, matching co_build_pass canon_base).
 static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *s, const ExecDispatch *dx, XnAcc *a) {
@@ -17511,7 +16910,7 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
   const ExecBindSlot *nb_slots = NULL;
   uint32_t nb_nslots = 0u;
   uint8_t nb_mode = 0u; // 1 = exact, 2 = static_writes
-  if (!abi && b && !d->rpEnv && !d->rtEnv) {
+  if (!abi && b && !d->rpEnv) {
     if (slots && po->nbind_slots > 0u &&
         (ss & (XN_STAGE_STORES_NB_EXACT | XN_STAGE_STORES_NB_STATIC_WRITES))) {
       nb_slots = slots;
@@ -17527,7 +16926,7 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
     }
   }
   if (nb_mode) {
-    // R86-67B Rank #4 / R86-80A / R86-81A: route=nb or audited route=msl pack slot table (exact or static_writes).
+    // route=nb or audited route=msl pack slot table (exact or static_writes).
     for (uint32_t k = 0; k < nb_nslots; k++) {
       const ExecBindSlot *bs = &nb_slots[k];
       const BOOL wr = (bs->flags & (BIND_F_WRITE | BIND_F_ATOMIC)) != 0u;
@@ -17583,7 +16982,7 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
     a->buf_r_all = a->tex_r_all = a->buf_w_all = a->tex_w_all = 1u;
     return;
   }
-  const int glob_bad = abi ? xn_co_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, xn_abi_global_may_write(af),
+  const int glob_bad = abi ? xn_access_global_may_write((af & DXIL_ABI_F_GLOBAL_HEAP) != 0u, xn_abi_global_may_write(af),
                                                     pack_runs ? 1 : 0, pack_ro, 1) : 1;
   if (!abi || !b || abi->n_res_heap > DXIL_MAX_RES_HEAP || glob_bad) {
     a->buf_r_all = a->tex_r_all = 1u;
@@ -17592,7 +16991,7 @@ static void co_acc_dispatch(__unsafe_unretained ExecMetal *d, const ExecStream *
     return;
   }
   if (af & DXIL_ABI_F_GLOBAL_HEAP) {
-    // R86-69: GLOBAL_HEAP && GLOBAL_RO_PROVEN && !GLOBAL_WRITE preserves exact buf_w & tex_w from res_heap below; widen read classes only.
+    // GLOBAL_HEAP && GLOBAL_RO_PROVEN && !GLOBAL_WRITE preserves exact buf_w & tex_w from res_heap below; widen read classes only.
     a->buf_r_all = 1u;
     if (af & DXIL_ABI_F_GLOBAL_TEX_READ) a->tex_r_all = 1u;
   }
@@ -17666,9 +17065,8 @@ static BOOL co_op_tracked(const ExecStream *s, ExecOp o) {
   default: return NO;
   }
 }
-#include "xn_grid_check.inc"
 #include "xn_wait_check.inc"
-// W(P) / R(P) of the render encoder render() is about to open. Wave W14-B narrows R(P)'s buf_r_all / tex_r_all
+// W(P) / R(P) of the render encoder render() is about to open. narrows R(P)'s buf_r_all / tex_r_all
 // via co_acc_gfx_stage() whenever the pass's graphics stages are provably trackable (absent PS, non-global MSC,
 // GLOBAL_HEAP with !GLOBAL_TEX_READ && !global_may_write, or NB_EXACT), failing closed to *_r_all=1 otherwise.
 static void co_build_pass(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_t from, uint32_t to, BOOL defer) {
@@ -17694,12 +17092,6 @@ static void co_build_pass(__unsafe_unretained ExecMetal *d, const ExecStream *s,
       if (tex_sl_guest_range((ExecHandle)key, &sl_va, &sl_n)) {
         co_buf(d, &p->a, sl_va, sl_n, NO);
         co_buf(d, &p->a, sl_va, sl_n, YES);
-      }
-      if (__builtin_expect(rta_shared_active(d), 0)) {
-        const ExecObject *ao = execObject((ExecHandle)key);
-        if (rta_lease_is_shared(rta_lease_for_obj(ao))) {
-          p->a.tex_w_all = 1u;
-        }
       }
     }
     for (uint32_t k = ps->first_draw; k < ps->first_draw + ps->draws; k++) {
@@ -17745,7 +17137,7 @@ static void co_build_pass(__unsafe_unretained ExecMetal *d, const ExecStream *s,
   }
   d->coNextPValid = YES;
 }
-// Wave W14-B (Fix 4): Flush deferred non-clock EXEC_OP_LABEL writes right after a kept render encoder ends.
+// Flush deferred non-clock EXEC_OP_LABEL writes right after a kept render encoder ends.
 // Preserves exact FIFO order and inserts an intra-encoder barrier if any two deferred labels overlap in VA.
 static void rk_flush_deferred_labels(__unsafe_unretained ExecMetal *d, uint32_t close_why) {
   const uint32_t n = d->rkNDeferLabels;
@@ -17797,7 +17189,7 @@ static void plain_label(__unsafe_unretained ExecMetal *d, const ExecStream *s, E
   label(d, lx);
   if (lbl_sl) sl_note_blit_touch(d);
   if (co_trk) co_op_end(d);
-  // R85-9 R3 (mode 3): the label's own write orders later compute only when the consumer touches it.
+  // R3 (mode 3): the label's own write orders later compute only when the consumer touches it.
   BOOL lbl_deferred = NO;
   if (co_trk && lx->bytes && (lf & BAR_RB) == 0u)
     lbl_deferred = xn_co_route_label(&d->co, lx->va, lx->va + lx->bytes, co_gate(d)) != 0;
@@ -17868,7 +17260,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       }
     }
   }
-  if (d->rkEnc) {   // R86-51 K4 / Wave W14-B: defer non-clock unaliased EXEC_OP_LABEL across kept render encoders
+  if (d->rkEnc) {   // K4 : defer non-clock unaliased EXEC_OP_LABEL across kept render encoders
     BOOL can_defer = !(s->flags & EXEC_ORDER_TOTAL) && !max_barriers_on(d) && !d->timed &&
                      !d->nPendingClears && atomic_load_explicit(&g_pd_active, memory_order_relaxed) == 0 &&
                      atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) == 0;
@@ -17912,9 +17304,9 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     }
     if (close_why) rk_close(d, close_why);
   }
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   BOOL disp_bar = max_barriers_on(d);
-  // R86-13: deferral runs only without total order / forced barriers; whatever ran before this run is
+  // deferral runs only without total order / forced barriers; whatever ran before this run is
   // untracked (pre is unknown until the first hardware barrier).
   BOOL bd_prev_other = NO;
   d->bdOn = works_collects(d, s) ? 1u : 0u;
@@ -17930,12 +17322,12 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     ExecOp o = s->ops[i]; d->op = i;
     if (i < join_to && i >= join_from && o.op == EXEC_OP_BUILD_AS) continue;
     if (xnNoGpu() && (o.op == EXEC_OP_DISPATCH || o.op == EXEC_OP_BUILD_AS || o.op == EXEC_OP_COPY_AS)) continue;   // xn_skip.h
-    // R86-13: a non-dispatch op's work and requests are untracked
+    // a non-dispatch op's work and requests are untracked
     if (bd_prev_other) xn_bd_on_untracked(&d->bd);
     bd_prev_other = o.op != EXEC_OP_DISPATCH && o.op != EXEC_OP_BARRIER && o.op != EXEC_OP_LIST;
     if (s->flags & EXEC_ORDER_TOTAL) { alias_note_enc(d, d->w ? (d->encDirtyForDisp | d->encDirtyForBlit) : kWorkNoAs); point(d); ncopy_run = 0; }
     else if (disp_bar) { alias_note_enc(d, d->w ? (d->encDirtyForDisp | d->encDirtyForBlit) : kWorkNoAs); }
-    // R85-9 Stage A: a tracked op proves deferred requests against its own access set; any other op takes them back.
+    // a tracked op proves deferred requests against its own access set; any other op takes them back.
     BOOL co_trk = NO;
     if (__builtin_expect(d->co.mode != 0u, 0)) {
       co_trk = d->coInOps && !disp_bar && !(s->flags & EXEC_ORDER_TOTAL) && co_op_tracked(s, o);
@@ -17955,13 +17347,13 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       if (ncopy_run) { point(d); ncopy_run = 0; }
       if (d->nPendingClears > 0 && (d->pendingClearBarrierForDisp || (s->flags & EXEC_ORDER_TOTAL) || disp_bar)) {
         flush_pending_clears(d);
-        xn_bd_on_untracked(&d->bd);   // R86-13
+        xn_bd_on_untracked(&d->bd);
       }
       for (uint32_t k = 0; k < d->nPendingClears; k++) if (d->pendingClears[k].cs_barrier) {   // [HUNT] a06: this job runs in front of the clear
         d->pendingClears[k].cs_barrier = NO;   // once for each barrier
         xnHuntCase(XN_HUNT_A06, d->pendingClears[k].texture, dx0->pipeline);
       }
-      flush_pending_tex_upgrades(d);
+      flush_pending_tex_upgrades(d, YES);
       // Batch consecutive indirect-dispatch argument clamps into a single `over` kernel + barrier
       // when total ordering is not requested, eliminating hundreds of per-dispatch GPU barriers.
       if (!(s->flags & EXEC_ORDER_TOTAL) && !disp_bar) {
@@ -17979,7 +17371,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
           }
           uint64_t cargs_buf[512];
           uint32_t ri = 0;
-          // R86-86A (Wave V4 Rank 2): Lazy-gate co_acc_run() on pending CULL_OVL work or render bits in prevDirtyForDisp.
+          // Lazy-gate co_acc_run() on pending CULL_OVL work or render bits in prevDirtyForDisp.
           const BOOL co_run_on = co_trk && xn_co_needs_dispatch_acc(&d->co, 1, (uint64_t)d->prevDirtyForDisp);
           if (co_run_on) { XnAcc ca; co_acc_run(d, s, i, run_end, &ca); co_op_begin(d, &ca); }
           if (n_ws == 0u) {
@@ -17987,7 +17379,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
             // The console also permits implicit transitions. Fold the producer
             // dependency into the first dispatch of this indirect run.
             d->pendingForDisp |= co_impl(d, 0, d->prevDirtyForDisp | d->encDirtyForDisp | d->encDirtyForBlit);
-            bd_ind_fold(d);   // R86-13
+            bd_ind_fold(d);
             for (uint32_t j = i; j < run_end; j++) {
               if (s->ops[j].op != EXEC_OP_DISPATCH) continue;
               const ExecDispatch *dx = &s->dispatches[s->ops[j].at];
@@ -18017,7 +17409,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
             if (ci > 0u) records_ex(d, recs, ci, YES);
             else {
               d->pendingForDisp |= co_impl(d, 0, d->prevDirtyForDisp | d->encDirtyForDisp | d->encDirtyForBlit);
-              bd_ind_fold(d);   // R86-13
+              bd_ind_fold(d);
             }
           }
           ri = 0;
@@ -18051,7 +17443,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       const ExecObject *po_k = execObject(dx->pipeline);
       g_dtrace[i & 1023u] = (DispTrace){d->f->ticket, bx ? bx->view_heap : 0ull, i, dx->pipeline, po_k ? po_k->key32 : 0u, {dx->count[0], dx->count[1], dx->count[2]}};
       uint64_t cargs = 0;
-      // R86-86A (Wave V4 Rank 2): Lazy-gate co_acc_dispatch() when no diverted CULL_OVL request is pending
+      // Lazy-gate co_acc_dispatch() when no diverted CULL_OVL request is pending
       // (and for indirect single dispatches, when prevDirtyForDisp has no render bits to divert via records_ex).
       const BOOL co_disp_on = co_trk && xn_co_needs_dispatch_acc(&d->co, (dx->flags & EXEC_DRAW_INDIRECT) != 0, (uint64_t)d->prevDirtyForDisp);
       if (co_disp_on) { XnAcc ca; xn_acc_clear(&ca); co_acc_dispatch(d, s, dx, &ca); co_op_begin(d, &ca); }
@@ -18088,7 +17480,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     if (o.op == EXEC_OP_COPY) {
       if (__builtin_expect(atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) != 0, 0)) {
         if (ncopy_run) { point(d); ncopy_run = 0; }
-        flush_pending_tex_upgrades(d);
+        flush_pending_tex_upgrades(d, YES);
       }
       const ExecCopy *cx = &s->copies[o.at];
       if (__builtin_expect(g_xn_lamp_turns != 0u, 0) && cx->to_texture) lt_changed(cx->to_texture, cx->to_slice);   // exec_lamp_turns.inc
@@ -18096,7 +17488,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
         if (ncopy_run) { point(d); ncopy_run = 0; }
         flush_pending_clears(d);
       }
-      // R86-72B: Never coalesce copies touching SharedLinear textures (always flush point(d) + ResourceAlias),
+      // Never coalesce copies touching SharedLinear textures (always flush point(d) + ResourceAlias)
       // and track staging guest VAs on EXEC_COPY_TO_TEXTURE / EXEC_COPY_FROM_TEXTURE against all coalesced runs.
       uint64_t sl_va = 0ull, sl_n = 0ull;
       BOOL sl_src = (cx->from_texture && tex_sl_guest_range(cx->from_texture, &sl_va, &sl_n));
@@ -18113,11 +17505,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       uint64_t slo = has_src_va ? cx->from_va : 0ull, shi = has_src_va ? (cx->from_va + cx->bytes) : 0ull;
       BOOL va_wrap = (has_dst_va && dhi < dlo) || (has_src_va && shi < slo);
       BOOL self_overlap = (slo < shi && dlo < shi && slo < dhi);
-      const BOOL rta_on_cp = rta_shared_active(d);
-      RtaIdPair src_rta_id = {0, 0}, dst_rta_id = {0, 0};
-      const BOOL src_has_rta = rta_on_cp && rta_handle_shared_id(cx->from_texture, &src_rta_id);
-      const BOOL dst_has_rta = rta_on_cp && rta_handle_shared_id(cx->to_texture, &dst_rta_id);
-      BOOL can_track = !disp_bar && !(s->flags & EXEC_ORDER_TOTAL) && !sl_copy && !src_has_rta && !dst_has_rta && !va_wrap &&
+      BOOL can_track = !disp_bar && !(s->flags & EXEC_ORDER_TOTAL) && !sl_copy && !va_wrap &&
                        ((is_tex_copy && !is_buf_copy) || (is_buf_copy && !self_overlap));
       BOOL can_coalesce = can_track && ncopy_run > 0 && ncopy_run < 32u;
       for (uint32_t ci = 0; can_coalesce && ci < ncopy_run; ci++) {
@@ -18135,24 +17523,18 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
         }
       }
       if (!can_coalesce) { point(d); ncopy_run = 0; }
-      const BOOL src_tex_al = obj_is_non_rta_aliased_tex(cx->from_texture);
-      const BOOL dst_tex_al = obj_is_non_rta_aliased_tex(cx->to_texture);
+      const BOOL src_tex_al = obj_is_aliased_tex(cx->from_texture);
+      const BOOL dst_tex_al = obj_is_aliased_tex(cx->to_texture);
       const BOOL src_va_al = has_src_va && range_is_aliased_failclosed(d, slo, cx->bytes);
       const BOOL dst_va_al = has_dst_va && range_is_aliased_failclosed(d, dlo, cx->bytes);
       const BOOL cp_uses_disp = (cx->kind == EXEC_COPY_MEMORY && ((cx->from_va | cx->to_va | cx->bytes) % 4 != 0)) ||
                                 cx->kind == EXEC_COPY_FILL || cx->kind == EXEC_COPY_BLIT || cx->kind == EXEC_COPY_SCALE;
-      const BOOL cp_may_render = (cx->kind == EXEC_COPY_BLIT || cx->kind == EXEC_COPY_SCALE);
-      if (src_has_rta || dst_has_rta) {
-        rta_sync_share_gen(d);
-        if (src_has_rta) rta_promote_conflict_copy(d, src_rta_id.heap_id, src_rta_id.slot_id, cp_uses_disp, YES, cp_may_render);
-        if (dst_has_rta) rta_promote_conflict_copy(d, dst_rta_id.heap_id, dst_rta_id.slot_id, cp_uses_disp, YES, cp_may_render);
-      }
       if (sl_copy) {
         alias_note_pre_work_at(d, YES, YES, XN_BV_AD_COPY_PRE);
         if (d->dirtyForGeom) { d->prevAliasDirtyForGeom |= d->dirtyForGeom; d->prevAliasSrcGeom |= (uint16_t)(1u << XN_BV_AD_COPY_PRE); }
         if (d->dirtyForFrag) { d->prevAliasDirtyForFrag |= d->dirtyForFrag; d->prevAliasSrcFrag |= (uint16_t)(1u << XN_BV_AD_COPY_PRE); }
       } else if (src_va_al || dst_va_al || src_tex_al || dst_tex_al) {
-        // R86-90B / Wave W11 / W13-C: Blit/compute consumer reading an aliased src (RAW) or writing an aliased dst
+        // Blit/compute consumer reading an aliased src (RAW) or writing an aliased dst
         // (WAW) keeps VIS on its pre-copy barrier. Taint ONLY stages this copy can wait on so unwaited stages never
         // leak into later unrelated copies.
         const MTLStages wait_b = d->prevDirtyForBlit & (d->pendingForBlit | d->warBlit | kGeometry | MTLStageFragment);
@@ -18197,18 +17579,13 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
           sl_note_stages_touch_untracked(d, kWorkNoAs);
         }
       } else {
-        // Wave W13-C: Post-copy alias taint depends strictly on whether the DESTINATION is aliased.
+        // Post-copy alias taint depends strictly on whether the DESTINATION is aliased.
         // Reading an aliased source (e.g. streaming staging buffer -> private MTLTexture) already got pre-copy VIS.
         const int copy_post_al = xnBarCopyPostAliasTaint((dst_tex_al || dst_va_al) ? 1 : 0, 0, 0);
         if (copy_post_al) {
           if (cp_work) alias_note_enc_at(d, cp_work, XN_BV_AD_COPY_POST);
           if (cp_render) alias_note_render_touch_at(d, XN_BV_AD_COPY_POST);
           if (!cp_work && !cp_render) alias_note_enc_at(d, kWorkNoAs, XN_BV_AD_COPY_POST);
-        }
-        if (dst_has_rta) {
-          if (cp_work) rta_record_write_enc_id(d, dst_rta_id.heap_id, dst_rta_id.slot_id, cp_work);
-          if (cp_render) rta_record_write_render_id(d, dst_rta_id.heap_id, dst_rta_id.slot_id);
-          if (!cp_work && !cp_render) rta_record_write_enc_id(d, dst_rta_id.heap_id, dst_rta_id.slot_id, kWorkNoAs);
         }
         const MTLStages sl_w = cp_work ? cp_work : kWorkNoAs;
         if (((d->slEncDirtyForDisp & d->slEncDirtyForBlit & d->slEncDirtyForRender) & sl_w) != sl_w && sl_active(d) &&
@@ -18236,7 +17613,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     if (o.op == EXEC_OP_CLEAR && !s->clears[o.at].texture) {
       if (__builtin_expect(atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) != 0, 0)) {
         if (ncopy_run) { point(d); ncopy_run = 0; }
-        flush_pending_tex_upgrades(d);
+        flush_pending_tex_upgrades(d, YES);
       }
       const ExecClear *clx = &s->clears[o.at];
       g_tdiag[d->f->ticket & (EXEC_FLIGHT - 1)].nclears++;
@@ -18275,7 +17652,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     if (ncopy_run) { point(d); ncopy_run = 0; }
     if (o.op == EXEC_OP_CLEAR) {
       if (__builtin_expect(atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) != 0, 0)) {
-        flush_pending_tex_upgrades(d);
+        flush_pending_tex_upgrades(d, YES);
       }
       g_tdiag[d->f->ticket & (EXEC_FLIGHT - 1)].nclears++;
       if (__builtin_expect(g_xn_lamp_turns != 0u, 0) && s->clears[o.at].texture) lt_changed(s->clears[o.at].texture, s->clears[o.at].slice);   // exec_lamp_turns.inc
@@ -18322,12 +17699,12 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       const RtSplit rsp = rt_split_begin(d, i);
       d->ppInRt = YES; d->ppRtKey = 1u;
       ExecRtOps rtOps = make_rt_ops(d);
-      RtSubSnap rs_sn;   // R86-11 (S4)
+      RtSubSnap rs_sn;
       const BOOL rs_on = rt_sub_begin(d, &rs_sn);
       uint32_t rs_batch = 0u, rs_inst = 0u;
       const BOOL rs_tlas = s->build_as[o.at].type != EXEC_RT_TYPE_BLAS;
       uint32_t pairs = 0;
-      // R86-32: the extended batcher (BLAS + deferred size queries; TLAS runs) replaces build/size pairs when on.
+      // the extended batcher (BLAS + deferred size queries; TLAS runs) replaces build/size pairs when on.
       const BOOL rt_ext = !(s->flags & EXEC_ORDER_TOTAL) && !disp_bar &&
                           !d->timed && !atomic_load_explicit(&g_pd_active, memory_order_relaxed);
       RtBatchCtx rb_ctx = {d->rt, s};
@@ -18349,10 +17726,8 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
             if (more) {
               // The title's barriers in front of the later builds hold for the joined batch too: a batch's own first barrier only reaches this
               // encoder, and corners may have been written in an earlier one. They are noted once more at their own place, for the copies.
-              uint32_t changes = 0u;
               for (uint32_t j = run.next; j < join_from; ++j)
-                if (s->ops[j].op == EXEC_OP_BARRIER) { changes |= s->barriers[s->ops[j].at].after & EXEC_BARRIER_EXPLICIT_ALIAS; note_barrier(d, s, s->barriers[s->ops[j].at]); }
-              g_rt_join_changes += changes != 0u;
+                if (s->ops[j].op == EXEC_OP_BARRIER) note_barrier(d, s, s->barriers[s->ops[j].at]);
               // The object table is written by copies ahead of that first barrier, and rays traced earlier may still read a later build's entry.
               rtOps.barrier(rtOps.ctx, MTLStageDispatch, MTLStageBlit, NO);
             }
@@ -18424,14 +17799,14 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
       if (__builtin_expect(rs_on, 0)) rt_sub_end(d, &rs_sn, 0u, pairs, rs_batch, rs_inst, rs_tlas);
       rt_split_end(d, s, &rsp, i);
       d->ppInRt = NO;
-      if (d->f) { TicketDiag *atd = &g_tdiag[d->f->ticket & (EXEC_FLIGHT - 1)]; if (atd->ticket == d->f->ticket) atd->nas++; }   // R86-14 (P0)
+      if (d->f) { TicketDiag *atd = &g_tdiag[d->f->ticket & (EXEC_FLIGHT - 1)]; if (atd->ticket == d->f->ticket) atd->nas++; }
     } else if (o.op == EXEC_OP_COPY_AS && d->rt) {
       XN_ST_SCOPE(XN_ST_EN_RT);
       ncopy_run = 0;
       const RtSplit rsp = rt_split_begin(d, i);
       d->ppInRt = YES; d->ppRtKey = 2u;
       ExecRtOps rtOps = make_rt_ops(d);
-      RtSubSnap rs_sn;   // R86-11 (S4)
+      RtSubSnap rs_sn;
       const BOOL rs_on = rt_sub_begin(d, &rs_sn);
       const ExecCopyAS *c = &s->copy_as[o.at];
       uint32_t done = 1u;
@@ -18477,7 +17852,7 @@ static void works(__unsafe_unretained ExecMetal *d, const ExecStream *s, uint32_
     point(d);
   }
   if (ncopy_run) point(d);
-  if (bd_prev_other) xn_bd_on_untracked(&d->bd);   // R86-13
+  if (bd_prev_other) xn_bd_on_untracked(&d->bd);
   d->bdOn = 0u;
 }
 static BOOL range_has_query(const ExecStream *s, uint32_t from, uint32_t to) {
@@ -18494,7 +17869,7 @@ static BOOL range_has_draws(const ExecStream *s, uint32_t from, uint32_t to) {
   }
   return NO;
 }
-// Wave W17-C: YES iff every render pass in [from, to) provably writes ZERO guest memory
+// YES iff every render pass in [from, to) provably writes ZERO guest memory
 // (every draw has rk_draw_stores(po) == 0 — XN_STAGE_STORES_KNOWN, no MEM/IMG/1D stores —
 // and no attachment is SharedLinear). Used by Step 2 render-pass merge.
 static BOOL pass_range_no_guest_mem_writes(const ExecStream *s, uint32_t from, uint32_t to) {
@@ -18514,7 +17889,7 @@ static BOOL pass_range_no_guest_mem_writes(const ExecStream *s, uint32_t from, u
   }
   return YES;
 }
-// Wave W18-D: YES iff every render pass in [from, to) provably writes ZERO guest buffer memory (`args_va`).
+// YES iff every render pass in [from, to) provably writes ZERO guest buffer memory (`args_va`).
 // Unlike rk_draw_stores(), read-only DXIL_ABI_F_HAS_1D_OP and non-SL XN_STAGE_STORES_IMG (when !sl_active)
 // cannot modify guest buffer pages. Reports exact failure class via *out_why (XN_CH_RO_*).
 static BOOL pass_range_no_guest_buf_writes(__unsafe_unretained const ExecMetal *d, const ExecStream *s,
@@ -18550,7 +17925,7 @@ static BOOL pass_range_no_guest_buf_writes(__unsafe_unretained const ExecMetal *
   }
   return YES;
 }
-// Wave W18-D: YES iff barrier `eb`'s exact sub-ranges (or bounded hull <= 1 GiB) are completely unaliased
+// YES iff barrier `eb`'s exact sub-ranges (or bounded hull <= 1 GiB) are completely unaliased
 // in guest memory (zero multi-VA, zero window overlap, zero unbacked, zero SharedLinear).
 static int barrier_range_unaliased_ok(__unsafe_unretained ExecMetal *d, const ExecStream *s, const ExecBarrier *eb) {
   if (!d || !d->mem || !eb) return 0;
@@ -18677,7 +18052,7 @@ static BOOL try_defer_clear_pass(__unsafe_unretained ExecMetal *d, const ExecStr
   }
   return YES;
 }
-// R86-11 (S4): the armed RT sub-op start stamp goes into the first encoder an RT callback reaches (after its barriers).
+// the armed RT sub-op start stamp goes into the first encoder an RT callback reaches (after its barriers).
 static inline void rt_sub_t0(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCommandEncoder> c) {
   if (__builtin_expect(!d->rtSubT0p1, 1) || !c) return;
   [c writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:cur_heap(d) atIndex:d->rtSubT0p1 - 1u];
@@ -18696,7 +18071,7 @@ static void rt_cb_barrier(void *ctx, MTLStages after, MTLStages before, BOOL ali
   const BOOL steps = __builtin_expect(g_xn_stall_look && c, 0);   // exec_rt_steps.inc
   [c barrierAfterEncoderStages:after beforeEncoderStages:steps ? rs_before(d, before) : before visibilityOptions:vis];
   if (steps) rs_mark(d, c, after, before);
-  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);   // R86-11 (S4)
+  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);
   bp_digest(d, XN_PD_BARRIER_ENCODER, after, before, vis);
   COUNT(barriers, 1); bp_note(d, vis, 8);
   if (__builtin_expect(d->ppWorkActive && d->ppSeg.hasWork, 0)) d->ppSeg.barrierAfter = YES;
@@ -18707,7 +18082,7 @@ static void rt_cb_barrier(void *ctx, MTLStages after, MTLStages before, BOOL ali
     if (after == kWork && before == kWork) {
       work_barrier_done(d, after);
     } else {
-      // Wave W14-B (Fix 1): Cleanly retire intra-encoder AS/work stages already flushed by RT VIS barriers.
+      // Cleanly retire intra-encoder AS/work stages already flushed by RT VIS barriers.
       if (before & MTLStageDispatch) {
         d->encDirtyForDisp &= ~after;
         d->encDispBufDirtyForDisp &= ~after;
@@ -18760,7 +18135,7 @@ static void rt_cb_fill_buf(void *ctx, id<MTLBuffer> dst, uint64_t dst_off, uint6
   ExecMetal *d = (__bridge ExecMetal *)ctx;
   if (!dst || !bytes) return;
   id<MTL4ComputeCommandEncoder> c = need_stage(d, MTLStageBlit);
-  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);   // R86-11 (S4)
+  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);
   [c fillBuffer:dst range:NSMakeRange((NSUInteger)dst_off, (NSUInteger)bytes) value:value];
   if (xnBarRtBufMayBeGuestWindow(dst.storageMode == MTLStorageModeShared ? 1 : 0, (uint64_t)dst.length)) {
     alias_note_enc_at(d, MTLStageBlit, XN_BV_AD_OTHER);
@@ -18770,7 +18145,7 @@ static void rt_cb_copy_buf(void *ctx, id<MTLBuffer> src, uint64_t src_off, id<MT
   ExecMetal *d = (__bridge ExecMetal *)ctx;
   if (!src || !dst || !bytes) return;
   id<MTL4ComputeCommandEncoder> c = need_stage(d, MTLStageBlit);
-  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);   // R86-11 (S4)
+  if (__builtin_expect(d->rtSubT0p1 != 0u, 0)) rt_sub_t0(d, c);
   [c copyFromBuffer:src sourceOffset:(NSUInteger)src_off toBuffer:dst destinationOffset:(NSUInteger)dst_off size:(NSUInteger)bytes];
   if (xnBarRtBufMayBeGuestWindow(dst.storageMode == MTLStorageModeShared ? 1 : 0, (uint64_t)dst.length)) {
     alias_note_enc_at(d, MTLStageBlit, XN_BV_AD_OTHER);
@@ -18837,11 +18212,11 @@ static void t_queue_barrier(void *self) { D; @autoreleasepool {
   // then mark all previously dirty GPU stages (including any open compute encoder in
   // a coalesced batch) pending so the waiting queue's next work or render encoder
   // emits a device-coherent barrier before consuming prior-queue outputs.
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9: cross-queue edge; R86-53: a fresh compute epoch too
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // cross-queue edge; : a fresh compute epoch too
     co_fold(d); xn_co_untracked(&d->co);
     xn_bd_on_untracked(&d->bd);
   }
-  rk_close(d, XN_RK_W_OTHER);     // R86-51: a cross-queue sync point
+  rk_close(d, XN_RK_W_OTHER);     // a cross-queue sync point
   xn_rk_render_unknown(&d->rk);
   flush_pending_clears(d);
   if (d->w) {
@@ -18851,7 +18226,7 @@ static void t_queue_barrier(void *self) { D; @autoreleasepool {
     d->dirtyForFrag |= prod;
   }
   if (d->nHw > 1) {
-    // Wave W14-B (Fix 1: as=77,797): Under multi-HW-queue async compute, only force a cross-queue G-T1
+    // Under multi-HW-queue async compute, only force a cross-queue G-T1
     // sync when a peer HW queue `p != curHw` actually committed a newer ticket since `curHw` last synced `p`,
     // and only include MTLStageAccelerationStructure when a peer actually built/copied an AS.
     // Same-HW WAIT_LABEL / WAIT_FENCE orders solely against `curHw`'s own tracked dirty stages (no phantom AS!).
@@ -18894,11 +18269,11 @@ static void t_queue_barrier(void *self) { D; @autoreleasepool {
 static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint32_t n, uint32_t from, uint32_t to, uint32_t queue, uint64_t submission) { D; @autoreleasepool {
   XN_EX_SCOPE(XN_EX_OPS);
   XN_ST_SCOPE(XN_ST_EN_Q0 + (d->curHw < 3u ? d->curHw : 0u));
-  // R86-51: a kept render encoder survives into this stream only under the modes it was kept in.
+  // a kept render encoder survives into this stream only under the modes it was kept in.
   if (d->rkEnc && (s->flags || d->timed || max_barriers_on(d) ||
                    atomic_load_explicit(&g_pd_active, memory_order_relaxed) != 0))
     rk_close(d, XN_RK_W_OTHER);
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   if ((s->ndraws || s->ndispatches) && stage_frame()) {
     rowJoinRead(&g_row_join, execDrawArrival(d->e));
     if (d->f && d->curHw < EXEC_HW_QUEUES) g_row_reader[d->curHw] = d->f->ticket;
@@ -18912,7 +18287,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
   if ((s->flags & EXEC_ORDER_TOTAL) || max_bar) { flush_pending_clears(d); note_barrier(d, NULL, (ExecBarrier){.after = EXEC_STAGE_ALL, .before = EXEC_STAGE_ALL}); point(d); }
   __attribute__((cleanup(chain_stream_end), unused)) ExecMetal *__unsafe_unretained chain_stream = d; d->chnStream = s; d->chnLook = 0;
   d->op = from; d->timed = (s->flags & EXEC_TIMES) != 0; d->timeQueue = queue; d->timeSubmission = submission;
-  // MC2-WP3b: each item encoded into the ticket is one op ordinal (an item split over several calls stays one). Its
+  // Each item encoded into the ticket is one op ordinal (an item split over several calls stays one). Its
   // shaders mark rows with it (env rp[1]); WSOPMAP names the item.
   if (d->rpOn && (queue != d->rpQ || submission != d->rpSub)) {
     d->rpQ = queue; d->rpSub = submission;
@@ -18933,7 +18308,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
   }
   BOOL pd_on = __builtin_expect(atomic_load_explicit(&g_pd_active, memory_order_relaxed) != 0, 0);
   BOOL can_opt = !(s->flags & EXEC_ORDER_TOTAL) && !max_bar && (!d->timed || timed_can_opt_on(d)) && !pd_on;
-  // R85-9 Stage A: guest-barrier and label requests may be deferred only inside one stream; t_ops' exit folds them.
+  // guest-barrier and label requests may be deferred only inside one stream; t_ops' exit folds them.
   if (__builtin_expect(d->co.mode != 0u, 0)) d->coInOps = d->coTicketOk && !(s->flags & EXEC_ORDER_TOTAL) && !max_bar && !pd_on;
   uint32_t lo = 0, hi = n; while (lo < hi) { uint32_t m = (lo + hi) / 2; if (plan[m].first_op + plan[m].ops <= from) lo = m + 1; else hi = m; }
   uint32_t cursor = from;
@@ -18950,7 +18325,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
       cursor = b;
       continue;
     }
-    // Wave W18-D: Consume a cross-SUBMIT pre-clamped `d->over` entry if this render pass was pre-hoisted
+    // Consume a cross-SUBMIT pre-clamped `d->over` entry if this render pass was pre-hoisted
     // ahead of a preceding attachment-only SUBMIT in the same HW0 TicketBatch.
     if (d->nXsubClamps > 0u && d->f) {
       uint32_t xi = UINT32_MAX;
@@ -19015,7 +18390,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
             uint32_t r_before = eb->before & (EXEC_STAGE_GEOMETRY | EXEC_STAGE_PIXEL);
             if (!r_before) continue; // only targets COMPUTE/COPY: deferred to after [r endEncoding]
             if (eb->after & (EXEC_STAGE_GEOMETRY | EXEC_STAGE_PIXEL)) {
-              // Wave W17-C: Allow merging across a vacuous render-producer BUFFER_ONLY barrier only when both
+              // Allow merging across a vacuous render-producer BUFFER_ONLY barrier only when both
               // sides prove zero guest-memory/image/SL writes and the buffer range is bounded & unaliased.
               // Texture/mixed render->render barriers ALWAYS stay blocked (TBDR cannot sample written RT in-pass).
               if (!(eb->after & EXEC_BARRIER_BUFFER_ONLY) ||
@@ -19081,7 +18456,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
         const BOOL next_is_work = (plan[run_end].kind != 0);
         uint32_t next_a = MAX(plan[run_end].first_op, from), next_b = MIN(plan[run_end].first_op + plan[run_end].ops, to);
         if (next_is_work) {
-          // Wave W18-D: Allow spanning a pure-EXEC_OP_LABEL work block (only non-clock unaliased LABEL + BARRIER + LIST)
+          // Allow spanning a pure-EXEC_OP_LABEL work block (only non-clock unaliased LABEL + BARRIER + LIST)
           // when all prior passes in the run wrote zero guest buffers.
           BOOL pure_lbl = YES;
           uint32_t blk_lbls = 0u;
@@ -19198,7 +18573,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
           }
         }
       }
-      // R86-17: a run hoisted only because of rect / 1-D mesh indirect draws must not swallow a stream-final pass that
+      // a run hoisted only because of rect / 1-D mesh indirect draws must not swallow a stream-final pass that
       // prepare_render_tail could defer (has_pre_clamped disables the tail).
       if (run_end > lo + 1) {
         uint32_t la = MAX(plan[run_end - 1].first_op, from), lb = MIN(plan[run_end - 1].first_op + plan[run_end - 1].ops, to);
@@ -19221,7 +18596,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
           while (run_end > lo + 1 && plan[run_end - 1].kind != 0) run_end--;
         }
       }
-      // Wave W18-D: Cross-SUBMIT `d->over` pre-hoisting at the final render pass of Submit A!
+      // Cross-SUBMIT `d->over` pre-hoisting at the final render pass of Submit A!
       // When Submit A ends with this render run (run_end == n) and exec.c provided validated lookahead SUBMITs
       // queued behind it in the same HW0 TicketBatch, pre-clamp their first render pass's indirect draws right here
       // (after Submit A's culling shaders and before Submit A's final render pass) so Submit B/C skip `d->over`!
@@ -19398,7 +18773,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
           }
           if (pass_over > 0u) { last_over_ri = ri; any_over_seen = YES; }
         }
-        // Wave W17-C / W18-D: Only cross a relaxed RO barrier if a pass at/after it (or a cross-SUBMIT lookahead)
+        // Only cross a relaxed RO barrier if a pass at/after it (or a cross-SUBMIT lookahead)
         // actually needs `d->over`, and trim trailing non-`over` passes when not pre-clamping cross-SUBMIT.
         if (first_ro_bar_run_end != UINT32_MAX && xsub_take == 0u) {
           if (!any_over_seen || last_over_ri < first_ro_bar_run_end) {
@@ -19411,7 +18786,7 @@ static void t_ops(void *self, const ExecStream *s, const ExecEncoder *plan, uint
           if (run_end <= lo + 1) total_over = 0u;
         }
         const uint32_t grand_over = total_over + xsub_total_over;
-        // R86-17: rect-list and console 1-D mesh indirect draws need `over` anyway; share one dispatch ahead of the run.
+        // rect-list and console 1-D mesh indirect draws need `over` anyway; share one dispatch ahead of the run.
         if ((run_end > lo + 1 || xsub_take > 0u) &&
             xn_ind_hoist_run(grand_over, 0, run_rect_ind, run_mesh_ind, 1)) {
           if (first_ro_bar_run_end != UINT32_MAX && run_end > first_ro_bar_run_end) {
@@ -19574,13 +18949,13 @@ typedef struct {
   uint64_t directWrSrcGpu[kGroup];
   BOOL is_tmd[kGroup]; XnTmDirectItem tmd[kGroup];   // written straight into the heap (xn_tm_direct.h); is_direct_wr as well
   TexBatchItem items[kGroup];
-  // R85-5 / R86-65C: merge groups of one upload run (run indices), and each job's storage root.
+  // merge groups of one upload run (run indices), and each job's storage root.
   uint32_t grp[kGroup];              // the run index of the job's group lead (itself when it leads or is alone)
   uint32_t gx0[kGroup], gy0[kGroup]; // a lead's group origin in blocks (shifts left/up on reverse-order merges)
   uint32_t gw[kGroup], gh[kGroup], gn[kGroup]; // a lead's group size in blocks, and its member count
   uint32_t item_q[kGroup];           // items[b]'s run index
   uint32_t *root; uint32_t root_cap; // execConvRunEnd's alias split (conv_storage_root of each job of the call)
-  ExecConvScan *scan; int scan_off;  // W28: tables of the linear scans
+  ExecConvScan *scan; int scan_off;
 } ConvScratch;
 // NULL: no memory: the scans run as before, with the same results.
 static ExecConvScan *conv_scan_get(ConvScratch *cs) {
@@ -19591,12 +18966,12 @@ static ExecConvScan *conv_scan_get(ConvScratch *cs) {
   return cs->scan;
 }
 static void conv_free_dedup_buf(ExecConvert **p) { free(*p); }
-// R85-5: the storage a texture handle's blits land in: a view's or a lazy placed SRV's parent, else itself.
+// the storage a texture handle's blits land in: a view's or a lazy placed SRV's parent, else itself.
 static inline uint32_t conv_storage_root(uint32_t h) {
   const ExecObject *o = execObject(h);
   return (o && o->parent && (o->view || o->lazy)) ? o->parent : h;
 }
-// R86-80A: strict Metal pixel-format view-compatibility allow-list for uncompressed direct texture2d::write().
+// strict Metal pixel-format view-compatibility allow-list for uncompressed direct texture2d::write().
 // Returns the matching raw uint pixel format (R8Uint/R16Uint/R32Uint/RG32Uint/RGBA32Uint) or MTLPixelFormatInvalid
 // for packed 16-bit, RGB9E5Float, A8Unorm, depth/stencil, BC, or unknown formats (fail-closed to to_buffer).
 enum { kCanWrite = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsageShaderAtomic };
@@ -19758,23 +19133,11 @@ static inline void t_jobs_barrier(__unsafe_unretained ExecMetal *d, MTLStages af
 }
 static _Atomic uint64_t g_jobs_gone;
 static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n);
-static int t_jobs_checked(ExecMetal *d, const ExecConvert *j, uint32_t n) {
-  if (__builtin_expect(!__atomic_load_n(&g_xn_as_check, __ATOMIC_RELAXED), 1)) return t_jobs_live(d, j, n);
-  const uint32_t first = ac_begin(d, j, n);
-  const int ok = t_jobs_live(d, j, n);
-  ac_end(d, first);
-  return ok;
-}
 static inline BOOL conv_job_valid_for_exec(__unsafe_unretained ExecMetal *d, const ExecConvert *x, const ExecObject **out_obj, int *out_reason) {
   const ExecObject *obj = execObject(x->texture);
   if (out_obj) *out_obj = obj;
   if (!obj) { if (out_reason) *out_reason = 1; return NO; }
   if (obj->kind != EXEC_TEXTURE) { if (out_reason) *out_reason = 2; return NO; }
-  if (__builtin_expect(x->kernel == XN_RT_CONV_POISON, 0)) {  // MC2-WP9 poison fill: the twin is live, 256 B rule, mapped
-    BOOL ok = d->rtEnv && x->to_title && x->bytes && (x->va | x->bytes) % XN_RT_FILL_ALIGN == 0 && memGpuAddr(d->mem, x->va, x->bytes);
-    if (out_reason) *out_reason = ok ? 0 : 3;
-    return ok;
-  }
   uint32_t pl = (x->param[5] >> 1) & 3u, blk = 1u;
   uint32_t bytes = execFormatBytes(obj->format, pl && obj->format == MTLPixelFormatDepth32Float_Stencil8 ? pl : 0, &blk);
   uint64_t title_gpu = conv_src_gpu(d, x);
@@ -19786,8 +19149,7 @@ static inline BOOL conv_job_valid_for_exec(__unsafe_unretained ExecMetal *d, con
   if (out_reason) *out_reason = 0;
   return YES;
 }
-static int rt_poison(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n);
-// MC2-LIVEEXEC step 3 (D-LEAD-I1-BLIT): an item's lane blits, first in its ticket. Each guest range is copied once into a
+// an item's lane blits, first in its ticket. Each guest range is copied once into a
 // lane image (the ticket's scratch: it lives with the ticket); the item's GPU_CONV_SRC_LANE_IMAGE imports (t_jobs, next)
 // read the image, never guest memory. n == 0: the item's lane is over (its images are not visible to later items).
 static int t_lane_blits(void *self, uint64_t arrival, const ExecLaneBlit *b, uint32_t n) { D; @autoreleasepool {
@@ -19827,14 +19189,14 @@ static int t_lane_blits(void *self, uint64_t arrival, const ExecLaneBlit *b, uin
   t_jobs_barrier(d, MTLStageBlit | MTLStageDispatch, MTLStageBlit | MTLStageDispatch, MTL4VisibilityOptionDevice);
   return 1;
 }}
-// MC2-CUTOVER WP4 step 4: the befores of the export convert about to be encoded (n 0: none, after its jobs). The
+// the befores of the export convert about to be encoded (n 0: none, after its jobs). The
 // bytes stay the item's until that call; t_export_jobs uploads the parts it uses.
 static int t_export_befores(void *self, const ExecBefore *b, uint32_t n) { D;
   d->expBef = n ? b : NULL;
   d->nExpBef = n;
   return 1;
 }
-// MC2-LIVEEXEC export step: select (retire 0) or retire (1) op `arrival`'s lane images. Retired chunks go to the ticket
+// export step: select (retire 0) or retire (1) op `arrival`'s lane images. Retired chunks go to the ticket
 // being encoded (freed at its end: the export's reads finish first) or, with none open, back to the pool now (the op's
 // ticket ended before the core asked).
 static int t_lane_images(void *self, uint64_t arrival, int retire, uint64_t *bytes) { D; @autoreleasepool {
@@ -19859,7 +19221,7 @@ static int t_lane_images(void *self, uint64_t arrival, int retire, uint64_t *byt
   return 1;
 }}
 static int t_jobs_body(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n);
-// MC2-LIVEEXEC export step (plan (a), the model's ExportMode::DiffUnit): diff export jobs (twin->guest, src_kind
+// export step (plan (a), the model's ExportMode::DiffUnit): diff export jobs (twin->guest, src_kind
 // LANE_IMAGE/PARTIAL) convert into an after scratch that starts as the before (the op's lane image; for PARTIAL guest
 // now where the image holds nothing), then one thread per atomic unit stores the units whose bytes changed, one
 // aligned store each. LANE_IMAGE with no image holding the whole job is refused: never a fresh guest read.
@@ -19892,7 +19254,7 @@ static int t_export_jobs(__unsafe_unretained ExecMetal *d, const ExecConvert *j,
         if (l->va <= at) { best = l; break; }
         next = MIN(next, l->va);
       }
-      // WP4 step 4: where no image holds it (BEFORE: everywhere), the befores captured at issue.
+      // Use the bytes captured at issue for regions with no image.
       const ExecBefore *bb = NULL;
       for (uint32_t k = 0; !best && x->src_kind != GPU_CONV_SRC_LANE_IMAGE && k < d->nExpBef; k++) {
         const ExecBefore *b = &d->expBef[k];
@@ -19980,7 +19342,7 @@ static int t_export_jobs(__unsafe_unretained ExecMetal *d, const ExecConvert *j,
   d->expJob = NULL; d->nExpJob = 0;
   return ok;
 }
-// MC2-H-MIN (mcore2/20_H_MIN.md): the H ring, made once: shared, untracked, resident (the ledger commits it with the
+// the H ring, made once: shared, untracked, resident (the ledger commits it with the
 // ticket). The H thread reads it after a probe's ticket ends.
 static void *t_h_ring(void *self, uint64_t bytes) { D;
   if (d->hRing) return d->hRing.length >= bytes ? d->hRing.contents : NULL;
@@ -19990,7 +19352,7 @@ static void *t_h_ring(void *self, uint64_t bytes) { D;
   resident(d, b, XN_LEDGER_EXEC_MISC);
   return b.contents;
 }
-// MC2-H-MIN: an H probe's ring offsets, selected before its jobs (valid until the call with n == 0 after them).
+// an H probe's ring offsets, selected before its jobs (valid until the call with n == 0 after them).
 static int t_h_dsts(void *self, const ExecHDst *o, uint32_t n) { D;
   d->hDst = n ? o : NULL;
   d->nHDst = n;
@@ -20022,10 +19384,10 @@ static void t_h_inspect(void *self, ExecHandle h, char *buf, uint32_t cap) { D;
            lazy, has_obj, was_demat, ever_wr, nrows, wrows, nviews,
            (unsigned long long)last_used, fmt, usage);
 }
-// MC2-H-MIN: an H probe (every job twin->guest, src_kind GPU_CONV_SRC_H). Per job: snapshot guest into the ring's
+// an H probe (every job twin->guest, src_kind GPU_CONV_SRC_H). Per job: snapshot guest into the ring's
 // before, after = before, convert the twin into after (exp_job / conv_src_gpu find it as for a diff export). Guest
 // memory is only read. Barriers are VIS (Device|ResourceAlias): the snapshot reads guest bytes earlier work may have
-// written through the other view (mcore2/11 §11.2).
+// written through the other view.
 static int t_h_jobs(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n) {
   const uint64_t len = d->hRing ? d->hRing.length : 0;
   if (!len || !d->hDst || d->nHDst != n) {
@@ -20077,13 +19439,13 @@ static int t_h_jobs(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint
 }
 static int t_jobs(void *self, const ExecConvert *j, uint32_t n) { D; @autoreleasepool {
   d->nXsubClamps = 0u;
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9 R6; R86-53: a fresh compute epoch too
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // R6; : a fresh compute epoch too
     co_fold(d); xn_co_jobs(&d->co);
     xn_bd_on_untracked(&d->bd);
   }
-  // MC2-H-MIN: an H probe first (its jobs are never exports, and they are not counted in conv_mib).
+  // an H probe first (its jobs are never exports, and they are not counted in conv_mib).
   for (uint32_t m = 0; m < n; m++) if (j[m].src_kind == GPU_CONV_SRC_H) return t_h_jobs(d, j, n);
-  // MC2-CORESPEED (M3): the bytes each direction moves, per frame (FRAME_PROF conv_mib); every convert, any path.
+  // the bytes each direction moves, per frame (FRAME_PROF conv_mib); every convert, any path.
   uint64_t cb[2] = {0, 0}, cn[2] = {0, 0};
   for (uint32_t m = 0; m < n; m++) { const int back = j[m].to_title != 0; cb[back] += j[m].bytes; cn[back]++; }
   xnProfAddConvBytes(cb[0], cn[0], cb[1], cn[1]);
@@ -20097,29 +19459,29 @@ static int t_jobs(void *self, const ExecConvert *j, uint32_t n) { D; @autoreleas
   for (uint32_t m = 0; m < n; m++) if (j[m].to_title && j[m].src_kind != GPU_CONV_SRC_GUEST) return t_export_jobs(d, j, n);
   return t_jobs_body(d, j, n);
 }}
-// R85-7 (P1): guest-VA aliasing of an upload's source bytes. R85-7b: the full scan with the UNBACKED detail bits
+// guest-VA aliasing of an upload's source bytes. : the full scan with the UNBACKED detail bits
 // (memGpuRangeUpAlias: 0 = every page GPU-mapped at this VA only).
 static uint32_t t_range_alias(void *self, uint64_t va, uint64_t bytes) { D;
   return memGpuRangeUpAlias(d->mem, va, bytes);
 }
-// R85-7b (P1): the physical page GPU-mapped at va now (lock-free: exec calls it under its lock).
+// the physical page GPU-mapped at va now (lock-free: exec calls it under its lock).
 static uint32_t t_gpu_page_at(void *self, uint64_t va) { D;
   return memGpuPageAt(d->mem, va);
 }
-// R85-7 (P3, XNATIVE_UPLOAD_BATCH): several MAINT upload items in one t_jobs call. Item k's jobs end at ends[k]. A job
+// several MAINT upload items in one t_jobs call. Item k's jobs end at ends[k]. A job
 // t_jobs_body would refuse is dropped here with the same scoped fault and fails only its own item (item_failed[k]);
 // the rest encode as one run list (t_jobs_live: execConvRunEnd caps each run at its kGroup, any n). Returns 0 only
 // when the encode itself failed (every item of the call then failed). Anything but plain guest uploads: one t_jobs
 // per item, exactly as before.
 static int t_jobs_multi(void *self, const ExecConvert *j, uint32_t n, const uint32_t *ends, uint32_t nitems, uint8_t *item_failed) { D; @autoreleasepool {
   if (!n || !nitems) return 1;
-  if (__builtin_expect(d->co.mode != 0u, 0)) { // R85-9 R6; R86-53: a fresh compute epoch too
+  if (__builtin_expect(d->co.mode != 0u, 0)) { // R6; : a fresh compute epoch too
     co_fold(d); xn_co_jobs(&d->co);
     xn_bd_on_untracked(&d->bd);
   }
   BOOL plain = ends[nitems - 1u] == n;
   for (uint32_t m = 0; m < n && plain; m++)
-    plain = !j[m].to_title && j[m].src_kind == GPU_CONV_SRC_GUEST && j[m].kernel != XN_RT_CONV_POISON;
+    plain = !j[m].to_title && j[m].src_kind == GPU_CONV_SRC_GUEST;
   if (!plain) {
     for (uint32_t k = 0, a = 0; k < nitems; a = ends[k], k++)
       if (ends[k] > a && !t_jobs(self, j + a, ends[k] - a)) item_failed[k] = 1;
@@ -20149,7 +19511,7 @@ static int t_jobs_multi(void *self, const ExecConvert *j, uint32_t n, const uint
     }
     if (ends[k] == a) item_failed[k] = 1;   // an item of no job never reaches here (exec): as t_jobs_body (n == 0)
   }
-  const int ok = m ? t_jobs_checked(d, live, m) : 1;
+  const int ok = m ? t_jobs_live(d, live, m) : 1;
   free(live);
   return ok;
 }}
@@ -20190,39 +19552,10 @@ static int t_jobs_body(__unsafe_unretained ExecMetal *d, const ExecConvert *j, u
     }
     j = live; n = k;
   }
-  int ok = (n > 0) ? 1 : 0;
-  // MC2-WP9: poison fill jobs (kernel XN_RT_CONV_POISON) run in order with the jobs around them: a run of them is
-  // encoded by rt_poison, every other run by t_jobs_live (old mode never makes one: a single run, as before).
-  for (uint32_t a = 0, b; a < n; a = b) {
-    const BOOL poison = j[a].kernel == XN_RT_CONV_POISON;
-    for (b = a + 1; b < n && (j[b].kernel == XN_RT_CONV_POISON) == poison; b++) {}
-    if (poison) ok &= rt_poison(d, j + a, b - a);
-    else ok &= t_jobs_checked(d, j + a, b - a);
-  }
+  int ok = n ? t_jobs_live(d, j, n) : 0;
   free(live);
   return any_bad ? 0 : ok;
 }}
-// MC2-WP9: P = XN_RT_POISON over each job's guest range with the `fill` kernel (as EXEC_COPY_FILL), between two full
-// ordering points: after the imports before it (they read those guest bytes) and before the run after it.
-static int rt_poison(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n) { @autoreleasepool {
-  flush_pending_clears(d);
-  alias_note_pre_work_at(d, YES, YES, XN_BV_AD_TJOBS);
-  d->pendingForDisp |= kAll; d->pendingForBlit |= kAll; d->pendingForGeom |= kAll; d->pendingForFrag |= kAll;
-  point(d);
-  Piece p = put(d, (uint32_t[]){XN_RT_POISON, XN_RT_POISON, XN_RT_POISON, XN_RT_POISON}, 16);
-  for (uint32_t i = 0; i < n; i++) {
-    xnPlanDigestJobs(&d->planDig, 1, XN_RT_CONV_POISON);
-    for (uint64_t k = 0, m; k < j[i].bytes; k += m) {
-      m = MIN(j[i].bytes - k, kSpan);
-      need_stage(d, MTLStageDispatch);
-      kernel(d, d->fill, (uint64_t[]){p.gpu, memGpuAddr(d->mem, j[i].va + k, m)}, 2, MTLSizeMake(m / 4, 1, 1));
-    }
-  }
-  alias_note_enc_at(d, MTLStageDispatch, XN_BV_AD_TJOBS);
-  d->pendingForDisp |= kAll; d->pendingForBlit |= kAll; d->pendingForGeom |= kAll; d->pendingForFrag |= kAll;
-  point(d);
-  return (d->f && d->f->encodeFailed) ? 0 : 1;
-} }
 static inline void stall_end_jobs(uint64_t *t0) { xnStallEnd(XN_ST_JOBS_ENC, *t0); }
 // A place was another texture's memory: the first write into a new texture comes behind a barrier that knows about aliases.
 static void places_fresh_barrier(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n, XnBurstFrame *burst, uint64_t *lap) {
@@ -20420,14 +19753,14 @@ static void fill_judge(XnFillCall *c, const ExecConvert *j, uint32_t n) {
 }
 static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autoreleasepool {
   XN_EX_SCOPE(XN_EX_JOBS);
-  __attribute__((cleanup(stall_end_jobs), unused)) uint64_t stall_t0 = xnStallT0();   // W28 XNATIVE_STALL_XRAY
+  __attribute__((cleanup(stall_end_jobs), unused)) uint64_t stall_t0 = xnStallT0();
   XnBurstFrame *const burst = xnBurstFrame(), *const passes = xnJobsFrame();   // [BURST_F], [JOBS_F]
   uint64_t lap = passes ? stage_now() : 0;
   if (passes) { XN_BURST_ADD(passes, calls, 1); XN_BURST_ADD(passes, jobs, n); }
   const BOOL skip_zero = (d->parts & XN_TEXMEM_SKIP_ZERO) != 0 && d->places;
   __attribute__((cleanup(xnFillEnd))) XnFillCall fill = {.skip = skip_zero, .ctx = (__bridge void *)d, .zero = fill_zero, .gone = fill_gone};
   places_fresh_barrier(d, j, n, passes, &lap);
-  flush_pending_tex_upgrades_ex(d, NO);
+  flush_pending_tex_upgrades(d, NO);
   jobs_lap(passes, &lap, XN_JP_UPGRADES);
   if (d->places) {   // what no conversion fills is zero
     BOOL any = NO;
@@ -20463,7 +19796,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       }
     }
   }
-  if (!n) { flush_pending_tex_upgrades_ex(d, NO); return 1; }
+  if (!n) { flush_pending_tex_upgrades(d, NO); return 1; }
   {
     uint32_t kmix = 0u;
     for (uint32_t ji = 0; ji < n; ji++) {
@@ -20504,7 +19837,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
     if (!d->tjChain) { execFault(d->e, "device-lost", "OOM allocating ExecTjChain"); abort(); }
   }
   ConvScratch *cs = (ConvScratch *)d->convScratch;
-  // R85-5: merge groups need the batch kernel (its TexBatchItem.pad row pitch); roots feed the alias split & chain check.
+  // merge groups need the batch kernel (its TexBatchItem.pad row pitch); roots feed the alias split & chain check.
   const int merge_ok = d->convertBatch != nil;
   const uint32_t *roots = NULL;
   __attribute__((cleanup(conv_free_dedup_buf))) ExecConvert *dedup_buf = NULL;
@@ -20515,7 +19848,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       cs->root = nr; cs->root_cap = n;
     }
     for (uint32_t m = 0; m < n; m++) cs->root[m] = conv_storage_root(j[m].texture);
-    // R86-65C: drop earlier uploads shadowed or exactly duplicated by a later upload in the same call
+    // drop earlier uploads shadowed or exactly duplicated by a later upload in the same call
     // (never crossing a writeback, non-guest job, or different-handle alias on the same root).
     if (n > 1u) {
       uint8_t dmask_s[512];
@@ -20549,15 +19882,13 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
   // still owed if this call does not get to xnFillDone.
   const BOOL skipping = skip_zero && fill.n;
   if (__builtin_expect(skipping, 0)) { fill_judge(&fill, j, n); fill_before(d); xnFillDecide(&fill); fill_after(d); jobs_lap(passes, &lap, XN_JP_ZERO); }
-  // Wave W13-C: Classify t_jobs_live batch for sound alias handling.
+  // Classify t_jobs_live batch for sound alias handling.
   // Pure guest->private-MTLTexture uploads never write m->window[] and only need pre-work VIS if any
-  // guest source is aliased (or destination is SharedLinear / shared-heap rt_alias).
+  // guest source is aliased (or destination is SharedLinear).
   BOOL all_pure_guest_up = YES;
   BOOL tj_src_aliased = NO;
   BOOL tj_any_direct_blit = NO;
   BOOL tj_dst_sl = NO;
-  BOOL tj_dst_rta = NO;
-  const BOOL rta_on_tj = rta_shared_active(d);
   const int decouple_on = (d->mem && memDecoupleEnabled(d->mem)) ? 1 : 0;
   for (uint32_t m = 0; m < n; m++) {
     if (j[m].to_title || j[m].src_kind != GPU_CONV_SRC_GUEST) {
@@ -20570,15 +19901,14 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
           tj_any_direct_blit = YES;
       }
     }
-    if (obj_is_non_rta_aliased_tex(j[m].texture)) tj_dst_sl = YES;
-    if (rta_on_tj && !tj_dst_rta && rta_handle_shared_id(j[m].texture, NULL)) tj_dst_rta = YES;
+    if (obj_is_aliased_tex(j[m].texture)) tj_dst_sl = YES;
   }
   jobs_lap(passes, &lap, XN_JP_ALIAS);
-  // R86-79B (Wave S2): if the immediately preceding op in this open compute encoder was a pure guest->twin
+  // if the immediately preceding op in this open compute encoder was a pure guest->twin
   // t_jobs_live call touching strictly disjoint destination storage roots (and zero intervening ops, barriers,
   // or scratch mutations), continue advancing private scratch monotonically and skip the redundant exit+entry
   // full VIS barrier. Every non-t_jobs_live consumer still hits d->want = YES armed at exit.
-  const BOOL chain_fits = (!skipping && !tj_dst_sl && !tj_dst_rta && d->tjChain && execTjChainCanChain(
+  const BOOL chain_fits = (!skipping && !tj_dst_sl && d->tjChain && execTjChainCanChain(
       d->tjChain, 1, max_barriers_on(d) ? 1 : 0, d->w != nil ? 1 : 0,
       d->encOpSeq, (uint64_t)d->f->scratch->at, d->f->scratch->used,
       (d->prevDirtyForDisp | d->prevDirtyForBlit) != 0 ? 1 : 0,
@@ -20593,7 +19923,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
   uint64_t saved_used;
   uint64_t scratch_used_window;
   BOOL any_scratch_used;
-  d->f->tj.calls++;   // R86-49 ([PASS_PROF_TJ])
+  d->f->tj.calls++;
   if (can_chain) {
     d->want = NO;
     d->pendingForDisp = 0;
@@ -20636,20 +19966,12 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       }
       if (tj_any && bar_opt_on()) BAR_OPT_ADD(ad_set[XN_BV_AD_TJOBS], 1);
     }
-    if (tj_dst_rta) {
-      rta_sync_share_gen(d);
-      for (uint32_t m = 0; m < n; m++) {
-        RtaIdPair rid;
-        if (rta_handle_shared_id(j[m].texture, &rid))
-          rta_promote_conflict_copy(d, rid.heap_id, rid.slot_id, YES, YES, NO);
-      }
-    }
     if ((d->prevDirtyForDisp | d->prevDirtyForBlit) & (kGeometry | MTLStageFragment)) {
       d->pendingForDisp |= kAllNoAs; d->pendingForBlit |= kAllNoAs; d->pendingForGeom |= kAllNoAs; d->pendingForFrag |= kAllNoAs; d->nRtWritten = 0;
     } else {
       d->pendingForDisp |= kWorkNoAs; d->pendingForBlit |= kWorkNoAs; d->pendingForGeom |= kWorkNoAs; d->pendingForFrag |= kWorkNoAs;
     }
-    // R85-5: the entry ordering point emits a barrier only when this encoder already has dirty stages: need_stage's
+    // the entry ordering point emits a barrier only when this encoder already has dirty stages: need_stage's
     // `want` branch with dirty_all == 0 emits nothing, and work() clears `want` when it opens an encoder. Skip exactly
     // that (barrier-free) case; any dirty encoder keeps the full VIS point.
     if (!(d->w && (d->encDirtyForDisp | d->encDirtyForBlit))) CM_ADD(entry_skipped, 1);
@@ -20702,12 +20024,9 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       if (run.why == EXEC_CONV_END_OVERLAP) CM_ADD(overlap_splits, 1);
       if (run.why == EXEC_CONV_END_CAP) CM_ADD(cap_splits, 1);
     }
-    // R85-5: an upload run's scratch is taken per merge group after its jobs are planned (merge_ok only).
+    // an upload run's scratch is taken per merge group after its jobs are planned (merge_ok only).
     const BOOL defer_take = merge_ok && !cur_dir;
-    ExecConvMergeGroup mg = {0};
     uint32_t mg_last = UINT32_MAX; // run index of the last job planned onto the scratch path (merge candidate)
-    // R86-16A-2: keyed groups (open per (texture, level, slice, plane)).
-    const BOOL keyed = defer_take;
     ExecConvMergeKeyed mk;
     execConvMergeKeyedReset(&mk);
     BOOL any_merged = NO;
@@ -20750,7 +20069,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       const ExecConvert *x = &j[m]; uint32_t q = m - i, block, w = x->param[7] & 65535u, h = x->param[7] >> 16, x0 = x->param[6] & 65535u, y0 = x->param[6] >> 16; plane[q] = x->param[5] >> 1 & 3u;
       if (!(o[q] = execObject(x->texture)) || o[q]->kind != EXEC_TEXTURE) { execFault(d->e, "dead-handle", "conversion of texture %u", x->texture); goto tj_fail; }
       touch_obj(d, o[q]);
-      if (x->to_title) d->f->tj.wb_jobs++;   // R86-49 ([PASS_PROF_TJ])
+      if (x->to_title) d->f->tj.wb_jobs++;
       else { d->f->tj.up_jobs++; d->f->tj.up_bytes += x->bytes; }
       uint32_t bytes = execFormatBytes(o[q]->format, plane[q] && o[q]->format == MTLPixelFormatDepth32Float_Stencil8 ? plane[q] : 0, &block);
       Piece staged_src = {0};
@@ -20778,7 +20097,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
         if (mb && (moff % bytes) == 0) {
           is_direct[q] = YES; directBuf[q] = mb; directOff[q] = moff;
           if (!cur_dir) nblit_need++;
-          d->f->tj.direct++;   // R86-49
+          d->f->tj.direct++;
           r[q].rows = drow; r[q].image = dimg;
           if (x->to_title) {
             if (prev_did_write_win && d->w) {
@@ -20802,7 +20121,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
           continue;
         }
       }
-      // Fast path (b) R86-80A: uncompressed (block==1) partial upload on 2D/2DArray non-DS texture -> direct
+      // Fast path (b) : uncompressed (block==1) partial upload on 2D/2DArray non-DS texture -> direct
       // texture2d::write() via tex_convert_write_{1,2,4,8,16}, skipping scratch alloc, preserve to_buffer, and to_texture!
       // Preserves Apple Silicon lossless compression on static RO textures: only uses direct write when ShaderWrite is
       // already set, or schedules lazy promotion after partial_nonbc_up_count++ >= 2.
@@ -20850,7 +20169,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       if (!cur_dir) nblit_need++;
       uint64_t sb = (uint64_t)w * h * bytes;
       if (defer_take) {
-        // R85-5: plan the job into the open merge group (the previous job of the run, on this path) or lead a new one.
+        // plan the job into the open merge group (the previous job of the run, on this path) or lead a new one.
         BOOL fmt_ok = !plane[q] && o[q]->format != MTLPixelFormatABGR4Unorm && o[q]->format != MTLPixelFormatDepth32Float_Stencil8 &&
                       o[q]->format != MTLPixelFormatX32_Stencil8 && o[q]->format != MTLPixelFormatDepth32Float &&
                       o[q]->format != MTLPixelFormatDepth16Unorm && o[q]->format != MTLPixelFormatStencil8 &&
@@ -20859,14 +20178,9 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
         ExecConvMergeJob mj = execConvMergeJobOf(x, block, (uint32_t)r[q].size.width, (uint32_t)r[q].size.height, fmt_ok);
         uint32_t ox = 0, oy = 0;
         rows[q] = (Piece){0};
-        ExecConvMergeGroup *kg = NULL;
-        if (keyed) {
-          // R86-16A-2: any open group of this (texture, level, slice, plane) the rect abuts (jobs of a run never
-          // overlap, so the union of every member is exactly the merged rect, whatever the job order).
-          const int adj = mg_last != UINT32_MAX && mg_last + 1u == q;
-          kg = execConvMergeKeyedTry(&mk, &mj, &ox, &oy);
-          if (kg && !(adj && kg->lead == mk.last_lead)) CM_ADD(keyed_joins, 1);
-        }
+        const int adj = mg_last != UINT32_MAX && mg_last + 1u == q;
+        ExecConvMergeGroup *kg = execConvMergeKeyedTry(&mk, &mj, &ox, &oy);
+        if (kg && !(adj && kg->lead == mk.last_lead)) CM_ADD(keyed_joins, 1);
         if (kg) {
           const uint32_t L = kg->lead;
           cs->grp[q] = L;
@@ -20876,20 +20190,8 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
           r[L].size = MTLSizeMake(kg->g.sw, kg->g.sh, 1);
           any_merged = YES;
           mk.last_lead = L;
-        } else if (keyed) {
-          execConvMergeKeyedStart(&mk, q, &mj);
-          cs->grp[q] = q; cs->gx0[q] = x0; cs->gy0[q] = y0;
-          cs->gw[q] = w; cs->gh[q] = h; cs->gn[q] = 1;
-        } else if (mg_last != UINT32_MAX && mg_last + 1u == q && execConvMergeTry(&mg, &mj, &ox, &oy)) {
-          const uint32_t L = mg.lead;
-          cs->grp[q] = L;
-          cs->gx0[L] = mg.g.x0; cs->gy0[L] = mg.g.y0;
-          cs->gw[L] = mg.g.w; cs->gh[L] = mg.g.h; cs->gn[L] = mg.n;
-          r[L].origin.x = (NSUInteger)mg.g.x0 * block; r[L].origin.y = (NSUInteger)mg.g.y0 * block;
-          r[L].size = MTLSizeMake(mg.g.sw, mg.g.sh, 1);
-          any_merged = YES;
         } else {
-          execConvMergeStart(&mg, q, &mj);
+          execConvMergeKeyedStart(&mk, q, &mj);
           cs->grp[q] = q; cs->gx0[q] = x0; cs->gy0[q] = y0;
           cs->gw[q] = w; cs->gh[q] = h; cs->gn[q] = 1;
         }
@@ -20914,7 +20216,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
       }
     }
     if (defer_take) {
-      // R85-5: one scratch image per group lead (a lone job: exactly its 0d88d605 take, in job order), then point every
+      // one scratch image per group lead (a lone job: exactly its 0d88d605 take, in job order), then point every
       // member's item at its offset inside the lead's image, with the image's row pitch (blocks) in pad.
       for (uint32_t m = i; m < k; m++) {
         uint32_t q = m - i;
@@ -20950,8 +20252,8 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
         if (x->param[5] & 1u) continue;
         uint32_t q = m - i;
         if (is_direct_wr[q]) continue;
-        if (defer_take && cs->grp[q] != q) continue; // R85-5: a member: its lead preserves the merged rect
-        d->f->tj.preserves++;   // R86-49
+        if (defer_take && cs->grp[q] != q) continue; // a member: its lead preserves the merged rect
+        d->f->tj.preserves++;
         to_buffer(d, o[q], x->level, o[q]->type == MTLTextureType3D ? 0 : x->slice,
                   plane[q], &r[q], rows[q].buffer, rows[q].offset);
       }
@@ -21046,7 +20348,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
         for (uint32_t m = i; m < k; m++) {
           uint32_t q = m - i;
           if (is_direct_wr[q]) continue;
-          if (defer_take && !is_direct[q] && cs->grp[q] != q) continue; // R85-5: a member lands with its lead's blit
+          if (defer_take && !is_direct[q] && cs->grp[q] != q) continue; // a member lands with its lead's blit
           to_texture_impl(d, o[q], j[m].level, o[q]->type == MTLTextureType3D ? 0 : j[m].slice, plane[q], &r[q],
                           is_direct[q] ? directBuf[q] : rows[q].buffer, is_direct[q] ? directOff[q] : rows[q].offset);
           nblit++;
@@ -21105,13 +20407,6 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
     alias_note_enc_at(d, tj_exit_stages, XN_BV_AD_TJOBS);
     if (tj_dst_sl && tj_exit_stages) sl_note_stages_touch_untracked(d, tj_exit_stages);
   }
-  if (tj_dst_rta && tj_exit_stages) {
-    for (uint32_t m = 0; m < n; m++) {
-      RtaIdPair rid;
-      if (rta_handle_shared_id(j[m].texture, &rid))
-        rta_record_write_enc_id(d, rid.heap_id, rid.slot_id, tj_exit_stages);
-    }
-  }
   d->pendingForGeom |= kWorkNoAs; d->pendingForFrag |= kWorkNoAs; d->pendingForDisp |= kWorkNoAs; d->pendingForBlit |= kWorkNoAs;
   point(d); // armed for every non-t_jobs_live consumer; skipped only by an immediately following disjoint pure-upload t_jobs_live
   if (n_promo > 0u && d->f && !d->f->encodeFailed) {
@@ -21150,7 +20445,7 @@ static int t_jobs_live(ExecMetal *d, const ExecConvert *j, uint32_t n) { @autore
     if (!skipping) fill_judge(&fill, j, n);   // [AHEAD_F] alone
     xnFillDone(&fill);
   }
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   jobs_lap(passes, &lap, XN_JP_AFTER);
   return (d->f && d->f->encodeFailed) ? 0 : 1;
 tj_fail:
@@ -21194,7 +20489,7 @@ void execKernels(Exec *e, const char *source) { @autoreleasepool {
 } }
 // ---- present, reads, faults
 static int t_present(void *self, ExecHandle image, const int32_t src[4], uint32_t interval, uint64_t token, uint32_t s) { D; @autoreleasepool {
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   touch_obj(d, execObject(image));
   id<MTLTexture> t = texture_mat(d, image); NSUInteger w = (NSUInteger)(src[2] - src[0]), h = (NSUInteger)(src[3] - src[1]); id<MTLTexture> to = d->shown[s];
   if (!t) { execFault(d->e, "dead-handle", "present of unmaterialized/dead texture %u", image); return 0; }
@@ -21376,7 +20671,7 @@ static int t_present2(void *self, ExecHandle plane0, ExecHandle plane1, uint64_t
   uint32_t dh = want_upscale_out ? win_h : ((win_h > 0 && win_h < max_h) ? win_h : max_h);
   if (dw < 1) dw = 1; else if (dw > 4096) dw = 4096;
   if (dh < 1) dh = 1; else if (dh > 4096) dh = 4096;
-  // R82-A / R86-87A (Wave W1): decouple fused Catmull-Rom + RCAS plane0 upscale from t1.width >= dw so
+  // Decouple fused Catmull-Rom + RCAS plane0 upscale from t1.width >= dw so
   // 1080p UI planes or single-plane presents still use fused_plane0 instead of falling back to mfx_post.
   BOOL fused_plane0 = xn_p2_fused_plane0_ok(mfx_present ? 1 : 0,
                                             t0 != nil ? 1 : 0, t0 ? (uint32_t)t0.width : 0u,
@@ -21461,7 +20756,7 @@ static int t_present2(void *self, ExecHandle plane0, ExecHandle plane1, uint64_t
   if (hdr) srgb0 = hdr;
   uint32_t srgb1 = (t1 && (t1.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB || t1.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB)) ? 1u : 0u;
   id<MTLTexture> dum = d->dummyTex[MTLTextureType2D][0];
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   flush_pending_clears(d);
 
   // Opt-in Metal 4 Frame Interpolation (EXEC_SCALE_FRAME_GEN): interpolate scene (t0/src0) using
@@ -21571,7 +20866,7 @@ static int t_present2(void *self, ExecHandle plane0, ExecHandle plane1, uint64_t
             uint32_t gate_seq = 0u;
             BOOL kind_turned = NO;
             fg_kind_now(d, fg_depth, fg_motion, fg_fmt, sw_fg, sh_fg, &kind_turned);
-            if (fg_gate_now(d) && d->p2ArgsBuf[slot]) {
+            if (!d->fgKind && d->p2ArgsBuf[slot]) {
               gate_seq = fg_gate_encode(d, ce0, tbl0, (uint8_t *)d->p2ArgsBuf[slot].contents,
                                         d->p2ArgsBuf[slot].gpuAddress, fg_motion, gidx, sw_fg, sh_fg);
               if (gate_seq) d->boundComputePipe = (__bridge const void *)d->fgMotionStats;
@@ -21764,7 +21059,7 @@ static int t_present2(void *self, ExecHandle plane0, ExecHandle plane1, uint64_t
 } }
 static void t_show2(void *self, uint32_t s) { D; @autoreleasepool {
   if (s >= EXEC_PRESENTS2) return;
-  const BOOL gate_show = fg_gate_show(d, s);   // R86-66B
+  const BOOL gate_show = fg_gate_show(d, s);
   [d->presentCond lock];
   ExecPresentSinkFn sink = d->presentSink;
   void *sctx = d->presentCtx;
@@ -21912,7 +21207,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   if (!d->p2Queue || !d->p2StartEvent || !d->p2DoneEvent || !d->p2FxFence ||
       max_barriers_on(d) || t_serial_only(self) ||
       (atomic_load_explicit(&d->pendingUpgradeCount, memory_order_acquire) != 0u && !(rows_only_pending(d, plane0, plane1) && ++d->lvStat.present_rows))) {
-    atomic_fetch_add_explicit(&d->p2SyncFbN, 1u, memory_order_relaxed);   // R86-56 [P2_WAIT] sync_fallbacks
+    atomic_fetch_add_explicit(&d->p2SyncFbN, 1u, memory_order_relaxed);
     if (d->p2DoneEvent && d->p2DoneVal > 0 && !p2_done_reached(d, d->p2DoneVal)) {
       const uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       (void)p2_done_wait_cpu(d, d->p2DoneVal, 5000u);
@@ -21926,7 +21221,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   void *sizeCtx = NULL;
   static const uint64_t kMaxPresentWaitNs = 500000000ull;
   uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + kMaxPresentWaitNs;
-  uint64_t slot_wait_t0 = 0u;   // R86-56 [P2_WAIT] p2_slot_wait
+  uint64_t slot_wait_t0 = 0u;
   [d->presentCond lock];
   for (;;) {
     if (!d->presentSink) break;
@@ -21970,7 +21265,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   if (!d->p2Table[slot]) {
     MTL4ArgumentTableDescriptor *td = [MTL4ArgumentTableDescriptor new];
     td.maxBufferBindCount = 8;
-    td.maxTextureBindCount = 6;  // fg_guard: prev, curr, generated, dst, motion (R86-15 C1); fg_guard_comp: + UI (R86-56)
+    td.maxTextureBindCount = 6;  // fg_guard: prev, curr, generated, dst, motion; fg_guard_comp: + UI
     d->p2Table[slot] = [d->device newArgumentTableWithDescriptor:td error:nil];
   }
   if (!d->p2ArgsBuf[slot]) {
@@ -21993,10 +21288,10 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
     (void)p2_done_wait_cpu(d, d->p2SlotDoneEv[slot], 5000u);
     p2_wait_note(d, kP2WaitReuse, w0);
   }
-  // R86-53 ([PASS_PROF_P2], XNATIVE_PASS_PROF only): the 3D frame this P2 launched in (0 outside the profiled window).
-  // Read once here: R86-56 [PASS_PROF_P2_SUB] encoder timestamps and the completion line use the same value.
+  // the 3D frame this P2 launched in (0 outside the profiled window).
+  // Read once here: [PASS_PROF_P2_SUB] encoder timestamps and the completion line use the same value.
   const uint64_t pp2_f3 = pass_prof_p2_frame();
-  id<MTL4CounterHeap> p2h = (pp2_f3 || p2_tl_on()) ? p2_sub_heap(d) : nil;   // R86-60D: + XNATIVE_P2_TIMELINE
+  id<MTL4CounterHeap> p2h = (pp2_f3 || p2_tl_on()) ? p2_sub_heap(d) : nil;   // XNATIVE_P2_TIMELINE
   uint32_t p2ts_mask = 0u;
 #define P2TS(enc, k) do { if (p2h) { [(enc) writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:p2h \
                                        atIndex:(NSUInteger)slot * kP2SubTs + (k)]; p2ts_mask |= 1u << (k); } } while (0)
@@ -22015,7 +21310,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   uint32_t dh = want_upscale_out ? win_h : ((win_h > 0 && win_h < max_h) ? win_h : max_h);
   if (dw < 1) dw = 1; else if (dw > 4096) dw = 4096;
   if (dh < 1) dh = 1; else if (dh > 4096) dh = 4096;
-  // R82-A / R86-87A (Wave W1): decouple fused Catmull-Rom + RCAS plane0 upscale from t1.width >= dw so
+  // Decouple fused Catmull-Rom + RCAS plane0 upscale from t1.width >= dw so
   // 1080p UI planes or single-plane presents still use fused_plane0 instead of falling back to mfx_post.
   BOOL fused_plane0 = xn_p2_fused_plane0_ok(mfx_present ? 1 : 0,
                                             t0 != nil ? 1 : 0, t0 ? (uint32_t)t0.width : 0u,
@@ -22119,7 +21414,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
 
   d->p2HasInterp[slot] = NO;
   d->p2FrameDtNs[slot] = 0ull;
-  d->p2Gate[slot].live = 0u;   // R86-66B: armed at the submit gate below when this P2 carries a motion-gate decision
+  d->p2Gate[slot].live = 0u;   // armed at the submit gate below when this P2 carries a motion-gate decision
   BOOL gate_arm = NO;
   const int prev_skipped_fi = d->fgSkippedFiEncode;
   id<MTLTexture> dw_tex[3] = { nil, nil, nil }; float dw_mv[2] = { 0.0f, 0.0f }; FgDumpMeta dwmeta;   // XNATIVE_DARK_WATCH
@@ -22143,9 +21438,9 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   }
   uint32_t fg_srgb0 = (fg_src && (fg_src.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB || fg_src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB)) ? 1u : 0u;
   id<MTL4ComputeCommandEncoder> fused_ce = nil;
-  BOOL p2_fused = NO;      // R86-56: idst came from fg_guard_comp
-  BOOL p2_paired = NO;     // R86-58: comp2d_pair wrote idst and comp; the real-frame comp2d below is skipped
-  BOOL p2_paired_fast = NO;   // R86-67B: ... and the pair kernel was comp2d_pair_fast
+  BOOL p2_fused = NO;      // idst came from fg_guard_comp
+  BOOL p2_paired = NO;     // comp2d_pair wrote idst and comp; the real-frame comp2d below is skipped
+  BOOL p2_paired_fast = NO;   // and the pair kernel was comp2d_pair_fast
   if ((d->scaleFlags & EXEC_SCALE_FRAME_GEN) && fg_src && d->presentPairSink) {
     if (d->fgHasGuides && fg_depth && fg_motion && d->fgGuideSeq != d->fgConsumedGuideSeq) {
       uint32_t sw_fg = (uint32_t)fg_src.width, sh_fg = (uint32_t)fg_src.height;
@@ -22216,10 +21511,10 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
             [ce0 setComputePipelineState:d->comp2d];
             [ce0 dispatchThreads:MTLSizeMake(sw_fg, sh_fg, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             P2TS(ce0, 1);
-            // R86-66B: this pair's motion statistics (independent of the copy: no barrier).
+            // this pair's motion statistics (independent of the copy: no barrier).
             BOOL kind_turned = NO;
             fg_kind_now(d, fg_depth, fg_motion, fg_fmt, sw_fg, sh_fg, &kind_turned);
-            const uint32_t gate_seq = fg_gate_now(d)
+            const uint32_t gate_seq = !d->fgKind
                 ? fg_gate_encode(d, ce0, tbl, argsCpu, argsGpu, fg_motion, gidx, sw_fg, sh_fg) : 0u;
 
             uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -22241,7 +21536,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
             if (!skip_fi) [ce0 updateFence:d->p2FxFence afterEncoderStages:kWork];
             [ce0 endEncoding];
 
-            if (gate_seq) {   // R86-66B: t_show2 applies the gate to this pair
+            if (gate_seq) {   // t_show2 applies the gate to this pair
               d->p2Gate[slot].seq = gate_seq;
               d->p2Gate[slot].reset = gate_reset_i ? 1u : 0u;
               d->p2Gate[slot].texels = (uint64_t)fg_motion.width * fg_motion.height;
@@ -22280,7 +21575,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
               BOOL spatial = mfx_plane0 && src0 != t0;
               MTLPixelFormat scene_fmt = spatial && t0.pixelFormat == MTLPixelFormatRGBA8Unorm ? t0.pixelFormat : fg_fmt;
               MTLTextureUsage scene_use = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-              // R86-56: fg_guard_comp = fg_guard -> 'guarded' -> barrier -> comp2d(guarded, t1) -> idst
+              // fg_guard_comp = fg_guard -> 'guarded' -> barrier -> comp2d(guarded, t1) -> idst
               // in one dispatch, the guard value kept in registers through p2_store_load (the 'guarded' store + load).
               // Only where comp2d's read of 'guarded' is the same-size per-texel read with no neighbourhood (sharpen 1
               // RCAS reads neighbours) and nothing else consumes 'guarded' (title isolation, spatial / post scaling).
@@ -22291,7 +21586,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
                                        mfx_post ? 1 : 0, sharpen, sw_fg, sh_fg, cw, ch,
                                        idst ? (uint32_t)idst.width : 0u, idst ? (uint32_t)idst.height : 0u, scene_kind };
               const BOOL fuse = xn_p2_fuse_ok(&fin) ? YES : NO;
-              static int fuse_in_once = 0;   // R86-58 [P2_FUSE_IN]: why this P2 fused or not (first FG P2 profiled)
+              static int fuse_in_once = 0;   // [P2_FUSE_IN]: why this P2 fused or not (first FG P2 profiled)
               if (!fuse_in_once && pp2_f3) {
                 fuse_in_once = 1;
                 fprintf(stderr, "[P2_FUSE_IN] fuse=%d why=%s enabled=%d have_pipe=%d have_idst=%d title=%d spatial=%d mfx_post=%d "
@@ -22309,8 +21604,6 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
                 scene_fmt == fg_fmt ? 1 : 0,
                 title ? 1 : 0,
                 spatial ? 1 : 0,
-                0,
-                0,
               };
               const BOOL skip_guard = !fuse && xn_p2_skip_guard_ok(&sgin);
               id<MTLTexture> guarded = (fuse || skip_guard) ? nil
@@ -22399,8 +21692,8 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
                   } else {
                     [ce1 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
                   }
-                  } // !skip_guard (R86-77B: UNORM8 + C2 off -> fg_guard is a bit-exact RGB identity; fg_out binds directly)
-                  // R86-58: without MetalFX post scaling the real-frame comp2d (below, after the FG block) joins this
+                  } // !skip_guard
+                  // without MetalFX post scaling the real-frame comp2d (below, after the FG block) joins this
                   // encoder right after this one with no barrier: run both as one comp2d_pair (the UI plane fetched once).
                   const XnP2PairIn pin = { d->comp2dPair ? 1 : 0, mfx_post ? 1 : 0, mfx_post ? 0 : 1,
                                            (uint32_t)icomp.width, (uint32_t)icomp.height, (uint32_t)comp.width,
@@ -22503,7 +21796,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
     else { [ce2 barrierAfterQueueStages:kWork beforeStages:MTLStageDispatch visibilityOptions:VIS]; }
     P2TS(ce2, 2);
   }
-  if (!p2_paired) {   // R86-58: comp2d_pair already wrote comp (fused_ce == ce1, no MetalFX post)
+  if (!p2_paired) {   // comp2d_pair already wrote comp (fused_ce == ce1, no MetalFX post)
     [tbl setAddress:argsGpu + 128 atIndex:0];
     [tbl setTexture:(src0 ? src0 : dum).gpuResourceID atIndex:0];
     [tbl setTexture:(t1 ? t1 : dum).gpuResourceID atIndex:1];
@@ -22552,22 +21845,22 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
     [d->presentCond lock]; d->p2State[slot] = 0; [d->presentCond signal]; [d->presentCond unlock];
     return -2;
   }
-  if (gate_arm) d->p2Gate[slot].live = 1u;   // R86-66B: this P2 will complete -> t_show2 applies the gate
+  if (gate_arm) d->p2Gate[slot].live = 1u;   // this P2 will complete -> t_show2 applies the gate
   hw_emit_waits(d, 0, wait_ev);
   if (d->pendingMemEditTicket && d->mem) {
     memGpuWaitEdits(d->mem, (__bridge void *)d->hw[0]->queue, d->pendingMemEditTicket);
     d->pendingMemEditTicket = 0;
   }
-  // R86-53 ([PASS_PROF_P2], XNATIVE_PASS_PROF only): this P2's origin (3D frame, slot, FG, last_hw0: the last ticket committed
+  // this P2's origin (3D frame, slot, FG, last_hw0: the last ticket committed
   // on hw0 before its start event) for its completion line below, on PASS_PROF_T's GPUStartTime / GPUEndTime timebase
   // (CACurrentMediaTime seconds). ev_done is the p2DoneEvent value it signals (only p2_submit_locked bumps it); ev_start
-  // is read at completion. R86-60D: last_hw0 = hw0's last ticket at present time.
+  // is read at completion. : last_hw0 = hw0's last ticket at present time.
   const uint64_t last_hw0 = atomic_load_explicit(&d->exitHwLastCommit[0], memory_order_relaxed);
   const uint64_t pp2_hw0 = pp2_f3 ? last_hw0 : 0u;
   const uint64_t pp2_ev_d = d->p2DoneVal + 1u;
   const unsigned pp2_fg = d->p2HasInterp[slot] ? 1u : 0u;
   const double pp2_cpu = pp2_f3 ? CACurrentMediaTime() : 0.0;
-  // R86-60D XNATIVE_P2_TIMELINE: what the completion record needs from here (3D: a >= 50-draw frame since the last P2).
+  // XNATIVE_P2_TIMELINE: what the completion record needs from here (3D: a >= 50-draw frame since the last P2).
   const BOOL tl = (p2_tl_on() && d->p2tl) ? YES : NO;
   P2TlPresent tlp;
   memset(&tlp, 0, sizeof tlp);
@@ -22580,7 +21873,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   id<MTLTexture> keep0 = t0;
   id<MTLTexture> keep1 = t1;
   id<MTL4CommandBuffer> keepCb = p2cb;
-  id<MTL4CounterHeap> keepHeap = p2ts_mask ? p2h : nil;              // R86-56 [PASS_PROF_P2_SUB]
+  id<MTL4CounterHeap> keepHeap = p2ts_mask ? p2h : nil;
   const uint32_t pp2_ts_mask = p2ts_mask;
   const unsigned pp2_fused = p2_fused ? 1u : 0u;
   const unsigned pp2_tiled = 0u, pp2_paired = p2_paired ? 1u : 0u;
@@ -22592,10 +21885,10 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
     if (result.error) {
       NSString *desc = result.error.description;
       fprintf(stderr, "[RED] exec: async present2 GPU error: %s\n", desc ? desc.UTF8String : "unknown");
-      // R86-78A: a failed P2 CB may never execute its trailing signalEvent on p2DoneEvent; raise & advance watermark.
+      // a failed P2 CB may never execute its trailing signalEvent on p2DoneEvent; raise & advance watermark.
       p2_done_note(d, done_dval, YES);
       execFault(d->e, "device-lost", "async present2: %s", desc ? desc.UTF8String : "unknown");
-      d->p2Gate[slot].live = 0u;   // R86-66B: no t_show2 for this P2
+      d->p2Gate[slot].live = 0u;   // no t_show2 for this P2
       [d->presentCond lock];
       if (d->p2State[slot] == 1) { d->p2State[slot] = 0; [d->presentCond signal]; }
       [d->presentCond unlock];
@@ -22606,9 +21899,9 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
     profile_segment("present", result.GPUStartTime, result.GPUEndTime);
     if (result.GPUStartTime > 0 && result.GPUEndTime > result.GPUStartTime) {
       COUNT(commit_gpu_ns, (uint64_t)((result.GPUEndTime - result.GPUStartTime) * 1e9));
-      fg_p2_gpu_note((uint64_t)((result.GPUEndTime - result.GPUStartTime) * 1e9));   // R85-9: [FG_PACING] p2_gpu_ms
+      fg_p2_gpu_note((uint64_t)((result.GPUEndTime - result.GPUStartTime) * 1e9));   // [FG_PACING] p2_gpu_ms
     }
-    if (__builtin_expect(pp2_f3 != 0u, 0)) {   // R86-53 ([PASS_PROF_P2]); cpu_c: CPU time just before the P2 commit
+    if (__builtin_expect(pp2_f3 != 0u, 0)) {   // ; cpu_c: CPU time just before the P2 commit
       const double gs = result.GPUStartTime, ge = result.GPUEndTime;
       fprintf(stderr, "[PASS_PROF_P2 f=%llu p2_slot=%d fg=%u last_hw0=%llu] gpu_s=%.6f gpu_e=%.6f gpu_ms=%.3f ev_start=%llu "
               "ev_done=%llu cpu_c=%.6f\n", (unsigned long long)pp2_f3, slot, pp2_fg, (unsigned long long)pp2_hw0, gs, ge,
@@ -22617,7 +21910,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
       if (keepHeap) p2_sub_report(d, keepHeap, pp2_f3, slot, pp2_ts_mask, pp2_fused, pp2_tiled, pp2_paired, gs, ge);
     }
     if (__builtin_expect(tl, 0)) p2_tl_p2(d, slot, &tlp, keepHeap, pp2_ts_mask, result.GPUStartTime, result.GPUEndTime);
-    // R86-78A: GPU work (and all feedback-time reads of argsBuf / p2h / p2sRel[slot]) is complete; advance watermark.
+    // GPU work (and all feedback-time reads of argsBuf / p2h / p2sRel[slot]) is complete; advance watermark.
     p2_done_note(d, done_dval, NO);
     dispatch_async(d->finishQ, ^{
       t_show2((__bridge void *)d, (uint32_t)slot);
@@ -22628,7 +21921,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
   d->p2sRel[slot].wait_hw0 = last_hw0;
   const uint64_t dval = p2_submit_locked(d, slot, p2cb, p2opt);
   execCommitEnd(d->e);
-  p2_wait_report(d, atomic_fetch_add_explicit(&d->p2Commits, 1u, memory_order_relaxed) + 1u);   // R86-56 [P2_WAIT]
+  p2_wait_report(d, atomic_fetch_add_explicit(&d->p2Commits, 1u, memory_order_relaxed) + 1u);
 
   d->p2SlotDoneEv[slot] = dval;
   if (dw_on) dw_finish(d, dval, &dwmeta);
@@ -22643,7 +21936,7 @@ static int t_present2_async(void *self, ExecHandle plane0, ExecHandle plane1, ui
 } }
 static int t_read_plane(void *self, ExecHandle h, uint32_t level, uint32_t slice, uint32_t req_plane, const uint32_t r[6], size_t bytes) { D; @autoreleasepool {
   levels_ready(d, h, level);
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   const ExecObject *o = execObject(h); touch_obj(d, o);
   uint32_t block, plane = req_plane ? req_plane : (o->format == MTLPixelFormatDepth32Float_Stencil8 ? 1u : 0u);
   uint32_t n = execFormatBytes(o->format, plane, &block); BOOL deep = o->type == MTLTextureType3D;
@@ -22669,7 +21962,7 @@ static void t_faults(void *self) { D;
   gpuFaultOne *sw = (gpuFaultOne *)d->fault.contents + 2;
   [d->lock lock]; uint32_t swn = __atomic_load_n(&sw->count, __ATOMIC_ACQUIRE), swmore = swn - d->seen[2]; BOOL swnew = swmore && !d->seen[2]; d->seen[2] = swn; [d->lock unlock];
   if (swmore && swnew) {
-    DispTrace dt = g_dtrace[sw->tag & 1023u];   // (tag & 1023: the op's low bits whatever R86-24b's slot field)
+    DispTrace dt = g_dtrace[sw->tag & 1023u];
     fprintf(stderr, "[GPU_STRAY_WRITE] trapped 32-bit GPU store -> nowhere: op=%u bad_va=0x%llx (%u total) | last_disp(op=%u pipe=%u key32=0x%08x xyz=%u,%u,%u vh=0x%llx t=%llu)\n",
             sw->tag & XN_ENV_TAG_OP_MASK, (unsigned long long)sw->address, swn, dt.op, dt.pipe, dt.key32, dt.count[0], dt.count[1], dt.count[2],
             (unsigned long long)dt.view_heap, (unsigned long long)dt.ticket);
@@ -22695,12 +21988,12 @@ static void link_row_locked(__unsafe_unretained ExecMetal *d, uint32_t row, uint
   if (!d->rowMeta || row == 0 || row >= d->c.view_rows || !parent_h) return;
   unlink_row_locked(d, row);
   ExecObject *po = execObjectRaw(parent_h);
-  // R86-2C: never onto a dropped texture: its t_drop may already have run (execViewRow checks alive without d->lock),
+  // never onto a dropped texture: its t_drop may already have run (execViewRow checks alive without d->lock)
   // and a row linked after it holds the slot until the row is rebound (reclaim_why ROW). Nothing walks a dead one's rows.
   if (!po || !atomic_load_explicit(&po->alive, memory_order_acquire)) return;
   uint32_t old_head = po->head_row;
   RowMeta *rm = &d->rowMeta[row];
-  execNbRowVerBegin(row_ver(d, row));   // W22-A1: view_h / write_h (msc_bind_stage reads them)
+  execNbRowVerBegin(row_ver(d, row));   // view_h / write_h (msc_bind_stage reads them)
   *rm = (RowMeta){.row = row, .gen = gen, .view_h = view_h, .write_h = write_h, .word3 = word3, .parent = parent_h, .prev_row = 0, .next_row = old_head, .is_write = is_write};
   execNbRowVerEnd(row_ver(d, row));
   if (old_head && old_head < d->c.view_rows) d->rowMeta[old_head].prev_row = row;
@@ -22721,7 +22014,7 @@ static void link_view_locked(ExecHandle vh, ExecHandle parent_h) {
   ExecObject *vo = execObjectRaw(vh);
   ExecObject *po = execObjectRaw(parent_h);
   if (!vo || !po) return;
-  // R86-2C: as link_row_locked: not onto a parent dropped since the caller's alive check (its t_drop may have run and
+  // as link_row_locked: not onto a parent dropped since the caller's alive check (its t_drop may have run and
   // would never see this view). The view keeps `parent`; its own t_drop clears it (unlink_view_locked).
   if (!atomic_load_explicit(&po->alive, memory_order_acquire)) return;
   uint32_t old_head = po->head_view;
@@ -22732,7 +22025,7 @@ static void link_view_locked(ExecHandle vh, ExecHandle parent_h) {
 }
 static id<MTLTexture> take_row_swiz_locked(__unsafe_unretained ExecMetal *d, uint32_t row) {
   if (!d->rowSwiz || row >= d->c.view_rows || !d->rowSwiz[row]) return nil;
-  execNbRowVerBegin(row_ver(d, row));   // W22-A1: msc_typeview_id reads rowSwiz
+  execNbRowVerBegin(row_ver(d, row));   // msc_typeview_id reads rowSwiz
   id<MTLTexture> prev = (id<MTLTexture>)CFBridgingRelease(d->rowSwiz[row]);
   d->rowSwiz[row] = NULL;
   if (d->rowMeta) d->rowMeta[row].lv_from = d->rowMeta[row].lv_to = 0u;
@@ -22747,8 +22040,6 @@ typedef struct {
   void *retireRes;   // CFBridgingRetain(NSArray<id<MTLAllocation>> *) — remove from residency set then release
   void *retireViews; // CFBridgingRetain(NSArray<id<MTLTexture>> *) — release only
   uint64_t baseBytes;
-  void *rtAliasLease; // Wave W10-2: ExecRtAliasLease* retired after oldTex finishes copying/retiring
-  uint32_t rtAliasRefs;
   ExecHandle p2_h;    // the texture the storage came from: its p2_read_ev is read when the ctx's tickets have ended (0 = none)
   uint64_t p2_ev;     // p2DoneEvent value to reach before the storage leaves the residency sets (0 = none)
   void *next;         // d->p2RetireHead list
@@ -22756,7 +22047,6 @@ typedef struct {
   uint8_t listed;
 } DematRetireCtx;
 static void retire_demat_cb(void *raw);
-static void rt_alias_unref_n(__unsafe_unretained ExecMetal *d, void *raw, uint32_t dec, uint64_t done);
 static inline void sync_pending_upgrade_counts_locked(__unsafe_unretained ExecMetal *d) {
   uint32_t g = 0u, asleep = 0u;
   for (uint32_t i = 0; i < d->nPendingUpgrades; i++) {
@@ -22813,10 +22103,6 @@ static BOOL cancel_pending_upgrade_ex_locked(__unsafe_unretained ExecMetal *d, E
       if (outBytes) *outBytes += up.extraBytes;
       if (extraRes.count && outOld) [outOld addObjectsFromArray:extraRes];
       if (extraViews.count && outViews) [outViews addObjectsFromArray:extraViews];
-      if (up.rtAliasLease && up.rtAliasRefs) {
-        uint64_t comm_c = atomic_load_explicit(&d->committedTicket, memory_order_acquire);
-        rt_alias_unref_n(d, up.rtAliasLease, up.rtAliasRefs, comm_c + 1u);
-      }
     } else {
       d->pendingUpgrades[w++] = up;
     }
@@ -22824,9 +22110,6 @@ static BOOL cancel_pending_upgrade_ex_locked(__unsafe_unretained ExecMetal *d, E
   d->nPendingUpgrades = w;
   sync_pending_upgrade_counts_locked(d);
   return cancelled_remat;
-}
-static BOOL cancel_pending_upgrade_locked(__unsafe_unretained ExecMetal *d, ExecHandle base_h, NSMutableArray *outOld, NSMutableArray *outViews, uint64_t *outBytes) {
-  return cancel_pending_upgrade_ex_locked(d, base_h, outOld, outViews, outBytes, NULL);
 }
 static BOOL has_pending_upgrade_locked(__unsafe_unretained const ExecMetal *d, ExecHandle base_h) {
   if (!base_h || !d->nPendingUpgrades) return NO;
@@ -22838,8 +22121,8 @@ static BOOL has_pending_upgrade_locked(__unsafe_unretained const ExecMetal *d, E
 // ---- objects
 static void gap_look_locked(__unsafe_unretained ExecMetal *d, ExecHandle h, ExecObject *o, BOOL ended);
 static void t_drop_body(void *self, ExecObject *o);
-static void lin_unref(__unsafe_unretained ExecMetal *d, void *raw, uint64_t done);   // R86-63D
-static void t_drop(void *self, ExecObject *o) { @autoreleasepool { t_drop_body(self, o); } }   // R86-2A
+static void lin_unref(__unsafe_unretained ExecMetal *d, void *raw, uint64_t done);
+static void t_drop(void *self, ExecObject *o) { @autoreleasepool { t_drop_body(self, o); } }
 static void t_drop_body(void *self, ExecObject *o) { D;
   if (o->shrunk_bytes) { [d->lock lock]; shrunk_ends_locked(d, o, d->lvStat.went_after); [d->lock unlock]; }
   if (o->gap_since) { [d->lock lock]; gap_look_locked(d, 0, o, YES); [d->lock unlock]; }
@@ -22854,7 +22137,7 @@ static void t_drop_body(void *self, ExecObject *o) { D;
   NSMutableArray *cancelViews = nil;
   uint64_t cancelBytes = 0;
   [d->lock lock];
-  // Under the lock: flush_pending_tex_upgrades_ex can still be reading them for a waiting change. Whoever comes later finds alive == 0.
+  // Under the lock: flush_pending_tex_upgrades can still be reading them for a waiting change. Whoever comes later finds alive == 0.
   free(o->unfilled_left); o->unfilled_left = NULL;
   cover_free(o, 0xFFFFu); free(o->covers); o->covers = NULL;
   if (o->kind == EXEC_TEXTURE) {
@@ -22863,9 +22146,9 @@ static void t_drop_body(void *self, ExecObject *o) { D;
     } else if (o->self_handle && d->nPendingUpgrades) {
       cancelOld = [NSMutableArray new];
       cancelViews = [NSMutableArray new];
-      cancel_pending_upgrade_locked(d, o->self_handle, cancelOld, cancelViews, &cancelBytes);
+      cancel_pending_upgrade_ex_locked(d, o->self_handle, cancelOld, cancelViews, &cancelBytes, NULL);
     }
-    // R86-2C: every texture, a view too: a view of a view whose base was dropped first (parent 0) links its children
+    // every texture, a view too: a view of a view whose base was dropped first (parent 0) links its children
     // and execViewRow's rows on the view itself (execTextureViewTyped / execViewRow take the handle as the parent).
     {
       for (uint32_t vh = o->head_view; vh;) {
@@ -22908,34 +22191,30 @@ static void t_drop_body(void *self, ExecObject *o) { D;
   }
   void *raw_obj = o->object; o->object = NULL;
   if (raw_obj && o->kind == EXEC_TEXTURE) row_guard_bump_locked(d);
-  void *raw_lin = o->lin; o->lin = NULL;   // R86-63D: given back after every ticket that may still name it (below)
-  void *raw_rta = o->rt_alias; __atomic_store_n(&o->rt_alias, NULL, __ATOMIC_RELEASE); // Wave W10-2
+  void *raw_lin = o->lin; o->lin = NULL;   // given back after every ticket that may still name it (below)
   void *raw_m2  = (!o->view) ? o->msc_m2 : NULL; o->msc_m2 = NULL;
   void *raw_state = o->state; o->state = NULL;
   void *raw_bslots = o->bind_slots; o->bind_slots = NULL; o->nbind_slots = 0u;
   void *raw_gslots = o->geom_bind_slots; o->geom_bind_slots = NULL; o->ngeom_bind_slots = 0u;
   void *raw_pslots = o->pixel_bind_slots; o->pixel_bind_slots = NULL; o->npixel_bind_slots = 0u;
   void *raw_nbst = o->nb_state; o->nb_state = NULL;
-  void *raw_plans[3];   // W22-A1: the owner-tagged MscBindPlan of each stage
+  void *raw_plans[3];   // the owner-tagged MscBindPlan of each stage
   for (int k = 0; k < 3; k++) raw_plans[k] = __atomic_exchange_n(&o->bind_plan[k], NULL, __ATOMIC_ACQ_REL);
   void *geom_abi = o->geom_msc_abi; o->geom_msc_abi = NULL; o->geom_msc_abi_bytes = 0;
   uint64_t *geom_ids = o->geom_msc_const_samp_ids; o->geom_msc_const_samp_ids = NULL;
-  uint32_t *geom_bias = o->geom_msc_const_samp_bias; o->geom_msc_const_samp_bias = NULL;
   void *raw_msc_abi = o->msc_abi; o->msc_abi = NULL; o->msc_abi_bytes = 0u;
   uint64_t *raw_msc_sids = o->msc_const_samp_ids; o->msc_const_samp_ids = NULL;
-  uint32_t *raw_msc_sbias = o->msc_const_samp_bias; o->msc_const_samp_bias = NULL;
   [d->lock unlock];
   if (raw_bslots) free(raw_bslots);
   if (raw_gslots) free(raw_gslots);
   if (raw_pslots) free(raw_pslots);
   if (raw_nbst) free(raw_nbst);
-  free(geom_abi); free(geom_ids); free(geom_bias);
+  free(geom_abi); free(geom_ids);
   if (raw_msc_abi) free(raw_msc_abi);
   if (raw_msc_sids) free(raw_msc_sids);
-  if (raw_msc_sbias) free(raw_msc_sbias);
   for (int k = 0; k < 3; k++)
     if (raw_plans[k] && ((const MscBindPlan *)raw_plans[k])->owner == (const void *)o) free(raw_plans[k]);
-  // W22-A1: after the pipeline's ABI / slots / plans are gone, every memo entry keyed on a pipeline misses (its
+  // after the pipeline's ABI / slots / plans are gone, every memo entry keyed on a pipeline misses (its
   // storage may be recycled for another pipeline, whose ABI allocations may reuse these addresses).
   if (o->kind == EXEC_PIPE_GRAPHICS || o->kind == EXEC_PIPE_COMPUTE)
     atomic_fetch_add_explicit(&d->memoPipeEpoch, 1u, memory_order_release);
@@ -22948,10 +22227,9 @@ static void t_drop_body(void *self, ExecObject *o) { D;
             o->kind, o->view, o->width, o->height, o->format, (unsigned long long)lu, (unsigned long long)ended, (unsigned long long)comm);
   }
   BOOL defer_cancel = (young && (cancelOld.count || cancelViews.count));
-  // R86-63D: the lease outlives every ticket that may name the texture: the committed ones and the one being encoded.
+  // the lease outlives every ticket that may name the texture: the committed ones and the one being encoded.
   // Still read by a P2: this object's count is never given back. The last one to go (a view, or its base) names the ticket for all.
   if (raw_lin && !p2_reads) lin_unref(d, raw_lin, comm + 1u);
-  if (raw_rta) rt_alias_unref_n(d, raw_rta, 1u, young ? UINT64_MAX : (comm + 1u));
   [d->lock lock];
   if (o->kind == EXEC_TEXTURE) {
     if (o->view) { if (d->statLiveViews) d->statLiveViews--; }
@@ -22962,7 +22240,7 @@ static void t_drop_body(void *self, ExecObject *o) { D;
   RecentFree *rf = &d->recentFrees[d->recentFreeIdx++ & (kRecentFrees - 1)];
   uint64_t abytes = 0;
   if ([x respondsToSelector:@selector(allocatedSize)]) abytes = (uint64_t)[(id<MTLAllocation>)x allocatedSize];
-  if (o->kind == EXEC_TEXTURE && (o->shared_lin || raw_rta)) abytes = 0;   // R86-63D / W10-2: heap owns bytes
+  if (o->kind == EXEC_TEXTURE && o->shared_lin) abytes = 0;
   *rf = (RecentFree){0, abytes, ended, comm, lu, o->kind, o->width, o->height, o->format};
   if (young) {
     d->lvStat.kept_young++;
@@ -22993,22 +22271,14 @@ static void t_drop_body(void *self, ExecObject *o) { D;
 }
 static void t_flush_retired(void *self) { D; @autoreleasepool {
   p2_retire_drain(d);
-  if (d->rtAliasPool && atomic_load_explicit(&d->rtAliasLiveHeaps, memory_order_relaxed) != 0u) {
-    uint64_t ended = execEnded(d->e);
-    os_unfair_lock_lock(&d->rtAliasLock);
-    (void)xnRtAliasDrainRetired(d->rtAliasPool, ended);
-    atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-  }
   if (!d->ledger) return;
   uint64_t mtl_alloc = d->device ? (uint64_t)[d->device currentAllocatedSize] : 0ull;
   (void)xnLedgerFlushRemovalsIfNeeded(d->ledger, mtl_alloc);
 } }
-// R86-2B: the storage of a dropped object (t_drop ran) may be recycled once nothing here still links it.
-// R86-2C: the EXEC_RW_DEV_* bits of what still does (0 = reclaimable).
+// the storage of a dropped object (t_drop ran) may be recycled once nothing here still links it.
+// the EXEC_RW_DEV_* bits of what still does (0 = reclaimable).
 // The waiting changes of a texture are taken under d->lock, and with the same hold of it the texture gets their ticket (touch_obj in
-// flush_pending_tex_upgrades_ex). So either that ticket is seen here, or they are not taken any more, and t_drop_body cancels them.
+// flush_pending_tex_upgrades). So either that ticket is seen here, or they are not taken any more, and t_drop_body cancels them.
 static uint64_t t_leaving(void *self, ExecObject *o) { D;
   [d->lock lock];
   const uint64_t used = atomic_load_explicit(&o->last_used_ticket, memory_order_acquire);
@@ -23063,7 +22333,7 @@ static uint64_t t_row_leaving(void *self, uint32_t row) { D;
   return runs ? used : 0ull;
 }
 static void t_row_body(void *self, uint32_t row);
-static void t_row(void *self, uint32_t row) { @autoreleasepool { t_row_body(self, row); } }   // R86-2A
+static void t_row(void *self, uint32_t row) { @autoreleasepool { t_row_body(self, row); } }
 static void t_row_body(void *self, uint32_t row) { D;
   NSMutableArray *dropRetain = nil;
   [d->lock lock];
@@ -23097,17 +22367,17 @@ static void t_row_body(void *self, uint32_t row) { D;
   msc_sync_view_row(d, row, d->dummyTex[MTLTextureType2D][0] ? d->dummyTex[MTLTextureType2D][0].gpuResourceID._impl : 0ull, 0ull);
   if (d->viewShadow && row < d->c.view_rows) {
     GpuViewRow *sr = d->viewShadow + row;
-    execNbRowVerBegin(row_ver(d, row));   // W22-A1
+    execNbRowVerBegin(row_ver(d, row));
     __atomic_store_n(&sr->generation, 0, __ATOMIC_RELEASE);
     memset(sr, 0, sizeof *sr);
     execNbRowVerEnd(row_ver(d, row));
   }
   (void)dropRetain;
 }
-// R86-63D: a SharedLinear texture's mem lease, shared by its parent object and every view object made from it (add()
+// a SharedLinear texture's mem lease, shared by its parent object and every view object made from it (add()
 // counts each); the last drop gives it back once the GPU is past `done` (memReleaseLinearBindingAfter).
-typedef XnBdLease ExecLinLease;   // va: guest base (R86-67B)
-// R86-67B: the guest bytes a texture's SharedLinear lease covers (the root's or a view's: a view copies the lease).
+typedef XnBdLease ExecLinLease;   // va: guest base
+// the guest bytes a texture's SharedLinear lease covers (the root's or a view's: a view copies the lease).
 // The lease pointer lives as long as the object (remove() gives it back), and is never cleared by the SharedLinear ->
 // PrivateTwin swap, so this keeps naming the range after a swap: a superset, sound for every caller.
 static BOOL tex_sl_guest_range(ExecHandle h, uint64_t *va, uint64_t *bytes) {
@@ -23124,96 +22394,13 @@ static void lin_unref(__unsafe_unretained ExecMetal *d, void *raw, uint64_t done
   SL_INC(d, EXEC_SL_LEASES_REL);
   free(l);
 }
-// ---- Wave W10-2 (XNATIVE_RT_ALIAS_SHARE): placement-heap backend & refcounted slot lease ----
-static void *rt_alias_alloc_heap(void *ctx, uint64_t bytes, uint32_t compat_class, uint64_t *actual_size_out) { @autoreleasepool {
-  (void)compat_class;
-  ExecMetal *d = (__bridge ExecMetal *)ctx;
-  if (actual_size_out) *actual_size_out = 0ull;
-  if (!d || !d->device || !bytes) return NULL;
-  MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
-  hd.type = MTLHeapTypePlacement;
-  hd.storageMode = MTLStorageModePrivate;
-  hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
-  hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
-  hd.size = (NSUInteger)bytes;
-  id<MTLHeap> h = [d->device newHeapWithDescriptor:hd];
-  if (!h) return NULL;
-  h.label = @"xnative-rt-alias";
-  const uint64_t hsz = (uint64_t)[h size];
-  if (d->ledger) {
-    xnLedgerAddMtl(d->ledger, h, XN_LEDGER_TEX_STORAGE, hsz, (uintptr_t)d);
-    // D6 Rule 1: commit placement heap to MTLResidencySet strictly before any placed texture gpuResourceID is published.
-    (void)xnLedgerEnsureCommittedMtl(d->ledger, h, nil, nil, nil, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
-  }
-  atomic_fetch_add_explicit(&d->rtAliasHeapBytes, hsz, memory_order_relaxed);
-  if (actual_size_out) *actual_size_out = hsz;
-  return (void *)CFBridgingRetain(h);
-} }
-static void rt_alias_free_heap(void *ctx, void *raw, uint64_t heap_size) { @autoreleasepool {
-  ExecMetal *d = (__bridge ExecMetal *)ctx;
-  if (!raw) return;
-  id<MTLHeap> h = CFBridgingRelease(raw);
-  if (d && d->ledger) xnLedgerRemoveMtl(d->ledger, h);
-  if (d) {
-    uint64_t cur = atomic_load_explicit(&d->rtAliasHeapBytes, memory_order_relaxed);
-    while (cur > 0ull) {
-      uint64_t next = (cur >= heap_size) ? (cur - heap_size) : 0ull;
-      if (atomic_compare_exchange_weak_explicit(&d->rtAliasHeapBytes, &cur, next, memory_order_relaxed, memory_order_relaxed)) break;
-    }
-  }
-} }
-static void rt_alias_unref_n(__unsafe_unretained ExecMetal *d, void *raw, uint32_t dec, uint64_t done) {
-  ExecRtAliasLease *l = (ExecRtAliasLease *)raw;
-  if (!l || !dec) return;
-  uint32_t prev = atomic_fetch_sub_explicit(&l->refs, dec, memory_order_acq_rel);
-  if (prev > dec) return;
-  if (d && d->rtAliasPool) {
-    uint64_t ended = d->e ? execEnded(d->e) : 0ull;
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasRelease(d->rtAliasPool, l->heap_id, l->slot_id, done, ended);
-    atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-  }
-  xnRtAliasHeapRefRelease(l->href);
-  free(l);
-}
-typedef struct {
-  ExecMetal *d;
-  void *lease;
-  uint32_t refs;
-} RtAliasRetireCtx;
-static void rt_alias_retire_cb(void *raw) {
-  RtAliasRetireCtx *ctx = (RtAliasRetireCtx *)raw;
-  if (!ctx) return;
-  ExecMetal *d = ctx->d;
-  if (d && ctx->lease && ctx->refs) {
-    uint64_t ended = d->e ? execEnded(d->e) : 0ull;
-    rt_alias_unref_n(d, ctx->lease, ctx->refs, ended);
-  }
-  ctx->d = nil;
-  free(ctx);
-}
-static void rt_alias_maybe_log_locked(__unsafe_unretained ExecMetal *d, const char *tag, BOOL force) {
-  if (!d || !d->rtAliasPool) return;
-  if (!force && !d->rtAliasPool->cfg.enabled) return;
-  if (force && !d->rtAliasPool->cfg.enabled && d->rtAliasPool->stats.candidates == 0ull) return;
-  double now = CFAbsoluteTimeGetCurrent();
-  if (!force && (now - d->rtAliasLastLogSec) < 30.0) return;
-  d->rtAliasLastLogSec = now;
-  char line[512];
-  xnRtAliasFormatStats(d->rtAliasPool, tag, line, sizeof line);
-  fprintf(stderr, "%s\n", line);
-}
 static ExecHandle add(__unsafe_unretained ExecMetal *d, id object, id state, ExecObject o) {
   if (o.lin) atomic_fetch_add_explicit(&((ExecLinLease *)o.lin)->refs, 1u, memory_order_relaxed);
-  if (o.rt_alias) atomic_fetch_add_explicit(&((ExecRtAliasLease *)o.rt_alias)->refs, 1u, memory_order_relaxed);
   o.object = object ? (void *)CFBridgingRetain(object) : NULL; o.state = state ? (void *)CFBridgingRetain(state) : NULL; ExecHandle h = execAdd(d->e, &o);
   if (!h) {
     if (o.object) CFBridgingRelease(o.object);
     if (o.state) CFBridgingRelease(o.state);
     if (o.lin) lin_unref(d, o.lin, 0);
-    if (o.rt_alias) rt_alias_unref_n(d, o.rt_alias, 1u, 0);
   }
   else { ExecObject *slot_o = execObject(h); if (slot_o) slot_o->self_handle = h; }
   return h;
@@ -23293,7 +22480,7 @@ static id<MTLTexture> apply_row_swizzle_impl_locked(__unsafe_unretained ExecMeta
           else xnLedgerRemoveMtl(d->ledger, prev);
         }
         ledger_add_tex(d, swt);
-        execNbRowVerBegin(row_ver(d, row));   // W22-A1: msc_typeview_id reads rowSwiz
+        execNbRowVerBegin(row_ver(d, row));   // msc_typeview_id reads rowSwiz
         d->rowSwiz[row] = (void *)CFBridgingRetain(swt);
         execNbRowVerEnd(row_ver(d, row));
         d->statRowSwiz++;
@@ -23368,7 +22555,7 @@ static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, 
   made_lap(mk, &mt, XN_MK_LOCK);
   if (mk) { XN_BURST_ADD(mk, mk_n, 1); XN_BURST_ADD(mk, mk_queue, d->nPendingUpgrades); }
   if (!o->lazy) { [d->lock unlock]; return YES; }
-  // R86-2C: dropped while realTex was made (execFinish clears alive outside d->lock, then t_drop): publishing it now
+  // dropped while realTex was made (execFinish clears alive outside d->lock, then t_drop): publishing it now
   // would hang a texture nobody releases on a dead slot (reclaim_why OBJECT, a leak). t_drop takes d->lock, so under it
   // alive == 0 means t_drop ran or will, and either way this texture is not needed.
   if (!atomic_load_explicit(&o->alive, memory_order_acquire)) { [d->lock unlock]; return NO; }
@@ -23383,11 +22570,11 @@ static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, 
     realM2 = alloc_msc_m2(d, snap.type, snap.format, snap.width, snap.levels, snap.slices, snap.usage);
     [d->lock lock];
     if (!o->lazy) { [d->lock unlock]; return YES; }
-    if (!atomic_load_explicit(&o->alive, memory_order_acquire)) { [d->lock unlock]; return NO; }   // R86-2C (above)
+    if (!atomic_load_explicit(&o->alive, memory_order_acquire)) { [d->lock unlock]; return NO; }
   }
   // Cancel any pending UPGRADE_DEMAT for this texture before publishing realTex, carrying its oldTex/swizzles/views
   // so they are retired strictly AFTER GPU-ordered VIEW_PATCH_REMAT completes on the GPU stream.
-  cancel_pending_upgrade_locked(d, h, retireRes, retireViews, &cancelBytes);
+  cancel_pending_upgrade_ex_locked(d, h, retireRes, retireViews, &cancelBytes, NULL);
   made_lap(mk, &mt, XN_MK_CANCEL);
   ledger_add_tex(d, realTex);
   if (realM2) xnLedgerAddMtl(d->ledger, realM2, XN_LEDGER_TEX_STORAGE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
@@ -23480,8 +22667,7 @@ static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, 
       .mode = VIEW_PATCH_REMAT,
     };
   }
-  // CRITICAL (D6 rule 1): commit unified residency set STRICTLY BEFORE publishing new gpuResourceIDs
-  // to VIEWS[] or pending queue so any GPU wave reading the patched row sees a 100% resident texture/swizzle view.
+  // Make each view resident before publishing its resource ID.
   if (npatches) {
     (void)xnLedgerCommit(d->ledger, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
   }
@@ -23536,7 +22722,7 @@ static BOOL materialize_lazy_ex(__unsafe_unretained ExecMetal *d, ExecHandle h, 
   return YES;
 } }
 static BOOL materialize_lazy(__unsafe_unretained ExecMetal *d, ExecHandle h) { return materialize_lazy_ex(d, h, NO); }
-// R86-87A (Wave W1): pre-materialize non-demat lazy upload targets outside e->lock before up_hw2_why.
+// pre-materialize non-demat lazy upload targets outside e->lock before up_hw2_why.
 static int t_materialize_upload_targets(void *self, const ExecConvert *jobs, uint32_t n) { D; @autoreleasepool {
   if (!jobs || !n) return 1;
   int ok = 1;
@@ -23567,10 +22753,6 @@ static void retire_demat_now(DematRetireCtx *ctx) { @autoreleasepool {
     for (id<MTLAllocation> a in res) xnLedgerRemoveMtl(d->ledger, a);
     d->statLiveTexBytes = d->statLiveTexBytes >= ctx->baseBytes ? d->statLiveTexBytes - ctx->baseBytes : 0;
     [d->lock unlock];
-  }
-  if (d && ctx->rtAliasLease && ctx->rtAliasRefs) {
-    uint64_t ended = d->e ? execEnded(d->e) : 0ull;
-    rt_alias_unref_n(d, ctx->rtAliasLease, ctx->rtAliasRefs, ended);
   }
   (void)views;
   // free() does not destroy the strong fields of a heap-allocated C struct.
@@ -23621,7 +22803,7 @@ static void retire_demat_cb(void *raw) {
   atomic_thread_fence(memory_order_seq_cst);   // pairs with p2_done_note
   p2_retire_drain(d);
 }
-static void msc_tv_retire_deferred(__unsafe_unretained ExecMetal *d, NSMutableArray *views) { retire_after_p2(d, views, 0ull); }   // R86-17 (F1)
+static void msc_tv_retire_deferred(__unsafe_unretained ExecMetal *d, NSMutableArray *views) { retire_after_p2(d, views, 0ull); }
 // After every ticket queued so far, and after present p2_ev on the present queue (0: none). Nothing waits.
 static void retire_after_p2(__unsafe_unretained ExecMetal *d, NSMutableArray *views, uint64_t p2_ev) {
   if (!views.count) return;
@@ -23664,7 +22846,6 @@ static int demat_impl(Exec *e, ExecHandle h, uint32_t flags) { @autoreleasepool 
   ExecObject *o = execObject(h);
   if (!o || o->kind != EXEC_TEXTURE || o->view || (!allow_written && o->ever_written)) return 0;
   if (o->shared_lin) return 0;   // A SharedLinear texture already uses guest memory.
-  if (__atomic_load_n(&o->rt_alias, __ATOMIC_ACQUIRE) != NULL) return 0; // The alias heap owns the storage.
   if ((o->samples && o->samples != 1) || o->type > MTLTextureType3D || o->type == MTLTextureType2DMultisample) return 0;
   // A P2 (async present) that reads the texture is no ticket: p2_read_ev, stamped on the parent of a view as well.
   if (require_idle && (atomic_load_explicit(&o->last_used_ticket, memory_order_acquire) > execEnded(e) ||
@@ -23682,11 +22863,6 @@ static int demat_impl(Exec *e, ExecHandle h, uint32_t flags) { @autoreleasepool 
   }
   if (rowless_only && o->head_row != 0) {
     [d->lock unlock];
-    return 0;
-  }
-  if (atomic_load_explicit(&o->rt_live, memory_order_acquire)) {  // MC2-CUTOVER R2: a read-through entry holds its storage
-    [d->lock unlock];
-    atomic_fetch_add_explicit(&d->rtDematRefused, 1u, memory_order_relaxed);
     return 0;
   }
   // MEDIUM-1 + LOW-2: Row-bearing GPU-ordered demat requires patchViewRows kernel and single-queue ordering
@@ -23790,7 +22966,7 @@ static int demat_impl(Exec *e, ExecHandle h, uint32_t flags) { @autoreleasepool 
     if (oldM2) [retireRes addObject:oldM2];
   }
   if (oldTex) oldTexBytes = (uint64_t)[oldTex allocatedSize];
-  cancel_pending_upgrade_locked(d, h, retireRes, retireViews, &cancelBytes);
+  cancel_pending_upgrade_ex_locked(d, h, retireRes, retireViews, &cancelBytes, NULL);
   if (d->statLiveTex) d->statLiveTex--;
   d->statLazyTex++;
   d->statDematCount++;
@@ -23846,7 +23022,7 @@ static inline BOOL is_srgb_view_pair(uint32_t a, uint32_t b) {
          (a == 130u && b == 131u) || (a == 132u && b == 133u) ||
          (a == 134u && b == 135u) || (a == 152u && b == 153u);
 }
-// R86-49 ([PASS_PROF_TJ]): a global sync raised the open ticket's queue waits to every HW queue's signaled value.
+// a global sync raised the open ticket's queue waits to every HW queue's signaled value.
 static void tj_note_gsync(__unsafe_unretained ExecMetal *d, uint8_t bit) {
   ExecFrame *f = d->f;
   if (!f || d->curHw >= d->nHw) return;
@@ -24450,7 +23626,7 @@ static void flush_staged_view_patches(__unsafe_unretained ExecMetal *d, BOOL set
         if (k != d->curHw && d->hw[k] && d->hw[k]->signaled_ev > hq->need_ev[k])
           hq->need_ev[k] = d->hw[k]->signaled_ev;
       }
-      tj_note_gsync(d, 1u);   // R86-49
+      tj_note_gsync(d, 1u);
     }
     d->pendingForDisp |= kAll;
     point(d);
@@ -24468,7 +23644,7 @@ static void flush_staged_view_patches(__unsafe_unretained ExecMetal *d, BOOL set
         const ViewRowPatch q = patches[k];
         if (q.row < d->c.view_rows &&
             __atomic_load_n(&d->viewShadow[q.row].generation, __ATOMIC_ACQUIRE) == q.gen) {
-          execNbRowVerBegin(row_ver(d, q.row));   // W22-A1
+          execNbRowVerBegin(row_ver(d, q.row));
           d->viewShadow[q.row].read = q.read;
           d->viewShadow[q.row].word1 = q.word1;
           d->viewShadow[q.row].word3 = q.word3;
@@ -24538,7 +23714,7 @@ static void rows_check(__unsafe_unretained ExecMetal *d) {
   [d->lock unlock];
 }
 static void t_flush_staged_views(void *self) { D; @autoreleasepool {
-  if (d->curHw == 0u) flush_pending_tex_upgrades(d);   // the last queued conversions of a texture are in: its rows change in this ticket
+  if (d->curHw == 0u) flush_pending_tex_upgrades(d, YES);   // the last queued conversions of a texture are in: its rows change in this ticket
   flush_staged_view_patches(d, d->curHw == 0u);
   if (d->curHw == 0u) rows_check(d);
 } }
@@ -24600,7 +23776,7 @@ static BOOL zero_with_rows(const PendingTexUpgrade *up) {
   const ExecObject *o = up->kind != UPGRADE_DEMAT ? execObject(up->base_h) : NULL;
   return o && !o->by_level && o->zero_due && !o->lazy && o->object;
 }
-static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL flush_deferred) {
+static void flush_pending_tex_upgrades(__unsafe_unretained ExecMetal *d, BOOL flush_deferred) {
   if (!d || !d->f) return;
   uint64_t retire_p2_ev = 0ull;   // latest P2 that reads a base whose old storage this flush retires
   if (flush_deferred) row_changes_wake(d);
@@ -24708,7 +23884,7 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
     }
     [d->lock unlock];
     if (!nlocal) break;
-    // R2-B1: mark global publication unconditionally whenever pending texture upgrades
+    // Mark global publication unconditionally whenever pending texture upgrades
     // encode PFV copies / view-row patches (including single-HW-queue nHw == 1 default),
     // so title SIGNALs flush uncommitted global publication before firing.
     d->ticketDidGlobalSync = YES;
@@ -24733,7 +23909,7 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
       if (added_wait) {
         d->texUpgPeerWaits++;
         for (uint32_t i = 0; i < nlocal && !d->f->lvWait; i++) d->f->lvWait = local[i].level_change;
-        tj_note_gsync(d, 2u);   // R86-49
+        tj_note_gsync(d, 2u);
       } else if (skipped_wait) {
         d->texUpgPeerSkipped++;
       }
@@ -24743,7 +23919,7 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
     for (uint32_t i = 0; i < nlocal; i++) {
       if (local[i].kind == UPGRADE_PFV_COPY && local[i].oldTex && local[i].newTex) any_copy = YES;
       if (zero_with_rows(&local[i])) any_copy = YES;
-      if (local[i].was_shared_lin || local[i].rtAliasLease != NULL) any_alias_upg = YES;
+      if (local[i].was_shared_lin) any_alias_upg = YES;
     }
     if (any_copy) {
       places_fresh_now(d);
@@ -24809,18 +23985,6 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
       retireBytes += local[i].extraBytes;
       if (extraRes.count) [retireRes addObjectsFromArray:extraRes];
       if (extraViews.count) [retireViews addObjectsFromArray:extraViews];
-      if (local[i].rtAliasLease && local[i].rtAliasRefs) {
-        RtAliasRetireCtx *rctx = calloc(1, sizeof *rctx);
-        if (rctx) {
-          rctx->d = d;
-          rctx->lease = local[i].rtAliasLease;
-          rctx->refs = local[i].rtAliasRefs;
-          execDeferAfterQueued(d->e, rt_alias_retire_cb, rctx);
-        } else {
-          uint64_t comm_u = atomic_load_explicit(&d->committedTicket, memory_order_acquire);
-          rt_alias_unref_n(d, local[i].rtAliasLease, local[i].rtAliasRefs, comm_u + 1u);
-        }
-      }
       (void)newTex;
     }
     // GPU-ordered VIEWS[] row patching: runs strictly AFTER prior tickets (and any copyFromTexture),
@@ -24864,7 +24028,7 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
             const ViewRowPatch q = dst[k];
             if (q.row < d->c.view_rows &&
                 __atomic_load_n(&d->viewShadow[q.row].generation, __ATOMIC_ACQUIRE) == q.gen) {
-              execNbRowVerBegin(row_ver(d, q.row));   // W22-A1
+              execNbRowVerBegin(row_ver(d, q.row));
               if (q.mode == 0u) {
                 if ((d->viewShadow[q.row].levels & 0x80000000u) == 0u) {
                   d->viewShadow[q.row].read = q.read;
@@ -24913,7 +24077,6 @@ static void flush_pending_tex_upgrades_ex(__unsafe_unretained ExecMetal *d, BOOL
   }
   flush_staged_view_patches(d, settle);
 }
-static void flush_pending_tex_upgrades(__unsafe_unretained ExecMetal *d) { flush_pending_tex_upgrades_ex(d, YES); }
 // ---- textures that hold the levels from the first needed one on (xn_tex_levels.h) ----
 // On the list it belongs on, if what it holds is not what is needed. With the lock held.
 static void level_list_locked(__unsafe_unretained ExecMetal *d, ExecObject *o) {
@@ -24968,7 +24131,7 @@ static void levels_zero(__unsafe_unretained ExecMetal *d, id<MTL4ComputeCommandE
 // zeroes what came, changes the rows, and lets the old texture go behind all work that is queued by then. The executor's thread.
 // lease: if it still lies in that place, it is made anew in any case, to lie in another one; then it need not be by_level.
 static BOOL can_move_locked(__unsafe_unretained ExecMetal *d, const ExecObject *o, ExecHandle h, uint64_t lease) {
-  if (!o->placed || o->view || o->zero_due || o->msc_m2 || o->shared_lin || o->rt_alias || atomic_load(&o->rt_live) || has_pending_upgrade_locked(d, h) ||
+  if (!o->placed || o->view || o->zero_due || o->msc_m2 || o->shared_lin || has_pending_upgrade_locked(d, h) ||
       xnPlacesLease((__bridge id<MTLTexture>)o->object) != lease) return NO;
   for (uint32_t r = o->head_row; r && r < d->c.view_rows; r = d->rowMeta[r].next_row) if (d->rowMeta[r].write_h) return NO;
   return YES;
@@ -25149,7 +24312,7 @@ static BOOL level_need(__unsafe_unretained ExecMetal *d, ExecHandle h, uint32_t 
 }
 // The same for conversions, once for each texture with the finest level they bring: a level that is only named stays away until its
 // own conversions, or its rows would show it empty. fit NO: only says how many textures have to be made anew;
-// one without storage gets it all the same (R86-87A). The executor's thread.
+// one without storage gets it all the same. The executor's thread.
 static uint32_t levels_need(__unsafe_unretained ExecMetal *d, const ExecConvert *j, uint32_t n, BOOL fit) {
   uint32_t many = 0;
   ExecHandle last = 0;
@@ -25206,7 +24369,7 @@ static void levels_ready(__unsafe_unretained ExecMetal *d, ExecHandle h, uint32_
   if (!o || !o->placed) return;
   (void)level_need(d, h, level);
   if (__atomic_load_n(&o->lazy, __ATOMIC_ACQUIRE)) (void)materialize_lazy_ex(d, h, NO);
-  flush_pending_tex_upgrades(d);
+  flush_pending_tex_upgrades(d, YES);
   places_fresh_now(d);
   if (levels_zero_due(d, o)) { d->pendingForGeom |= kWorkNoAs; d->pendingForFrag |= kWorkNoAs; d->pendingForDisp |= kWorkNoAs; d->pendingForBlit |= kWorkNoAs; point(d); }
 }
@@ -25230,7 +24393,7 @@ static void places_move(__unsafe_unretained ExecMetal *d) {
   const uint64_t f = d->moveEvery ? ++d->moveFrame : xnProf3dFrame();
   if (f == d->moveFrame && !d->moveEvery) return;
   d->moveFrame = f;
-  if (!f || !__atomic_load_n(&g_xn_places_move, __ATOMIC_RELAXED)) return;
+  if (!f) return;
   XnPlaceMove m[MOST];
   const uint32_t n = [d->places movable:m max:MOST bytes:BYTES now:f];
   if (!n) return;
@@ -25332,78 +24495,19 @@ retry_upgrade:;
       }
       vh = next_vh;
     }
-    memo_usage_bump(d);   // W22-A1: after the usage writes
+    memo_usage_bump(d);   // after the usage writes
     [d->lock unlock];
     return YES;
   }
   desc = *bo;
   desc.usage = desc.usage | (uint32_t)add_usage;
   if (t_plain_ask) desc.plain = t_plain_ask == 1u;
-  desc.shared_lin = 0; desc.lin = NULL;   // R86-63D: alloc_real_tex makes a private texture either way
-  void *snapRta = __atomic_load_n(&bo->rt_alias, __ATOMIC_ACQUIRE);
-  const uint64_t snapHeapId = snapRta ? ((ExecRtAliasLease *)snapRta)->heap_id : 0ull;
-  const uint32_t snapSlotId = snapRta ? ((ExecRtAliasLease *)snapRta)->slot_id : 0u;
-  const BOOL snapNeedsCopy = (atomic_load_explicit(&bo->last_used_ticket, memory_order_acquire) != 0 ||
-                              bo->ever_written != 0 || bo->head_row != 0 || bo->shared_lin != 0 ||
-                              has_pending_upgrade_locked(d, parent));
-  desc.rt_alias = NULL;
+  desc.shared_lin = 0; desc.lin = NULL;   // alloc_real_tex makes a private texture either way
   snapObj = bo->object;
   snapUsage = desc.usage;
   [d->lock unlock];
 
-  // Wave W11: Keep rt_alias textures inside the placement-heap pool on usage upgrade (in-place same offset
-  // when virgin/!needs_copy, or strictly non-overlapping relocation when GPU-used/needs_copy).
-  id<MTLTexture> newTex = nil;
-  ExecRtAliasLease *newRtaLease = NULL;
-  XnRtAliasPlacement upgPl;
-  memset(&upgPl, 0, sizeof upgPl);
-  if (snapHeapId && snapSlotId && d->rtAliasPool && d->rtAliasPool->cfg.enabled &&
-      desc.samples <= 1u && desc.type != MTLTextureType1D && desc.type != MTLTextureType1DArray) {
-    MTLTextureDescriptor *td = make_real_tex_desc(d, &desc);
-    MTLSizeAndAlign sa = [d->device heapTextureSizeAndAlignWithDescriptor:td];
-    if (sa.size > 0 && sa.align > 0 && xnRtAliasIsPow2((uint64_t)sa.align)) {
-      const uint32_t compat_class = ((uint32_t)td.storageMode & 0xFu) |
-                                    (((uint32_t)td.hazardTrackingMode & 0xFu) << 4) |
-                                    (((uint32_t)td.cpuCacheMode & 0xFu) << 8);
-      uint64_t ended_u = d->e ? execEnded(d->e) : 0ull;
-      os_unfair_lock_lock(&d->rtAliasLock);
-      int pl_ok = xnRtAliasUpgradeSlot(d->rtAliasPool, snapHeapId, snapSlotId,
-                                       (uint64_t)sa.size, (uint64_t)sa.align, compat_class,
-                                       snapNeedsCopy ? 0 : 1, ended_u, &upgPl);
-      id<MTLHeap> heap = (pl_ok && upgPl.mtl_heap) ? (__bridge id<MTLHeap>)upgPl.mtl_heap : nil;
-      if (pl_ok) {
-        if (upgPl.heap_ref) xnRtAliasHeapRefRetain(upgPl.heap_ref);
-        atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-        atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-        if (upgPl.became_shared) atomic_fetch_add_explicit(&d->rtAliasShareGen, 1ull, memory_order_release);
-      }
-      os_unfair_lock_unlock(&d->rtAliasLock);
-      if (pl_ok && heap && heap.type == MTLHeapTypePlacement &&
-          (upgPl.offset % (uint64_t)sa.align) == 0ull && upgPl.offset + (uint64_t)sa.size <= (uint64_t)heap.size) {
-        newTex = [heap newTextureWithDescriptor:td offset:(NSUInteger)upgPl.offset];
-        if (newTex) {
-          newRtaLease = (ExecRtAliasLease *)calloc(1, sizeof *newRtaLease);
-          if (newRtaLease) {
-            newRtaLease->heap_id = upgPl.heap_id;
-            newRtaLease->slot_id = upgPl.slot_id;
-            newRtaLease->href = upgPl.heap_ref;
-          } else {
-            newTex = nil;
-          }
-        }
-      }
-      if (pl_ok && !newRtaLease) {
-        xnRtAliasHeapRefRelease(upgPl.heap_ref);
-        os_unfair_lock_lock(&d->rtAliasLock);
-        xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-        atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-        atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-        os_unfair_lock_unlock(&d->rtAliasLock);
-        memset(&upgPl, 0, sizeof upgPl);
-      }
-    }
-  }
-  if (!newTex) newTex = alloc_real_tex(d, &desc);
+  id<MTLTexture> newTex = alloc_real_tex(d, &desc);
   if (!newTex) return NO;
   id<MTLTexture> newM2 = alloc_msc_m2(d, desc.type, desc.format, desc.width, desc.levels, desc.slices, desc.usage);
   typedef struct { ExecObject *vo; void *newView; } ViewSwap;
@@ -25419,28 +24523,10 @@ retry_upgrade:;
   [d->lock lock];
   if (!atomic_load_explicit(&bo->alive, memory_order_acquire)) {
     [d->lock unlock];
-    if (newRtaLease) {
-      xnRtAliasHeapRefRelease(newRtaLease->href);
-      free(newRtaLease);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
     return NO;
   }
   if (tex_is_so(bo, add_usage, to_private)) {
     [d->lock unlock];
-    if (newRtaLease) {
-      xnRtAliasHeapRefRelease(newRtaLease->href);
-      free(newRtaLease);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
     return YES;
   }
   oldU = bo->usage;   // before this upgrade
@@ -25455,38 +24541,13 @@ retry_upgrade:;
       }
       vh = next_vh;
     }
-    memo_usage_bump(d);   // W22-A1: after the usage writes
+    memo_usage_bump(d);   // after the usage writes
     [d->lock unlock];
-    if (newRtaLease) {
-      xnRtAliasHeapRefRelease(newRtaLease->href);
-      free(newRtaLease);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
     return YES;
   }
-  // M3 / Wave W11: If bo->object, bo->rt_alias, or bo->usage changed while unlocked, OR if an overlapping
-  // in-place upgrade slot became GPU-used (needs_copy) while unlocked, cancel and retry cleanly.
-  const BOOL realNeedsCopyNow = (atomic_load_explicit(&bo->last_used_ticket, memory_order_acquire) != 0 ||
-                                 bo->ever_written != 0 || bo->head_row != 0 || bo->shared_lin != 0 ||
-                                 has_pending_upgrade_locked(d, parent));
-  if (bo->object != snapObj || (bo->usage & ~snapUsage) != 0u ||
-      __atomic_load_n(&bo->rt_alias, __ATOMIC_ACQUIRE) != snapRta ||
-      (newRtaLease && upgPl.overlaps_old && realNeedsCopyNow)) {
+  if (bo->object != snapObj || (bo->usage & ~snapUsage) != 0u) {
     [d->lock unlock];
     newTex = nil;
-    if (newRtaLease) {
-      xnRtAliasHeapRefRelease(newRtaLease->href);
-      free(newRtaLease);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
     if (++retries < 4) goto retry_upgrade;
     return NO;
   }
@@ -25516,24 +24577,7 @@ retry_upgrade:;
     [d->lock unlock];
     for (uint32_t i = 0; i < nswaps; i++) CFBridgingRelease(swaps[i].newView);
     if (swaps != swaps_s) free(swaps);
-    if (newRtaLease) {
-      xnRtAliasHeapRefRelease(newRtaLease->href);
-      free(newRtaLease);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelUpgrade(d->rtAliasPool, upgPl.heap_id, upgPl.slot_id);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
     return NO;
-  }
-  {  // MC2-CUTOVER R2 detect-and-seal: a read-through entry holds a view of the old storage and would read it from now on
-    const uint32_t live = atomic_load_explicit(&bo->rt_live, memory_order_acquire);
-    if (live) {
-      atomic_fetch_add_explicit(&d->rtSwapLive, 1u, memory_order_relaxed);
-      execFault(d->e, "rt-swap-live", "usage upgrade (+0x%lx) of texture %u under %u live read-through entries: the entries keep the old storage",
-                (unsigned long)add_usage, parent, live);
-    }
   }
   id<MTLTexture> oldTex = (id<MTLTexture>)CFBridgingRelease(bo->object);
   id<MTLTexture> prevObjTex = oldTex;
@@ -25554,7 +24598,7 @@ retry_upgrade:;
   if (bo->placed && !needs_copy) bo->zero_due = 1;   // nothing goes over from the old storage
   const uint8_t was_sl = bo->shared_lin ? 1u : 0u;
   if (bo->shared_lin) {
-    // R86-63D: the shared texture is guest memory: always copied (above), and its bytes were never counted in
+    // the shared texture is guest memory: always copied (above), and its bytes were never counted in
     // statLiveTexBytes, which the pending upgrade's retirement subtracts.
     if (prevObjTex) d->statLiveTexBytes += (uint64_t)[prevObjTex allocatedSize];
     __atomic_store_n(&bo->shared_lin, 0u, __ATOMIC_RELEASE);
@@ -25566,33 +24610,8 @@ retry_upgrade:;
     }
     if (to_private) SL_INC(d, EXEC_SL_TO_PRIVATE);
   }
-  void *detached_rta = __atomic_load_n(&bo->rt_alias, __ATOMIC_ACQUIRE);
-  const BOOL did_detach_rta = (detached_rta != NULL && newRtaLease == NULL);
-  uint32_t detached_rta_refs = 0u;
-  if (detached_rta) {
-    // Wave W10-2 / W11: prevObjTex lived inside a placement heap (0 bytes in statLiveTexBytes), while retire_demat_cb
-    // subtracts [prevObjTex allocatedSize]; compensate identically to shared_lin above.
-    if (prevObjTex) d->statLiveTexBytes += (uint64_t)[prevObjTex allocatedSize];
-    detached_rta_refs = 1u;
-  }
-  // 2. Commit newTex and all pre-created child views atomically under d->lock.
-  if (newRtaLease) {
-    atomic_store_explicit(&newRtaLease->refs, 1u, memory_order_relaxed);
-    __atomic_store_n(&bo->rt_alias, newRtaLease, __ATOMIC_RELEASE);
-    xnLedgerTrackMtl(d->ledger, newTex, XN_LEDGER_TEX_STORAGE, 0, (uintptr_t)d);
-    if (detached_rta && d->rtAliasPool) {
-      ExecRtAliasLease *oldL = (ExecRtAliasLease *)detached_rta;
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCommitUpgrade(d->rtAliasPool, oldL->heap_id, oldL->slot_id, upgPl.overlaps_old);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
-  } else {
-    if (detached_rta) __atomic_store_n(&bo->rt_alias, NULL, __ATOMIC_RELEASE);
-    ledger_add_tex(d, newTex);
-    d->statLiveTexBytes += (uint64_t)[newTex allocatedSize];
-  }
+  ledger_add_tex(d, newTex);
+  d->statLiveTexBytes += (uint64_t)[newTex allocatedSize];
   if (newM2) xnLedgerAddMtl(d->ledger, newM2, XN_LEDGER_TEX_STORAGE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
   usage_put(&bo->usage, (uint32_t)add_usage);
   if (t_plain_ask) bo->plain = desc.plain;
@@ -25602,26 +24621,14 @@ retry_upgrade:;
     if (oldM2) [retireRes addObject:oldM2];
   }
   bo->msc_m2 = newM2 ? (void *)CFBridgingRetain(newM2) : NULL;
-  memo_usage_bump(d);   // W22-A1: after bo's usage write
+  memo_usage_bump(d);   // after bo's usage write
   for (uint32_t i = 0; i < nswaps; i++) {
     ExecObject *vo = swaps[i].vo;
     usage_put(&vo->usage, (uint32_t)add_usage);
-    if (detached_rta && __atomic_load_n(&vo->rt_alias, __ATOMIC_ACQUIRE) == detached_rta) {
-      detached_rta_refs++;
-      if (newRtaLease) {
-        atomic_fetch_add_explicit(&newRtaLease->refs, 1u, memory_order_relaxed);
-        __atomic_store_n(&vo->rt_alias, newRtaLease, __ATOMIC_RELEASE);
-      } else {
-        __atomic_store_n(&vo->rt_alias, NULL, __ATOMIC_RELEASE);
-      }
-    } else if (newRtaLease) {
-      atomic_fetch_add_explicit(&newRtaLease->refs, 1u, memory_order_relaxed);
-      __atomic_store_n(&vo->rt_alias, newRtaLease, __ATOMIC_RELEASE);
-    }
     id oldV = CFBridgingRelease(vo->object);
     if (oldV) [retireViews addObject:oldV];
     vo->object = swaps[i].newView;
-    // W22-A3 (P2-b): after BOTH of the view's writes (usage and object): a binder that sampled usageEpoch before the
+    // after BOTH of the view's writes (usage and object): a binder that sampled usageEpoch before the
     // bump may have read the old object, so a store across the swap must never match.
     memo_usage_bump(d);
   }
@@ -25658,14 +24665,12 @@ retry_upgrade:;
       .mode = VIEW_PATCH_REMAT
     };
   }
-  // D6 rule 1: commit unified residency set STRICTLY BEFORE publishing new gpuResourceIDs to live VIEWS[] or pending copy queue.
+  // Make new resources resident before queuing copies or updating live views.
   if (npatches || needs_copy) {
     (void)xnLedgerCommit(d->ledger, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
   }
   if (needs_copy || had_pending_remat) {
-    // CRITICAL: Do NOT mutate live VIEWS[] on CPU before copyFromTexture:oldTex toTexture:newTex runs on GPU!
-    // Hand patches + old swizzles/views to PendingTexUpgrade so flush_pending_tex_upgrades copies oldTex->newTex
-    // and runs patch_view_rows strictly in GPU order, then retires oldTex/oldSwiz/oldViews after that ticket.
+    // Queue the copy before patching live views and keep the old resources until the ticket ends.
     ViewRowPatch *heap_patches = NULL;
     if (npatches > 0) {
       if (patches != patches_s) {
@@ -25694,11 +24699,7 @@ retry_upgrade:;
       .extraBytes = cancelBytes,
       .patches = heap_patches,
       .npatches = npatches,
-      .rtAliasLease = detached_rta,
-      .rtAliasRefs = detached_rta_refs,
     });
-    detached_rta = NULL;
-    detached_rta_refs = 0u;
     [retireRes removeAllObjects];
     [retireViews removeAllObjects];
   } else {
@@ -25713,25 +24714,15 @@ retry_upgrade:;
     }
   }
   [d->lock unlock];
-  if (did_detach_rta && d->rtAliasPool) {
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasNoteUpgradeDetach(d->rtAliasPool);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-  }
   if (patches != patches_s) free(patches);
-  if (retireRes.count || retireViews.count || (detached_rta && detached_rta_refs)) {
+  if (retireRes.count || retireViews.count) {
     DematRetireCtx *ctx = calloc(1, sizeof *ctx);
     if (ctx) {
       ctx->d = d;
       ctx->retireRes = retireRes.count ? (void *)CFBridgingRetain(retireRes) : NULL;
       ctx->retireViews = retireViews.count ? (void *)CFBridgingRetain(retireViews) : NULL;
       ctx->baseBytes = retireBytes;
-      ctx->rtAliasLease = detached_rta;
-      ctx->rtAliasRefs = detached_rta_refs;
       execDeferAfterQueued(d->e, retire_demat_cb, ctx);
-    } else if (detached_rta && detached_rta_refs) {
-      uint64_t comm_u = atomic_load_explicit(&d->committedTicket, memory_order_acquire);
-      rt_alias_unref_n(d, detached_rta, detached_rta_refs, comm_u + 1u);
     }
   }
   return YES;
@@ -26037,150 +25028,7 @@ ExecHandle execTexture(Exec *e, const ExecTextureDesc *x) { @autoreleasepool {
   [d->lock lock]; d->statLiveTex++; d->statLiveTexBytes += (uint64_t)[m allocatedSize]; [d->lock unlock];
   return h;
 } }
-// Wave W10-2 (XNATIVE_RT_ALIAS_SHARE): placed RT/DS texture backed by guest [va, va + guest_bytes).
-// Packs textures with overlapping guest physical pages into shared MTLHeapTypePlacement heaps; falls back cleanly
-// to execTexture() on any disable, skip, unbacked range, overflow, or Metal refusal.
-static inline int rta_is_depth_format(uint32_t fmt) {
-  return fmt == MTLPixelFormatDepth16Unorm || fmt == MTLPixelFormatDepth32Float ||
-         fmt == MTLPixelFormatStencil8 || fmt == MTLPixelFormatDepth32Float_Stencil8 ||
-         fmt == MTLPixelFormatX32_Stencil8;
-}
-ExecHandle execTexturePlaced(Exec *e, const ExecTextureDesc *x, uint64_t va, uint64_t guest_bytes, uint32_t d3d_flags) { @autoreleasepool {
-  if (!e || !x) return 0;
-  ExecMetal *d = of(e);
-  if (!d || !d->rtAliasPool || !d->rtAliasPool->cfg.enabled || !d->mem || !va || !guest_bytes) {
-    return execTexture(e, x);
-  }
-  uint32_t sc = x->samples ? x->samples : 1u;
-  if (!x->width || !x->height || !x->levels || (sc != 1u && sc != 2u && sc != 4u && sc != 8u) ||
-      x->type > MTLTextureType2DMultisampleArray ||
-      x->type == MTLTextureType1D || x->type == MTLTextureType1DArray) {
-    return execTexture(e, x);
-  }
-  BOOL cube = x->type == MTLTextureTypeCube || x->type == MTLTextureTypeCubeArray;
-  BOOL array = x->type == MTLTextureType2DArray || x->type == MTLTextureType1DArray ||
-               x->type == MTLTextureTypeCubeArray || x->type == MTLTextureType2DMultisampleArray;
-  uint32_t slices = x->slices ? x->slices : 1u;
-  if ((cube && slices % 6u) || (!array && !cube && slices != 1u)) return 0;
-
-  MTLTextureDescriptor *t = [MTLTextureDescriptor new];
-  t.textureType = (MTLTextureType)x->type;
-  t.pixelFormat = backingFormat(x->format, x->usage);
-  t.width = x->width;
-  t.height = x->height;
-  t.depth = (x->type == MTLTextureType3D && x->depth) ? x->depth : 1u;
-  t.mipmapLevelCount = (sc > 1u) ? 1u : x->levels;
-  t.arrayLength = cube ? (slices / 6u) : slices;
-  t.sampleCount = sc;
-  MTLTextureUsage u = (MTLTextureUsage)x->usage;
-  if (sc > 1u) u &= ~(MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView | MTLTextureUsageShaderAtomic);
-  if ((u & MTLTextureUsageShaderAtomic) &&
-      !xnTexAllowsShaderAtomic((uint32_t)t.pixelFormat, x->type, sc, d->atomic64Ok, 0))
-    u &= ~MTLTextureUsageShaderAtomic;
-  t.usage = u;
-  t.storageMode = MTLStorageModePrivate;
-  t.cpuCacheMode = MTLCPUCacheModeDefaultCache;
-  t.hazardTrackingMode = MTLHazardTrackingModeUntracked;
-
-  MTLSizeAndAlign sa = [d->device heapTextureSizeAndAlignWithDescriptor:t];
-  if (sa.size == 0 || sa.align == 0 || !xnRtAliasIsPow2((uint64_t)sa.align)) {
-    return execTexture(e, x);
-  }
-  // Compat class: Private + Untracked + DefaultCache + DefaultCompression (isolated from any other mode).
-  const uint32_t compat_class = ((uint32_t)t.storageMode & 0xFu) |
-                                (((uint32_t)t.hazardTrackingMode & 0xFu) << 4) |
-                                (((uint32_t)t.cpuCacheMode & 0xFu) << 8);
-  XnRtAliasTexInfo ti = {
-    .va = va, .guest_bytes = guest_bytes,
-    .metal_size = (uint64_t)sa.size, .metal_align = (uint64_t)sa.align,
-    .width = x->width, .height = x->height, .depth = (uint32_t)t.depth,
-    .levels = (uint32_t)t.mipmapLevelCount, .slices = slices, .samples = sc,
-    .format = x->format, .type = x->type, .usage = (uint32_t)u,
-    .d3d_flags = d3d_flags, .compat_class = compat_class,
-    .is_depth = (uint8_t)(rta_is_depth_format((uint32_t)t.pixelFormat) || ((d3d_flags & 2u) != 0u)),
-    .is_shared_lin = 0u,
-  };
-  uint32_t fb_why = 0u;
-  if (!xnRtAliasEligible(&d->rtAliasPool->cfg, &ti, &fb_why)) {
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasNoteExternalFallback(d->rtAliasPool, fb_why);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-    return execTexture(e, x);
-  }
-  uint64_t raw_runs[XN_RT_ALIAS_MAX_RUNS][2];
-  uint32_t nruns = 0u;
-  uint32_t mrc = memPhysRuns(d->mem, va, guest_bytes, raw_runs, XN_RT_ALIAS_MAX_RUNS, &nruns);
-  if (mrc != MEM_PHYS_RUNS_OK || nruns == 0u) {
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasNoteExternalFallback(d->rtAliasPool, (mrc == MEM_PHYS_RUNS_OVERFLOW) ? XN_RTA_FB_RUNS_OVERFLOW : XN_RTA_FB_UNBACKED);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-    return execTexture(e, x);
-  }
-  XnRtAliasRun runs[XN_RT_ALIAS_MAX_RUNS];
-  for (uint32_t i = 0u; i < nruns; ++i) { runs[i].lo = raw_runs[i][0]; runs[i].hi = raw_runs[i][1]; }
-
-  XnRtAliasPlacement pl;
-  uint64_t ended = d->e ? execEnded(d->e) : 0ull;
-  os_unfair_lock_lock(&d->rtAliasLock);
-  int ok = xnRtAliasPlace(d->rtAliasPool, &ti, runs, nruns, ended, &pl);
-  id<MTLHeap> heap = (ok && pl.mtl_heap) ? (__bridge id<MTLHeap>)pl.mtl_heap : nil;
-  if (ok) {
-    if (pl.heap_ref) xnRtAliasHeapRefRetain(pl.heap_ref);
-    atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-    if (pl.became_shared) atomic_fetch_add_explicit(&d->rtAliasShareGen, 1ull, memory_order_release);
-    rt_alias_maybe_log_locked(d, "hb", NO);
-  }
-  os_unfair_lock_unlock(&d->rtAliasLock);
-  if (!ok || !heap || heap.type != MTLHeapTypePlacement ||
-      (pl.offset % (uint64_t)sa.align) != 0ull || pl.offset + (uint64_t)sa.size > (uint64_t)heap.size) {
-    if (ok) {
-      xnRtAliasHeapRefRelease(pl.heap_ref);
-      os_unfair_lock_lock(&d->rtAliasLock);
-      xnRtAliasCancelPlacement(d->rtAliasPool, pl.heap_id, pl.slot_id, pl.reused_heap);
-      atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-      atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-      os_unfair_lock_unlock(&d->rtAliasLock);
-    }
-    return execTexture(e, x);
-  }
-  id<MTLTexture> m = [heap newTextureWithDescriptor:t offset:(NSUInteger)pl.offset];
-  if (!m) {
-    xnRtAliasHeapRefRelease(pl.heap_ref);
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasCancelPlacement(d->rtAliasPool, pl.heap_id, pl.slot_id, pl.reused_heap);
-    atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-    return execTexture(e, x);
-  }
-  ExecRtAliasLease *lease = (ExecRtAliasLease *)calloc(1, sizeof *lease);
-  if (!lease) {
-    m = nil;
-    xnRtAliasHeapRefRelease(pl.heap_ref);
-    os_unfair_lock_lock(&d->rtAliasLock);
-    xnRtAliasCancelPlacement(d->rtAliasPool, pl.heap_id, pl.slot_id, pl.reused_heap);
-    atomic_store_explicit(&d->rtAliasLiveHeaps, (uint32_t)d->rtAliasPool->stats.live_heaps, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, (uint32_t)d->rtAliasPool->stats.shared_heaps, memory_order_relaxed);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-    return execTexture(e, x);
-  }
-  lease->heap_id = pl.heap_id;
-  lease->slot_id = pl.slot_id;
-  lease->href = pl.heap_ref;
-  ExecHandle h = add(d, m, nil, (ExecObject){
-    .kind = EXEC_TEXTURE, .format = x->format, .type = x->type,
-    .width = x->width, .height = x->height, .depth = (uint32_t)t.depth,
-    .levels = (uint32_t)t.mipmapLevelCount, .slices = slices, .samples = sc,
-    .usage = (uint32_t)u, .rt_alias = lease
-  });
-  if (!h) return 0; // add() already called rt_alias_unref_n on failure
-  // Residency: the backing MTLHeap is resident & committed in d->ledger; track texture with 0 bytes (no double count).
-  xnLedgerTrackMtl(d->ledger, m, XN_LEDGER_TEX_STORAGE, 0, (uintptr_t)d);
-  [d->lock lock]; d->statLiveTex++; [d->lock unlock];
-  return h;
-} }
-// R86-63D: the usage a SharedLinear texture of Metal format fmt gets up front (0: not a SharedLinear format). Only
+// the usage a SharedLinear texture of Metal format fmt gets up front (0: not a SharedLinear format). Only
 // ordinary colour formats Apple-family GPUs read, write, render to and filter ("All" in the feature-set tables; the
 // 16-bit packed, sRGB, compressed, depth / stencil and RGB9E5 formats are not here), PixelFormatView for typed views,
 // and ShaderAtomic only on R32Uint / R32Sint (the only 32-bit linear-texture atomic formats; RG32Uint 64-bit
@@ -26261,7 +25109,7 @@ ExecHandle execTextureShared(Exec *e, const ExecTextureDesc *x, uint64_t va, uin
   *rej = 0;
   return h;
 } }
-// R86-63D: the SharedLinear -> PrivateTwin swap the coherence asked for (a remapped page, xn_coh_sl_take_detached).
+// the SharedLinear -> PrivateTwin swap the coherence asked for (a remapped page, xn_coh_sl_take_detached).
 int execTextureSharedDetach(Exec *e, ExecHandle h) {
   if (!e || !h) return 0;
   ExecMetal *d = of(e);
@@ -26311,14 +25159,14 @@ ExecHandle execTextureViewTyped(Exec *e, ExecHandle of_, uint32_t format, uint32
     if (format != po->format && !srgb_pair && !(po->usage & MTLTextureUsagePixelFormatView) && po->samples <= 1) {
       __atomic_fetch_or(&po->usage, MTLTextureUsagePixelFormatView, __ATOMIC_RELEASE);
       if (o != po) __atomic_fetch_or(&o->usage, MTLTextureUsagePixelFormatView, __ATOMIC_RELEASE);
-      memo_usage_bump(d);   // W22-A1: after the usage writes
+      memo_usage_bump(d);   // after the usage writes
     }
     ExecObject v = *o; v.alive = 0; v.unfilled_left = NULL; v.covers = NULL; v.left = NULL; v.unfilled = 0; v.shrunk_bytes = 0; v.gap_since = 0; v.format = format; v.type = want;
     v.width = at(o->width, level); v.height = at(o->height, level); v.depth = at(o->depth, level);
     v.levels = levels; v.slices = slices; v.view = 1;
     v.lazy = 1; v.parent = parent; v.base_level = base_level; v.base_slice = base_slice;
     v.head_row = 0; v.head_view = 0; v.prev_view = 0; v.next_view = 0;
-    v.msc_m2 = NULL; v.rt_alias = NULL;
+    v.msc_m2 = NULL;
     v.object = NULL;
     ExecHandle vh = add(d, nil, nil, v);
     if (vh) link_view_locked(vh, parent);
@@ -26340,7 +25188,7 @@ ExecHandle execTextureViewTyped(Exec *e, ExecHandle of_, uint32_t format, uint32
       v.levels = levels; v.slices = slices; v.view = 1;
       v.lazy = 1; v.parent = parent; v.base_level = base_level; v.base_slice = base_slice;
       v.head_row = 0; v.head_view = 0; v.prev_view = 0; v.next_view = 0;
-      v.msc_m2 = NULL; v.rt_alias = NULL;
+      v.msc_m2 = NULL;
       v.object = NULL;
       ExecHandle vh = add(d, nil, nil, v);
       if (vh) link_view_locked(vh, parent);
@@ -26387,7 +25235,7 @@ ExecHandle execTextureViewTyped(Exec *e, ExecHandle of_, uint32_t format, uint32
     v.levels = levels; v.slices = slices; v.view = 1;
     v.lazy = 1; v.parent = parent; v.base_level = base_level; v.base_slice = base_slice;
     v.head_row = 0; v.head_view = 0; v.prev_view = 0; v.next_view = 0;
-    v.msc_m2 = NULL; v.rt_alias = NULL;
+    v.msc_m2 = NULL;
     v.object = NULL;
     ExecHandle vh = add(d, nil, nil, v);
     if (vh) link_view_locked(vh, parent);
@@ -26433,7 +25281,7 @@ void execWireShader(Exec *e, const void *lib, size_t bytes, uint64_t plan) {
 int execHasPackedShader(Exec *e, uint64_t guest_hash) { @autoreleasepool {
   return [of(e)->shaderPack containsGuest:guest_hash];
 }}
-// R86-28 / R86-55: render pack stages are baked into base->object, so a class spec that specialises a packed stage
+// render pack stages are baked into base->object, so a class spec that specialises a packed stage
 // would shadow it. Returns the per-stage keep mask (bit 0 = MS/VS or CS, bit 1 = PS): the caller keeps those stages as
 // base's own (the pack re-applies to them on the spec) and specialises only the others. A compute pack row may cover
 // one dispatch mode only (every gold105 CS row does); that spec still serves the other mode, and dispatch() gates it
@@ -26451,7 +25299,7 @@ unsigned execPackClassSpecKeepMask(Exec *e, ExecHandle base, int is_compute) {
       p0 = packed->anyIndirect && !packed->grid[0];
     }
   }
-  const unsigned keep = xnPackSpecKeepMask(d->shaderPack != nil, d->packPreferSpec, p0, p1);
+  const unsigned keep = xnPackSpecKeepMask(d->shaderPack != nil, p0, p1);
   const unsigned all = is_compute ? 1u : 3u;
   if (keep == all) atomic_fetch_add_explicit(&d->packSkippedSpecReq, 1u, memory_order_relaxed);
   else if (keep) atomic_fetch_add_explicit(&d->packHybridSpecReq, 1u, memory_order_relaxed);
@@ -26463,19 +25311,19 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   if (out_outcome) *out_outcome = EXEC_PIPE_OUTCOME_FAIL;
   ExecMetal *d = of(e); why[0] = 0;
 #define NO_(...) do { snprintf(why, 160, __VA_ARGS__); return 0; } while (0)
-  ExecObject o = {.kind = x->compute_lib ? EXEC_PIPE_COMPUTE : EXEC_PIPE_GRAPHICS, .mesh = x->mesh, .depth_write = x->depth[0] && x->depth[1], .depth_test = x->depth[0] != 0, .depth_func = x->depth[0] ? x->depth[2] : 7u, .stencil_test = x->depth[3] != 0, .targets = x->targets, .strip_cut = x->strip_cut, .wave_split = x->wave_split > 1u ? x->wave_split : 1u};
+  ExecObject o = {.kind = x->compute_lib ? EXEC_PIPE_COMPUTE : EXEC_PIPE_GRAPHICS, .mesh = x->mesh, .depth_write = x->depth[0] && x->depth[1], .depth_test = x->depth[0] != 0, .stencil_test = x->depth[3] != 0, .targets = x->targets, .strip_cut = x->strip_cut, .wave_split = x->wave_split > 1u ? x->wave_split : 1u};
   for (int k = 0; k < 3; k++) {
     o.group[k] = x->group[k] ? x->group[k] : 1;
     o.guest_group[k] = x->guest_group[k] ? x->guest_group[k] : o.group[k];
   }
-  o.plain_state = o.kind == EXEC_PIPE_GRAPHICS ? plainState(x) : 0u; BOOL keeps = x->stencil_front[0] + x->stencil_front[1] + x->stencil_front[2] + x->stencil_back[0] + x->stencil_back[1] + x->stencil_back[2] == 0; o.stencil_write = x->depth[3] && x->depth[5] && !keeps;
+  BOOL keeps = x->stencil_front[0] + x->stencil_front[1] + x->stencil_front[2] + x->stencil_back[0] + x->stencil_back[1] + x->stencil_back[2] == 0; o.stencil_write = x->depth[3] && x->depth[5] && !keeps;
   uint32_t psc = x->samples ? x->samples : 1;
   if (psc != 1 && psc != 2 && psc != 4 && psc != 8) NO_("invalid sample count %u", x->samples); if (x->targets > 8) NO_("more than 8 targets"); if (!x->compute_lib && !x->geometry_lib) NO_("no program"); if (x->compute_lib && x->geometry_lib) NO_("compute and geometry programs");
   uint32_t cwm = 0u;
   for (uint32_t k = 0; k < x->targets; k++) { if (x->write_mask[k] > 15 || x->blend[k][1] > 18 || x->blend[k][2] > 18 || x->blend[k][4] > 18 || x->blend[k][5] > 18 || x->blend[k][3] > 4 || x->blend[k][6] > 4) NO_("blend state of target %u", k); o.color[k] = x->format[k]; if (x->format[k] && (x->write_mask[k] & 0xfu)) cwm |= 1u << k; }
   o.color_write_mask = cwm;
   if (x->depth[2] > 7) NO_("depth compare"); for (int k = 0; k < 4; k++) if (x->stencil_front[k] > 7 || x->stencil_back[k] > 7) NO_("stencil state");
-  // R86-20b-1: 64-bit texture atomics exist only on Apple9+ (RG32Uint/Sint + ShaderAtomic). Never fall back to a
+  // 64-bit texture atomics exist only on Apple9+ (RG32Uint/Sint + ShaderAtomic). Never fall back to a
   // silent 32-bit atomic on a 64-bit texel: refuse the pipeline, loudly.
   if (x->atomic64 && !d->atomic64Ok) {
     execFault(e, "notimpl", "atom64 needs Apple9 (RG32Uint 64-bit texture atomics)");
@@ -26484,8 +25332,8 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   o.atomic64 = x->atomic64 ? 1u : 0u;
   o.facts_guest[0] = x->compute_lib ? 0ull : x->guest_hash[0]; o.facts_guest[1] = x->guest_hash[x->compute_lib ? 2 : 1];
   o.watched = x->compute_lib ? 0 : xnWatchedOf(x->guest_hash[0]);
-  o.marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;   // MARK_LOOK
-  o.parts = o.marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
+  const BOOL marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;
+  o.parts = marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
   o.wire = !d->shaderPack && x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && g_wa.own && x->geom_msc_abi && x->geom_bind_plan_hash == g_wa.own_plan;
   o.guest_geom = x->compute_lib ? 0ull : x->guest_hash[0];   // xn_look_marks.h: which vertex shader of the game this is
 
@@ -26494,7 +25342,6 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   if (x->compute_lib) {
     o.rt_shader = (uint8_t)xnRtShaderIndex(x->guest_hash[2]);
     o.skin = skin_kind(x->guest_hash[2]);
-    o.marks = x->guest_hash[2] == 0x8f3cb57ff9bfe47eull ? 1u : x->guest_hash[2] == 0xd3631435f7712d26ull ? 2u : 0u;   // MARK_SAVE: the steps that read what those draws leave
     o.boom = boom_kind(x->guest_hash[2]);
     o.part = hnPart(x->guest_hash[2]);
     o.hang_mark = hmShader(x->guest_hash[2]);   // exec_hang_marks.inc
@@ -26537,7 +25384,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     }
   }
   CacheOutcome co = CACHE_OUTCOME_FAIL;
-  const char *gate = x->nb_is_specialized ? xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES) : NULL;   // R86-31
+  const char *gate = x->nb_is_specialized ? xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES) : NULL;
   const char *fill = getenv("XNATIVE_CLASSES_BUILD");   // 1: a test game compiles the pipelines its cache lacks instead of leaving the version with fixed formats out
   int cached = gate && !strcmp(gate, "cached") && !(fill && !strcmp(fill, "1")) &&
                ((x->msc_abi && x->msc_abi_bytes == sizeof(DxilAbi) && (((const DxilAbi *)x->msc_abi)->flags & DXIL_ABI_F_SLOT_CLASSES)) ||
@@ -26583,7 +25430,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
         xnPackPipelineRefused(a, b, native != NULL, a ? threads : 0u,
                               !native ? 0u : x->compute_lib ? [candidate maxTotalThreadsPerThreadgroup] : x->mesh ? [candidate maxTotalThreadsPerMeshThreadgroup] : 0u,
                               !native ? 0u : x->compute_lib ? [candidate threadExecutionWidth] : x->mesh ? [candidate meshThreadExecutionWidth] : 0u, x->simd);
-        if (__builtin_expect(g_xn_audit_on, 0)) {   // R86-45: name the packed stage(s) that fell back
+        if (__builtin_expect(g_xn_audit_on, 0)) {   // name the packed stage(s) that fell back
           const uint32_t why = native ? XN_AUDIT_PACK_PIPE_TG : XN_AUDIT_PACK_PIPE_FAIL;
           if (x->compute_lib) xnAuditPackFallbackSlow(x->guest_hash[2], XN_AUDIT_ST_CS, why);
           else {
@@ -26674,9 +25521,9 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   o.cs_no_1d = x->cs_no_1d;
   o.stage_stores = x->stage_stores;
   o.ps_stage_stores = x->ps_stage_stores;
-  o.ps_absent = (!x->compute_lib && (!x->pixel_lib || !x->pixel_bytes)) ? 1u : 0u;   // R86-60D ([PASS_PROF_PIPE] p:none)
-  o.geom_stage_stores = x->geom_stage_stores;   // R86-24b (L1)
-  // R86-24b (L5) / R86-35: clear RB_SLOT on a shader-pack stage unless the pack entry explicitly opted in with
+  o.ps_absent = (!x->compute_lib && (!x->pixel_lib || !x->pixel_bytes)) ? 1u : 0u;
+  o.geom_stage_stores = x->geom_stage_stores;
+  // clear RB_SLOT on a shader-pack stage unless the pack entry explicitly opted in with
   // "rb_slot_mark": true (proving its legacy MSL implements g_mark_slot / v2_mark_uav RB-1b slot marking).
   if (o.pack_stage[0] && !((__bridge XNPackedStage *)o.pack_stage[0])->rbSlotMark) {
     if (x->compute_lib) o.stage_stores &= ~XN_STAGE_STORES_RB_SLOT;
@@ -26691,14 +25538,12 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     DxilAbi *copy = bytes == sizeof *src && src->n_samp_heap <= DXIL_MAX_SAMP_HEAP &&
                     src->n_res_heap <= DXIL_MAX_RES_HEAP ? malloc(sizeof *src) : NULL;
     uint64_t *ids = NULL;
-    uint32_t *bias = NULL;
     if (copy && src->n_samp_heap) {
       ids = calloc(src->n_samp_heap, sizeof *ids);
-      bias = calloc(src->n_samp_heap, sizeof *bias);
     }
-    if (!copy || (src->n_samp_heap && (!ids || !bias))) {
-      free(copy); free(ids); free(bias);
-      free(o.msc_abi); free(o.msc_const_samp_ids); free(o.msc_const_samp_bias);
+    if (!copy || (src->n_samp_heap && !ids)) {
+      free(copy); free(ids);
+      free(o.msc_abi); free(o.msc_const_samp_ids);
       free(o.bind_slots); free(o.geom_bind_slots); free(o.pixel_bind_slots);
       NO_("invalid MSC ABI or allocation failure");
     }
@@ -26706,14 +25551,14 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     for (uint32_t i = 0; i < copy->n_samp_heap; ++i)
       if (copy->samp_heap[i].kind == DX_SBIND_CONST)
         ids[i] = msc_make_const_sampler(d, copy->samp_heap[i].w, copy->samp_heap[i].cmp,
-                                        exact_samp(x->exact_samps[geom ? 0 : x->compute_lib ? 2 : 1], &copy->samp_heap[i]), &bias[i]);
+                                        exact_samp(x->exact_samps[geom ? 0 : x->compute_lib ? 2 : 1], &copy->samp_heap[i]));
     if (geom) {
       o.geom_msc_abi = copy; o.geom_msc_abi_bytes = bytes;
-      o.geom_msc_const_samp_ids = ids; o.geom_msc_const_samp_bias = bias;
+      o.geom_msc_const_samp_ids = ids;
     } else {
       o.msc_abi = copy; o.msc_abi_bytes = bytes;
       if (x->compute_lib) for (uint32_t i = 0; i < copy->n_res_heap; ++i) if (copy->res_heap[i].kind == DX_BIND_MESH_GRID) o.lists = 1u;   // exec_boom_list.inc
-      o.msc_const_samp_ids = ids; o.msc_const_samp_bias = bias;
+      o.msc_const_samp_ids = ids;
     }
   }
   if ((o.nbind_slots > 0u || o.ngeom_bind_slots > 0u || o.npixel_bind_slots > 0u || o.msc_abi || o.geom_msc_abi) && !x->nb_is_specialized) {
@@ -26726,7 +25571,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
       if (o.npixel_bind_slots > 0u && !o.msc_abi) nbst->text_req[1] = execNbTextFacts(o.pixel_bind_plan_hash, o.npixel_bind_slots);
       if (o.msc_abi || o.geom_msc_abi) {
         const DxilAbi *a = o.msc_abi ? o.msc_abi : o.geom_msc_abi;
-        const char *gate = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);   // R86-31
+        const char *gate = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);
         nbst->spec_disabled = 1u;
         if (gate && !strcmp(gate, "cached")) nbst->spec_requested = 4u;
         if (!a->flags && gate && !strcmp(gate, "1")) {
@@ -26742,7 +25587,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
     }
   }
   [d->lock lock]; d->statLivePipes++; [d->lock unlock];
-  ExecHandle h = add(d, pipe, state, o); if (!h) { free(o.bind_slots); free(o.geom_bind_slots); free(o.pixel_bind_slots); free(o.nb_state); free(o.msc_abi); free(o.msc_const_samp_ids); free(o.msc_const_samp_bias); free(o.geom_msc_abi); free(o.geom_msc_const_samp_ids); free(o.geom_msc_const_samp_bias); NO_("no more handles"); }
+  ExecHandle h = add(d, pipe, state, o); if (!h) { free(o.bind_slots); free(o.geom_bind_slots); free(o.pixel_bind_slots); free(o.nb_state); free(o.msc_abi); free(o.msc_const_samp_ids); free(o.geom_msc_abi); free(o.geom_msc_const_samp_ids); NO_("no more handles"); }
   if (__builtin_expect(atomic_load_explicit(&d->capRetain, memory_order_acquire), 0)) {
     CapPipeRec rec = {.handle = h, .desc = *x, .key32 = o.key32};
     if (x->geometry_lib && x->geometry_bytes) { rec.geom = malloc(x->geometry_bytes); if (rec.geom) memcpy(rec.geom, x->geometry_lib, x->geometry_bytes); }
@@ -26816,7 +25661,7 @@ static id<MTLTexture> dummyFor(__unsafe_unretained ExecMetal *d, uint32_t type, 
 int execViewRow(Exec *e, uint32_t row, uint32_t generation, ExecHandle read, ExecHandle write, uint32_t word1, uint32_t word3) { @autoreleasepool {
   ExecMetal *d = of(e); ExecObject *a = read ? execObject(read) : NULL, *b = write ? execObject(write) : NULL;
   if ((read && (!a || a->kind != EXEC_TEXTURE)) || (write && (!b || b->kind != EXEC_TEXTURE)) || (!read && !write)) { execFault(e, "dead-handle", "row %u of textures %u and %u", row, read, write); return 0; }
-  // R85-7 (P1): the storages this row will name are shader-visible from now on (before the row is written).
+  // the storages this row will name are shader-visible from now on (before the row is written).
   if (read) execMarkRowPublished(e, read);
   if (write) execMarkRowPublished(e, write);
   if (!execRowTake(e, row)) return 0;
@@ -26870,7 +25715,7 @@ int execViewRow(Exec *e, uint32_t row, uint32_t generation, ExecHandle read, Exe
     } else {
       msc_clear_1d_row_locked(d, row, nil);
     }
-    // C3 / D6 rule 1 / D-P2A-D6: commit strictly if any published allocation is uncommitted (never on unrelated removals).
+    // Commit only if a resource in this row still needs it.
     (void)xnLedgerEnsureCommittedMtl(d->ledger, dum, dum_msc, wt_obj, wt_base, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
     gpuViewRow *r = (gpuViewRow *)d->views.contents + row;
     r->read = dum ? dum.gpuResourceID._impl : 0;
@@ -26880,7 +25725,7 @@ int execViewRow(Exec *e, uint32_t row, uint32_t generation, ExecHandle read, Exe
     __atomic_store_n(&r->generation, generation, __ATOMIC_RELEASE);
     if (d->viewShadow && row < d->c.view_rows) {
       GpuViewRow *sr = d->viewShadow + row;
-      execNbRowVerBegin(row_ver(d, row));   // W22-A1
+      execNbRowVerBegin(row_ver(d, row));
       __atomic_store_n(&sr->generation, 0u, __ATOMIC_RELEASE);
       sr->read = r->read; sr->write = r->write; sr->word1 = r->word1; sr->word3 = r->word3; sr->levels = r->levels;
       __atomic_store_n(&sr->generation, generation, __ATOMIC_RELEASE);
@@ -26897,7 +25742,7 @@ int execViewRow(Exec *e, uint32_t row, uint32_t generation, ExecHandle read, Exe
   BOOL is_1d_msc = msc_setup_1d_row_locked(d, row, a, b, rt_raw, wt, word3, nil, &msc_rd_id, &msc_wt_id);
   id<MTLTexture> rt = ap && ap->by_level ? row_view_locked(d, row, ap, a, sh_from, sh_to, word3, nil) : apply_row_swizzle_locked(d, row, rt_raw, word3);
   id<MTLTexture> rd = rt ? rt : wt;
-  // D6 rule 1 / D-P2A-D6: commit dynamic bucket strictly BEFORE publishing any uncommitted texture/parent/swizzle view.
+  // Make the texture and its views resident before publishing the row.
   (void)xnLedgerEnsureCommittedMtl(d->ledger, rd, rd_base, wt, wt_base, XN_LEDGER_COMMIT_BEFORE_PUBLISH);
   gpuViewRow *r = (gpuViewRow *)d->views.contents + row;
   r->read = rd ? rd.gpuResourceID._impl : 0;
@@ -26907,7 +25752,7 @@ int execViewRow(Exec *e, uint32_t row, uint32_t generation, ExecHandle read, Exe
   __atomic_store_n(&r->generation, generation, __ATOMIC_RELEASE);
   if (d->viewShadow && row < d->c.view_rows) {
     GpuViewRow *sr = d->viewShadow + row;
-    execNbRowVerBegin(row_ver(d, row));   // W22-A1
+    execNbRowVerBegin(row_ver(d, row));
     __atomic_store_n(&sr->generation, 0u, __ATOMIC_RELEASE);
     sr->read = r->read; sr->write = r->write; sr->word1 = r->word1; sr->word3 = r->word3; sr->levels = r->levels;
     __atomic_store_n(&sr->generation, generation, __ATOMIC_RELEASE);
@@ -27292,7 +26137,7 @@ static int t_stage_view_row(void *self, ExecHandle upload, uint32_t new_row, uin
   msc_sync_view_row(d, new_row, old_read, 0ull);
   if (d->viewShadow && new_row < d->c.view_rows) {
     GpuViewRow *sr = d->viewShadow + new_row;
-    execNbRowVerBegin(row_ver(d, new_row));   // W22-A1
+    execNbRowVerBegin(row_ver(d, new_row));
     sr->read = old_read;
     sr->word1 = old_w1;
     sr->word3 = old_w3;
@@ -27357,7 +26202,7 @@ ExecErr execSamplerRow(Exec *e, uint32_t row, const uint32_t w[4], char out[96])
     d->capSamplerSet[row] = 1;
   }
   [d->lock unlock]; gpuSamplerRow *r = (gpuSamplerRow *)d->samplers.contents + row; r->sampler = a.gpuResourceID._impl; r->compare = b.gpuResourceID._impl; r->pad[0] = (w[0] >> 12) & 7u; msc_sync_samp_row(d, row, r->sampler, r->compare); __atomic_store_n(&r->generation, 1, __ATOMIC_RELEASE);
-  memo_sampler_bump(d);   // W22-A1: after the sampler row write (native-bind BIND_OP_SAMPLER reads it)
+  memo_sampler_bump(d);   // after the sampler row write (native-bind BIND_OP_SAMPLER reads it)
   return EXEC_OK;
 } }
 void execCaptureRetain(Exec *e, int enable) {
@@ -27464,7 +26309,7 @@ static void exit_raise_all(__unsafe_unretained ExecMetal *d, const MemExitGate *
                                        atomic_load_explicit(&d->exitHwWaitMax[h], memory_order_acquire));
   }
 }
-// R86-9 I2: an event's GPU-visible value: only MTLSharedEvent exposes it (hw queue events are plain
+// I2: an event's GPU-visible value: only MTLSharedEvent exposes it (hw queue events are plain
 // MTLEvent). UINT64_MAX = not readable (printed as "?").
 static uint64_t ev_cur(id<MTLEvent> ev) {
   if (!ev || ![ev conformsToProtocol:@protocol(MTLSharedEvent)]) return UINT64_MAX;
@@ -27475,7 +26320,7 @@ static const char *ev_fmt(uint64_t v, char *buf, size_t cap) {
   snprintf(buf, cap, "%llu", (unsigned long long)v);
   return buf;
 }
-// R86-9 I2 (dev.queue_progress, execQueueProgress): where every queue's event line stands, as current/issued. Racy
+// I2 (dev.queue_progress, execQueueProgress): where every queue's event line stands, as current/issued. Racy
 // lock-free reads (diagnostics; callable from the GPU-error handler or the memory guard while a queue is wedged).
 static size_t t_queue_progress(void *self, char *buf, size_t cap) { @autoreleasepool {
   if (!buf || !cap) return 0;
@@ -27492,7 +26337,7 @@ static size_t t_queue_progress(void *self, char *buf, size_t cap) { @autorelease
     QP(" hw%u=%s/%llu(last=%llu", k, ev_fmt(ev_cur(hq->event), c0, sizeof c0),
        (unsigned long long)__atomic_load_n(&hq->signaled_ev, __ATOMIC_RELAXED),
        (unsigned long long)atomic_load_explicit(&d->exitHwLastCommit[k], memory_order_relaxed));
-    {   // R86-14 (P0): the queue's newest completed ticket and how long ago
+    {   // the queue's newest completed ticket and how long ago
       const uint64_t dt = atomic_load_explicit(&d->crumbHwDone[k], memory_order_relaxed);
       const uint64_t dns = atomic_load_explicit(&d->crumbHwDoneNs[k], memory_order_relaxed);
       const uint64_t nw = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -27558,6 +26403,52 @@ static uint64_t exit_done_mark(__unsafe_unretained ExecMetal *d) {
   uint64_t v = atomic_load_explicit(&d->p2DoneCompleted, memory_order_acquire);
   for (uint32_t k = 0; k < EXEC_HW_QUEUES; k++) v += atomic_load_explicit(&d->crumbHwDoneNs[k], memory_order_acquire);
   return v;
+}
+static void msc_report(__unsafe_unretained ExecMetal *d) {
+  if ((d->mscHits > 0u || d->mscFallbacks > 0u || d->mscPsHits > 0u || d->mscPsFallbacks > 0u || d->mscMeshHits || d->mscMeshFallbacks || d->mscVsHits || d->mscVsFallbacks) && d->mscStats) {
+    if (d->mscVsHits || d->mscVsFallbacks)
+      fprintf(stderr, "[MSC_VS] hits=%llu fallbacks=%llu\n", d->mscVsHits, d->mscVsFallbacks);
+    if (d->mscMeshHits || d->mscMeshFallbacks)
+      fprintf(stderr, "[MSC_MS] hits=%llu fallbacks=%llu\n", d->mscMeshHits, d->mscMeshFallbacks);
+    msc_print_r86_16d_stats(d);
+    text_report();
+    if (d->classCsHits || d->classCsMisses || d->classPsHits || d->classPsMisses || d->classVsHits || d->classVsMisses)
+      fprintf(stderr, "[MSC_CLASSES] cs_hits=%llu cs_retry=%llu ps_hits=%llu ps_retry=%llu vs_hits=%llu vs_retry=%llu\n",
+              (unsigned long long)d->classCsHits, (unsigned long long)d->classCsMisses,
+              (unsigned long long)d->classPsHits, (unsigned long long)d->classPsMisses,
+              (unsigned long long)d->classVsHits, (unsigned long long)d->classVsMisses);
+    fprintf(stderr, "[MSC_DETAIL] partial=%llu base_only=%llu forward_blits=%llu dirty_calls=%llu\n",
+            (unsigned long long)d->mscPartial, (unsigned long long)d->mscBaseOnly,
+            (unsigned long long)d->msc1dBlits, (unsigned long long)d->msc1dDirtyCalls);
+    fprintf(stderr, "[MSC_CS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu) 1d_rows=%u 1d_wr=%u 1d_syncs=%llu 1d_copies=%llu 2d1d=%llu\n",
+            (unsigned long long)d->mscHits, (unsigned long long)d->mscFallbacks,
+            (unsigned long long)d->mscFbReason[1], (unsigned long long)d->mscFbReason[2],
+            (unsigned long long)d->mscFbReason[3], (unsigned long long)d->mscFbReason[4],
+            (unsigned long long)d->mscFbReason[5], (unsigned long long)d->mscFbReason[6],
+            (unsigned long long)d->mscFbReason[7], (unsigned long long)d->mscFbReason[8],
+            (unsigned long long)d->mscFbReason[9], (unsigned long long)d->mscFbReason[10],
+            (unsigned long long)d->mscFbReason[11], (unsigned long long)d->mscFbReason[12], d->msc1dCount, d->msc1dWrCount,
+            (unsigned long long)d->msc1dSyncs, (unsigned long long)d->msc1dCopies, (unsigned long long)d->msc2d1dSyncs);
+    if (d->mscPsHits > 0u || d->mscPsFallbacks > 0u) {
+      fprintf(stderr, "[MSC_PS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu)\n",
+              (unsigned long long)d->mscPsHits, (unsigned long long)d->mscPsFallbacks,
+              (unsigned long long)d->mscPsFbReason[1], (unsigned long long)d->mscPsFbReason[2],
+              (unsigned long long)d->mscPsFbReason[3], (unsigned long long)d->mscPsFbReason[4],
+              (unsigned long long)d->mscPsFbReason[5], (unsigned long long)d->mscPsFbReason[6],
+              (unsigned long long)d->mscPsFbReason[7], (unsigned long long)d->mscPsFbReason[8],
+              (unsigned long long)d->mscPsFbReason[9], (unsigned long long)d->mscPsFbReason[10],
+              (unsigned long long)d->mscPsFbReason[11], (unsigned long long)d->mscPsFbReason[12]);
+      msc_ps_miss_print(&d->psMiss);
+    }
+    msc_r7_print(d);
+  }
+}
+static void exit_reports(__unsafe_unretained ExecMetal *d, int report_scene, int drained) {
+  [d->shaderPack summary]; shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
+  if (report_scene) execRtSceneSummary(d->rt, drained);
+  rt_shader_summary();
+  pack_pref_summary(d);
+  report_exit_counters(d);
 }
 int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
   ExecMetal *d = e ? of(e) : nil;
@@ -27657,53 +26548,13 @@ int execUnblockAndDrain(Exec *e, uint64_t timeout_ns) { @autoreleasepool {
   if (d->mscStats)
     fprintf(stderr, "[METAL_FORMATS] rows=%u constants=%u minimum=%u maximum=%u rg_atomic_requests=%u\n",
             d->samplerRows, d->samplerConstants, d->samplerMin, d->samplerMax, d->atomicRG);
-  if (d->mscStats || d->atom64BadSkips || d->atom64NonUintSlots)   // R86-20b-1, R86-26 (msc_*)
+  if (d->mscStats || d->atom64BadSkips || d->atom64NonUintSlots)
     fprintf(stderr, "[ATOM64] apple9=%d legacy_ops_skipped_bad_row=%llu non_uint_guarded=%llu msc_on=%d msc_binds=%llu msc_refused=%llu msc_sink_on=%d msc_sinks=%llu\n",
             d->atomic64Ok ? 1 : 0, (unsigned long long)d->atom64BadSkips, (unsigned long long)d->atom64NonUintSlots,
             msc_atom64_on(), (unsigned long long)d->mscAtom64Binds, (unsigned long long)d->mscAtom64Refused,
             msc_atom64_sink_on(), (unsigned long long)d->mscAtom64Sinks);
-  [d->shaderPack summary]; shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
-  execRtSceneSummary(d->rt, drained);
-  rt_shader_summary();
-  pack_pref_summary(d);
-  r85_exit_reports(d);
-  if ((d->mscHits > 0u || d->mscFallbacks > 0u || d->mscPsHits > 0u || d->mscPsFallbacks > 0u || d->mscMeshHits || d->mscMeshFallbacks || d->mscVsHits || d->mscVsFallbacks) && d->mscStats) {
-    if (d->mscVsHits || d->mscVsFallbacks)
-      fprintf(stderr, "[MSC_VS] hits=%llu fallbacks=%llu\n", d->mscVsHits, d->mscVsFallbacks);
-    if (d->mscMeshHits || d->mscMeshFallbacks)
-      fprintf(stderr, "[MSC_MS] hits=%llu fallbacks=%llu\n", d->mscMeshHits, d->mscMeshFallbacks);
-    msc_print_r86_16d_stats(d);
-    text_report();
-    if (d->classCsHits || d->classCsMisses || d->classPsHits || d->classPsMisses || d->classVsHits || d->classVsMisses)
-      fprintf(stderr, "[MSC_CLASSES] cs_hits=%llu cs_retry=%llu ps_hits=%llu ps_retry=%llu vs_hits=%llu vs_retry=%llu\n",
-              (unsigned long long)d->classCsHits, (unsigned long long)d->classCsMisses,
-              (unsigned long long)d->classPsHits, (unsigned long long)d->classPsMisses,
-              (unsigned long long)d->classVsHits, (unsigned long long)d->classVsMisses);
-    fprintf(stderr, "[MSC_DETAIL] partial=%llu base_only=%llu forward_blits=%llu dirty_calls=%llu\n",
-            (unsigned long long)d->mscPartial, (unsigned long long)d->mscBaseOnly,
-            (unsigned long long)d->msc1dBlits, (unsigned long long)d->msc1dDirtyCalls);
-    fprintf(stderr, "[MSC_CS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu) 1d_rows=%u 1d_wr=%u 1d_syncs=%llu 1d_copies=%llu 2d1d=%llu\n",
-            (unsigned long long)d->mscHits, (unsigned long long)d->mscFallbacks,
-            (unsigned long long)d->mscFbReason[1], (unsigned long long)d->mscFbReason[2],
-            (unsigned long long)d->mscFbReason[3], (unsigned long long)d->mscFbReason[4],
-            (unsigned long long)d->mscFbReason[5], (unsigned long long)d->mscFbReason[6],
-            (unsigned long long)d->mscFbReason[7], (unsigned long long)d->mscFbReason[8],
-            (unsigned long long)d->mscFbReason[9], (unsigned long long)d->mscFbReason[10],
-            (unsigned long long)d->mscFbReason[11], (unsigned long long)d->mscFbReason[12], d->msc1dCount, d->msc1dWrCount,
-            (unsigned long long)d->msc1dSyncs, (unsigned long long)d->msc1dCopies, (unsigned long long)d->msc2d1dSyncs);
-    if (d->mscPsHits > 0u || d->mscPsFallbacks > 0u) {
-      fprintf(stderr, "[MSC_PS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu)\n",
-              (unsigned long long)d->mscPsHits, (unsigned long long)d->mscPsFallbacks,
-              (unsigned long long)d->mscPsFbReason[1], (unsigned long long)d->mscPsFbReason[2],
-              (unsigned long long)d->mscPsFbReason[3], (unsigned long long)d->mscPsFbReason[4],
-              (unsigned long long)d->mscPsFbReason[5], (unsigned long long)d->mscPsFbReason[6],
-              (unsigned long long)d->mscPsFbReason[7], (unsigned long long)d->mscPsFbReason[8],
-              (unsigned long long)d->mscPsFbReason[9], (unsigned long long)d->mscPsFbReason[10],
-              (unsigned long long)d->mscPsFbReason[11], (unsigned long long)d->mscPsFbReason[12]);
-      msc_ps_miss_print(&d->psMiss);   // R86-59B
-    }
-    msc_r7_print(d);   // R86-60B
-  }
+  exit_reports(d, 1, drained);
+  msc_report(d);
   // (e) Result.
   if (drained) {
     fprintf(stderr, "[EXIT_DRAIN] drained in %.1f ms (%u event raise%s)\n", (double)(xnExitNowNs() - t0) / 1e6, raised,
@@ -27875,7 +26726,7 @@ static void t_quiesce(void *self) {
   dispatch_sync(d->ends, ^{});
   if (d->finishQ) dispatch_sync(d->finishQ, ^{});
   dispatch_sync(d->display, ^{});
-  fg_gate_report(d);   // R86-66B [FG_MOTION_GATE] (every t_show2 has run)
+  fg_gate_report(d);   // [FG_MOTION_GATE] (every t_show2 has run)
   {
     [d->lock lock];
     const uint64_t kept_n = (uint64_t)d->kept.count;
@@ -27904,7 +26755,7 @@ static void t_quiesce(void *self) {
   if (d->texUpgPeerWaits || d->texUpgPeerSkipped)
     fprintf(stderr, "[TEX_UPG_PEER] on=%d waited=%llu skipped=%llu\n", 1,
             (unsigned long long)d->texUpgPeerWaits, (unsigned long long)d->texUpgPeerSkipped);
-  if (d->p2tl) p2_tl_summary(d, YES);   // R86-60D [P2_TL_SUM] final (every completion handler has run)
+  if (d->p2tl) p2_tl_summary(d, YES);   // [P2_TL_SUM] final (every completion handler has run)
   // C6: Wait for all committed display-queue GPU work (d->shows) to complete before tearing down d->shown[] & residency!
   if (d->showEvent && d->showSignaled > 0) {
     if (![d->showEvent waitUntilSignaledValue:d->showSignaled timeoutMS:5000]) {
@@ -27929,43 +26780,7 @@ static void t_destroy(void *self) {
   d->obsInOps = NO;
   recover_print_summary(d);   // [MTL4_RECOVER_SUM]
   pass_prof_flush_summary_on_destroy();
-  if ((d->mscHits > 0u || d->mscFallbacks > 0u || d->mscPsHits > 0u || d->mscPsFallbacks > 0u || d->mscMeshHits || d->mscMeshFallbacks || d->mscVsHits || d->mscVsFallbacks) && d->mscStats) {
-    if (d->mscVsHits || d->mscVsFallbacks)
-      fprintf(stderr, "[MSC_VS] hits=%llu fallbacks=%llu\n", d->mscVsHits, d->mscVsFallbacks);
-    if (d->mscMeshHits || d->mscMeshFallbacks)
-      fprintf(stderr, "[MSC_MS] hits=%llu fallbacks=%llu\n", d->mscMeshHits, d->mscMeshFallbacks);
-    msc_print_r86_16d_stats(d);
-    text_report();
-    if (d->classCsHits || d->classCsMisses || d->classPsHits || d->classPsMisses || d->classVsHits || d->classVsMisses)
-      fprintf(stderr, "[MSC_CLASSES] cs_hits=%llu cs_retry=%llu ps_hits=%llu ps_retry=%llu vs_hits=%llu vs_retry=%llu\n",
-              (unsigned long long)d->classCsHits, (unsigned long long)d->classCsMisses,
-              (unsigned long long)d->classPsHits, (unsigned long long)d->classPsMisses,
-              (unsigned long long)d->classVsHits, (unsigned long long)d->classVsMisses);
-    fprintf(stderr, "[MSC_DETAIL] partial=%llu base_only=%llu forward_blits=%llu dirty_calls=%llu\n",
-            (unsigned long long)d->mscPartial, (unsigned long long)d->mscBaseOnly,
-            (unsigned long long)d->msc1dBlits, (unsigned long long)d->msc1dDirtyCalls);
-    fprintf(stderr, "[MSC_CS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu) 1d_rows=%u 1d_wr=%u 1d_syncs=%llu 1d_copies=%llu 2d1d=%llu\n",
-            (unsigned long long)d->mscHits, (unsigned long long)d->mscFallbacks,
-            (unsigned long long)d->mscFbReason[1], (unsigned long long)d->mscFbReason[2],
-            (unsigned long long)d->mscFbReason[3], (unsigned long long)d->mscFbReason[4],
-            (unsigned long long)d->mscFbReason[5], (unsigned long long)d->mscFbReason[6],
-            (unsigned long long)d->mscFbReason[7], (unsigned long long)d->mscFbReason[8],
-            (unsigned long long)d->mscFbReason[9], (unsigned long long)d->mscFbReason[10],
-            (unsigned long long)d->mscFbReason[11], (unsigned long long)d->mscFbReason[12], d->msc1dCount, d->msc1dWrCount,
-            (unsigned long long)d->msc1dSyncs, (unsigned long long)d->msc1dCopies, (unsigned long long)d->msc2d1dSyncs);
-    if (d->mscPsHits > 0u || d->mscPsFallbacks > 0u) {
-      fprintf(stderr, "[MSC_PS] hits=%llu fallbacks=%llu reasons=(1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu 7:%llu 8:%llu 9:%llu 10:%llu 11:%llu 12:%llu)\n",
-              (unsigned long long)d->mscPsHits, (unsigned long long)d->mscPsFallbacks,
-              (unsigned long long)d->mscPsFbReason[1], (unsigned long long)d->mscPsFbReason[2],
-              (unsigned long long)d->mscPsFbReason[3], (unsigned long long)d->mscPsFbReason[4],
-              (unsigned long long)d->mscPsFbReason[5], (unsigned long long)d->mscPsFbReason[6],
-              (unsigned long long)d->mscPsFbReason[7], (unsigned long long)d->mscPsFbReason[8],
-              (unsigned long long)d->mscPsFbReason[9], (unsigned long long)d->mscPsFbReason[10],
-              (unsigned long long)d->mscPsFbReason[11], (unsigned long long)d->mscPsFbReason[12]);
-      msc_ps_miss_print(&d->psMiss);   // R86-59B
-    }
-    msc_r7_print(d);   // R86-60B
-  }
+  msc_report(d);
   if (d->nonbcDwHits || d->nonbcDwFallbacks || d->nonbcDwPromotions) {
     fprintf(stderr, "[NONBC_DIRECT_WRITE] hits=%llu fallbacks=%llu promotions=%llu bytes_saved=%llu (%.1f MiB)\n",
             (unsigned long long)d->nonbcDwHits, (unsigned long long)d->nonbcDwFallbacks,
@@ -27996,7 +26811,7 @@ static void t_destroy(void *self) {
     d->mscNullBuf = nil;
     d->mscNullBufGpu = 0ull;
   }
-  if (d->mscAtom64Sink) {   // R86-60B
+  if (d->mscAtom64Sink) {
     xnLedgerRemove(d->ledger, (__bridge const void *)d->mscAtom64Sink);
     d->mscAtom64Sink = nil;
   }
@@ -28028,16 +26843,6 @@ static void t_destroy(void *self) {
   free(d->fsr4Root); d->fsr4Root = NULL;
   d->fsr4Output = nil;
   drain_rt_retired(d, YES);
-  if (d->rtAliasPool) {
-    os_unfair_lock_lock(&d->rtAliasLock);
-    rt_alias_maybe_log_locked(d, "shutdown", YES);
-    xnRtAliasPoolDestroy(d->rtAliasPool);
-    free(d->rtAliasPool);
-    d->rtAliasPool = NULL;
-    atomic_store_explicit(&d->rtAliasLiveHeaps, 0u, memory_order_relaxed);
-    atomic_store_explicit(&d->rtAliasSharedHeaps, 0u, memory_order_relaxed);
-    os_unfair_lock_unlock(&d->rtAliasLock);
-  }
   if (d->ledger) {
     // Remove all allocations owned by this ExecMetal (incl. live RT/exec/texture/pool/cache/MetalFX objects)
     // and commit BEFORE releasing d->rt, scalers, d->cache, pendingUpgrades, or self so no freed pointer is touched.
@@ -28096,21 +26901,16 @@ static void t_destroy(void *self) {
   pthread_mutex_unlock(&g_pd_lock);
   if (d->rt) { execRtDestroy(d->rt); d->rt = NULL; }
   free(d->viewShadow); d->viewShadow = NULL;
-  free(d->rowNote); d->rowNote = NULL;   // W26-A
+  free(d->rowNote); d->rowNote = NULL;
   free(d->qbRows); d->qbRows = NULL;
-  free((void *)d->rowVer); d->rowVer = NULL;   // W22-A1
+  free((void *)d->rowVer); d->rowVer = NULL;
   mscMemoTabFree(d->bindMemo); d->bindMemo = NULL;
   free(d->memoRec); d->memoRec = NULL;
   free(d->memoScratch); d->memoScratch = NULL;
-  execNbDcFree(d->descCache); d->descCache = NULL;   // W22-A3
+  execNbDcFree(d->descCache); d->descCache = NULL;
   d->bindMemoMode = 0;
-  free(d->bdBig); d->bdBig = NULL;   // R86-13c (13c-2b)
+  free(d->bdBig); d->bdBig = NULL;
   free(d->rtRetireQ); d->rtRetireQ = NULL; d->rtRetireCount = d->rtRetireCap = 0;
-  if (d->rtEnv) {  // MC2-RTTAB: the table's CPU arrays
-    pthread_mutex_lock(&d->rtLock);
-    xnRtStateFree(&d->rtState);  // later applies are refused (hcap 0)
-    pthread_mutex_unlock(&d->rtLock);
-  }
   [d->lock lock];
   for (uint32_t i = 0; i < d->nPendingUpgrades; i++) {
     if (d->pendingUpgrades[i].oldTex) CFBridgingRelease(d->pendingUpgrades[i].oldTex);
@@ -28129,10 +26929,7 @@ static void t_destroy(void *self) {
   atomic_store_explicit(&d->pendingUpgradeCount, 0u, memory_order_release);
   atomic_store_explicit(&d->pendingGlobalUpgradeCount, 0u, memory_order_release);
   [d->lock unlock];
-  [d->shaderPack summary]; shader_alt_summary(); form_summary(); road_summary(); wa_summary(); gridLayersSummary(); ready_summary();
-  rt_shader_summary();
-  pack_pref_summary(d);
-  r85_exit_reports(d);
+  exit_reports(d, 0, 0);
   if (d->cache) { cacheClose(d->cache); d->cache = NULL; }
   while (dispatch_semaphore_wait(d->freed, DISPATCH_TIME_NOW) == 0) {}
   CFBridgingRelease(self);
@@ -28164,7 +26961,7 @@ void execTripwires(Exec *e, ExecTripwires *out) {
   for (int k = 0; k < 4; k++) {
     uint32_t n = atomic_load_explicit(&tb->count[k], memory_order_acquire);
     if (n) {
-      out->first[k].tag = tb->first[k].tag & XN_ENV_TAG_OP_MASK;   // R86-24b: the op (no env.tag slot field)
+      out->first[k].tag = tb->first[k].tag & XN_ENV_TAG_OP_MASK;   // the op (no env.tag slot field)
       out->first[k].row = tb->first[k].row;
       out->first[k].aux0 = tb->first[k].aux0;
       out->first[k].aux1 = tb->first[k].aux1;
@@ -28310,8 +27107,8 @@ void execMemStats(Exec *e, ExecBreakdown *out) {
   out->ended_ticket = execEnded(e);
   pthread_mutex_lock(&d->pool_lock);
   out->ring_shared_pool_bytes = d->poolSharedBytes;
-  out->ring_shared_pool_cap = d->poolSharedCap;
-  out->ring_private_pool_cap = d->poolPrivateCap;
+  out->ring_shared_pool_cap = EXEC_CHUNK_POOL_SHARED_DEFAULT;
+  out->ring_private_pool_cap = EXEC_CHUNK_POOL_PRIVATE_DEFAULT;
   out->ring_private_pool_bytes = d->poolPrivateBytes;
   out->ring_shared_flight_bytes = d->flightSharedBytes;
   out->ring_private_flight_bytes = d->flightPrivateBytes;
@@ -28331,7 +27128,7 @@ void execMemStats(Exec *e, ExecBreakdown *out) {
   out->live_pipelines = d->statLivePipes;
   out->row_swiz_count = d->statRowSwiz;
   out->kept_count = (uint64_t)d->kept.count;
-  out->live_tex_bytes = d->statLiveTexBytes + atomic_load_explicit(&d->rtAliasHeapBytes, memory_order_relaxed);
+  out->live_tex_bytes = d->statLiveTexBytes;
   out->lazy_textures = d->statLazyTex;
   out->demat_count = d->statDematCount;
   out->demat_bytes = d->statDematBytes;
@@ -28390,7 +27187,7 @@ static uint32_t t_drain_uav_dirty(void *self, uint32_t *rows, uint32_t max) {
   return out;
 }
 
-// R86-6 (RB-1b): ticket t's own UAV-dirty slot (exec_rb_slots.h; ExecDev.drain_uav_dirty_ticket).
+// ticket t's own UAV-dirty slot (exec_rb_slots.h; ExecDev.drain_uav_dirty_ticket).
 static uint32_t t_drain_uav_dirty_ticket(void *self, uint64_t t, uint32_t *rows, uint32_t max, int *noslot) {
   D;
   if (noslot) *noslot = 1;
@@ -28401,12 +27198,12 @@ static uint32_t t_drain_uav_dirty_ticket(void *self, uint64_t t, uint32_t *rows,
   os_unfair_lock_unlock(&d->rbSlotLock);
   return n;
 }
-// R86-76A (Item 5): lock-free contiguous non-failed HW0 completion watermark.
+// lock-free contiguous non-failed HW0 completion watermark.
 static uint64_t t_hw0_done(void *self) {
   D;
   return atomic_load_explicit(&d->hw0ContigOk, memory_order_acquire);
 }
-// R86-86A (Wave V4 Rank 1): lock-free count of in-flight GPU tickets on hardware queue `hw` (0 = GPU idle).
+// lock-free count of in-flight GPU tickets on hardware queue `hw` (0 = GPU idle).
 static uint32_t t_hw_outstanding(void *self, uint32_t hw) {
   D;
   if (!d || hw >= EXEC_HW_QUEUES) return 0u;
@@ -28427,7 +27224,7 @@ static void t_tex_phys_bytes(void *self, const ExecHandle *h, uint32_t n, uint64
     [d->lock lock];
     for (uint32_t i = 0u; i < c; i++) {
       const ExecObject *o = h[base + i] ? execObject(h[base + i]) : NULL;
-      if (!o || o->kind != EXEC_TEXTURE || o->view || o->lazy || !o->object || o->rt_alias ||
+      if (!o || o->kind != EXEC_TEXTURE || o->view || o->lazy || !o->object ||
           __atomic_load_n(&o->shared_lin, __ATOMIC_ACQUIRE)) continue;
       bytes[base + i] = (uint64_t)((__bridge id<MTLTexture>)o->object).allocatedSize;
     }
@@ -28443,7 +27240,7 @@ static void initDummyTextures(__unsafe_unretained ExecMetal *d) {
       id<MTLTexture> tex = all[t][cls];
       if (!tex) continue;
       d->dummyTex[t][cls] = tex;
-      d->dummyTexId[t][cls] = tex.gpuResourceID._impl;   // W26-A
+      d->dummyTexId[t][cls] = tex.gpuResourceID._impl;
       xnNoStorageId(&d->noStorage, d->dummyTexId[t][cls]);
       xnLedgerAddMtl(d->ledger, tex, XN_LEDGER_TEX_STORAGE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
     }
@@ -28463,20 +27260,20 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     d->mscTypeView = YES;
     d->mscRowTv = calloc(MAX(c->view_rows, 1u), sizeof(MscTvRow *));
     if (!d->mscRowTv) d->mscTypeView = NO;
-    if (!d->mscTypeView) fprintf(stderr, "[MSC_R86_17] typeview=0\n");
+    if (!d->mscTypeView) fprintf(stderr, "[MSC_TYPEVIEW] typeview=0\n");
   }
-  {   // R86-48: MSC UAV class format views
+  {   // MSC UAV class format views
     d->mscFmtView = YES;
     d->mscRowFv = calloc(MAX(c->view_rows, 1u), sizeof(MscFvRow *));
     if (!d->mscRowFv) d->mscFmtView = NO;
-    if (!d->mscFmtView) fprintf(stderr, "[MSC_R86_48] fmtview=0\n");
+    if (!d->mscFmtView) fprintf(stderr, "[MSC_FMTVIEW] fmtview=0\n");
   }
   const char *ep = getenv("XNATIVE_METALFX_PRESENT"); if (ep && atoi(ep) > 0) d->scaleFlags |= EXEC_SCALE_METALFX_PRESENT;
   const char *es = getenv("XNATIVE_METALFX_SPATIAL"); if (es && atoi(es) > 0) d->scaleFlags |= EXEC_SCALE_METALFX_SPATIAL;
   char cwhy[160] = {0};
   uint32_t cflags = (c->flags & EXEC_FLAG_SHADER_VALIDATION) ? CACHE_SHADER_VALIDATION : 0u;
   CacheConfig ccfg = {.version = CACHE_VERSION, .flags = cflags, .dir = c->archive, .seal_entries = 64, .log = cacheLogCb,
-                      .speculative = xnProfSpecCompile,   // R85-1c: idle prewarm compiles never hold up a flush
+                      .speculative = xnProfSpecCompile,   // idle prewarm compiles never hold up a flush
                       .promoted = xnProfCompilePromoted};
   d->cache = cacheOpen((__bridge void *)m, &ccfg, cwhy);
   if (!d->cache) {
@@ -28484,8 +27281,8 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     *why = EXEC_E_DESC;
     return NULL;
   }
-  execSetPsoHeavyProbe(cacheHeavyQueued);   // R86-3 (P3): heavy_q in [PSO_STRICT_WAIT]
-  if (g_xn_audit_on) {   // R86-45: [AUDIT] culprit attribution (guest hashes per key32, texture format / size)
+  execSetPsoHeavyProbe(cacheHeavyQueued);   // heavy_q in [PSO_STRICT_WAIT]
+  if (g_xn_audit_on) {   // [AUDIT] culprit attribution (guest hashes per key32, texture format / size)
     xnAuditSetKeyResolver(keymap_audit_get);
     xnAuditSetTexResolver(audit_tex_desc);
   }
@@ -28498,7 +27295,6 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   if (d->shaderPack && d->shaderPack->wrongMarks) xnAlarmBad(XN_ALARM_EMPTY_BINDING, "a pack shader looks for another descriptor mark", d->shaderPack->wrongMarks, "%s", d->shaderPack->wrongFirst.UTF8String);
   rt_fix_bits();
   { const char *fs = getenv("XNATIVE_FIXED_SHADERS"); if (fs && *fs) g_xn_fixed_shaders = atoi(fs) != 0; }   // 0: the old shaders
-  { const char *pps = getenv("XNATIVE_PACK_PREFER_SPEC"); d->packPreferSpec = (pps && atoi(pps) > 0) ? YES : NO; }   // R86-28
   d->ledger = memLedger(mem);
   id<MTLResidencySet> rsets[XN_LEDGER_BUCKET_COUNT] = {
     mem ? (__bridge id<MTLResidencySet>)memGpuResidency(mem) : nil,
@@ -28507,7 +27303,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   BOOL rsets_ok = (rsets[0] != nil && rsets[1] != nil);
   d->ends = dispatch_queue_create("exec.ends", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
   d->finishQ = dispatch_queue_create("exec.finish", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-  const char *eac = xnProdOr(getenv("XNATIVE_ASYNC_COMPUTE"), XN_PROD_ASYNC_COMPUTE);   // R86-31: default on, =0 disables
+  const char *eac = xnProdOr(getenv("XNATIVE_ASYNC_COMPUTE"), XN_PROD_ASYNC_COMPUTE);   // default on, =0 disables
   BOOL async_on = atoi(eac) != 0;
   d->nHw = async_on ? EXEC_HW_QUEUES : 1u;
   d->curHw = 0u;
@@ -28533,16 +27329,16 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   d->recLock = OS_UNFAIR_LOCK_INIT;
   d->hw0ContigLock = OS_UNFAIR_LOCK_INIT;
   d->retiredQueues = [NSMutableArray new];
-  d->display = dispatch_queue_create("exec.display", DISPATCH_QUEUE_SERIAL); d->freed = dispatch_semaphore_create(0); d->commandLimit = xnTexmemParts() & XN_TEXMEM_GIVE_BACK ? (uint64_t)kCommandLimitMiB << 20 : UINT64_MAX; d->lock = [XnMetalLock new]; d->presentCond = [NSCondition new]; for (uint32_t pi = 0; pi < EXEC_PRESENTS2; pi++) { ExecPresent2Slot *sl = [ExecPresent2Slot new]; sl->owner = d; sl->index = pi; d->p2Slots[pi] = sl; } d->idle = [NSMutableArray new]; d->poolShared = [NSMutableArray new]; d->poolPrivate = [NSMutableArray new]; if (xnTmGateEvery(getenv("XNATIVE_MEMGATE"), NULL)) { d->chunksGone = [NSHashTable weakObjectsHashTable]; d->commandsGone = [NSHashTable weakObjectsHashTable]; } execChunkPoolCapsParse(getenv("XNATIVE_RING_POOL_MIB"), &d->poolSharedCap, &d->poolPrivateCap); d->kept = [NSMutableArray new]; d->rowSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2d = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2dSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dSrc = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dQueued = calloc(MAX(c->view_rows, 1u), 1); d->mscRow2dFlags = calloc(MAX(c->view_rows, 1u), 1); d->rowMeta = calloc(MAX(c->view_rows, 1u), sizeof(RowMeta)); atomic_store_explicit(&d->rowGuardGen, 1u, memory_order_relaxed); d->frequency = [m queryTimestampFrequency]; { const char *sl = getenv("XNATIVE_STALL_LOOK"); g_xn_stall_look = sl && atoi(sl) > 0; } { const char *hm = getenv("XNATIVE_HANG_MARKS"); g_xn_hang_marks = hm ? (uint32_t)MAX(0, MIN(atoi(hm), 2)) : 0u; }
+  d->display = dispatch_queue_create("exec.display", DISPATCH_QUEUE_SERIAL); d->freed = dispatch_semaphore_create(0); d->commandLimit = xnTexmemParts() & XN_TEXMEM_GIVE_BACK ? (uint64_t)kCommandLimitMiB << 20 : UINT64_MAX; d->lock = [XnMetalLock new]; d->presentCond = [NSCondition new]; for (uint32_t pi = 0; pi < EXEC_PRESENTS2; pi++) { ExecPresent2Slot *sl = [ExecPresent2Slot new]; sl->owner = d; sl->index = pi; d->p2Slots[pi] = sl; } d->idle = [NSMutableArray new]; d->poolShared = [NSMutableArray new]; d->poolPrivate = [NSMutableArray new]; if (xnTmGateEvery(getenv("XNATIVE_MEMGATE"), NULL)) { d->chunksGone = [NSHashTable weakObjectsHashTable]; d->commandsGone = [NSHashTable weakObjectsHashTable]; } d->kept = [NSMutableArray new]; d->rowSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2d = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow2dSwiz = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dSrc = calloc(MAX(c->view_rows, 1u), sizeof(void *)); d->mscRow1dQueued = calloc(MAX(c->view_rows, 1u), 1); d->mscRow2dFlags = calloc(MAX(c->view_rows, 1u), 1); d->rowMeta = calloc(MAX(c->view_rows, 1u), sizeof(RowMeta)); atomic_store_explicit(&d->rowGuardGen, 1u, memory_order_relaxed); d->frequency = [m queryTimestampFrequency]; { const char *sl = getenv("XNATIVE_STALL_LOOK"); g_xn_stall_look = sl && atoi(sl) > 0; } { const char *hm = getenv("XNATIVE_HANG_MARKS"); g_xn_hang_marks = hm ? (uint32_t)MAX(0, MIN(atoi(hm), 2)) : 0u; }
   d->msc1dDirtyRows = calloc(MAX(c->view_rows, 1u), sizeof(uint32_t));
   d->msc1dWrRows = calloc(MAX(c->view_rows, 1u), sizeof(uint32_t));
   MTLResourceOptions o = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked; d->views = [m newBufferWithLength:MAX(c->view_rows, 1u) * sizeof(gpuViewRow) options:o]; d->samplers = [m newBufferWithLength:MAX(c->sampler_rows, 1u) * sizeof(gpuSamplerRow) options:o]; d->fault = [m newBufferWithLength:sizeof(gpuFault) + sizeof(gpuFaultOne) + 64u options:o]; d->queries = [m newBufferWithLength:8 * EXEC_QUERIES options:o];
-  d->envViewsGpu = d->views.gpuAddress; d->envSamplersGpu = d->samplers.gpuAddress; d->envFaultGpu = d->fault.gpuAddress;   // W26-A: env()
+  d->envViewsGpu = d->views.gpuAddress; d->envSamplersGpu = d->samplers.gpuAddress; d->envFaultGpu = d->fault.gpuAddress;   // env()
   d->uavDirty = [m newBufferWithLength:32768u options:o];
   _Static_assert(EXEC_RB_SLOT_BYTES == 32768u, "RB-1b slots mirror d->uavDirty's layout");
-  d->uavDirtySlots = [m newBufferWithLength:(NSUInteger)EXEC_RB_SLOTS * EXEC_RB_SLOT_BYTES options:o];   // R86-6 (RB-1b)
+  d->uavDirtySlots = [m newBufferWithLength:(NSUInteger)EXEC_RB_SLOTS * EXEC_RB_SLOT_BYTES options:o];
   d->rbSlotLock = OS_UNFAIR_LOCK_INIT;
-  d->rkOn = rp_keep_env() ? YES : NO;   // R86-51
+  d->rkOn = rp_keep_env() ? YES : NO;
   xn_rk_init(&d->rk, &g_rk_stats);
   d->rkOpenStores = 1u;
   d->rkOpenBufWrites = 1u;
@@ -28589,22 +27385,9 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
       execRtPlacesPack(d->rt, fits);
     }
   }
-  d->rtAliasLock = OS_UNFAIR_LOCK_INIT;
-  {
-    XnRtAliasConfig rta_cfg = xnRtAliasConfigFromEnv();
-    d->rtAliasPool = (XnRtAliasPool *)calloc(1, sizeof *d->rtAliasPool);
-    if (d->rtAliasPool) {
-      XnRtAliasBackend rta_be = { (__bridge void *)d, rt_alias_alloc_heap, rt_alias_free_heap };
-      xnRtAliasPoolInit(d->rtAliasPool, rta_cfg, rta_be);
-      if (rta_cfg.enabled) {
-        fprintf(stderr, "[RT_ALIAS_SHARE] enabled: min_kb=%llu share_pct=%u\n",
-                (unsigned long long)(rta_cfg.min_bytes >> 10), rta_cfg.share_pct);
-      }
-    }
-  }
   ((gpuViewRow *)d->views.contents)[0].read = d->tripwire.gpuAddress;
   ((gpuViewRow *)d->views.contents)[0].write = d->uavDirty.gpuAddress;
-  // R86-24b (L5): the reserved null row's word3 / levels carry the RB-1b slot buffer's GPU address for the legacy
+  // the reserved null row's word3 / levels carry the RB-1b slot buffer's GPU address for the legacy
   // shaders' slot marks (images.metal g_mark_slot, emit2 v2_mark_uav). No reader takes row 0's word3 / levels: gpuc's
   // view lookups require row != 0 before reading a row's fields, and MSC's metadata load extracts only word1 (still 0
   // here) and a generation it ignores for row 0.
@@ -28618,11 +27401,11 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     d->viewShadow[0].levels = (uint32_t)(d->uavDirtySlots.gpuAddress >> 32);
   }
   {
-    // Wave W22-A1/A2: XNATIVE_BIND_MEMO (default 1; 0 off; 2 strict).
+    // XNATIVE_BIND_MEMO (default 1; 0 off; 2 strict).
     d->rowVer = (_Atomic uint32_t *)calloc(d->c.view_rows ? d->c.view_rows : 1u, sizeof(_Atomic uint32_t));
     if (d->rowVer) d->rowIds = (XnRowId *)calloc(XN_ROW_IDS, sizeof(XnRowId));   // OOM: every look-up takes the lock
     if (d->rowVer) d->qbRows = (struct QbRow *)qb_rows_new(d->c.view_rows);
-    if (d->rowVer) d->rowNote = (uint64_t *)calloc(d->c.view_rows ? d->c.view_rows : 1u, sizeof *d->rowNote);   // W26-A
+    if (d->rowVer) d->rowNote = (uint64_t *)calloc(d->c.view_rows ? d->c.view_rows : 1u, sizeof *d->rowNote);
     d->bindMemoMode = mscMemoParseMode(getenv("XNATIVE_BIND_MEMO"));
     if (d->bindMemoMode && d->rowVer) {
       d->bindMemo = mscMemoTabNew(MSC_MEMO_ARENA_BYTES);
@@ -28638,7 +27421,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     { const char *fw = getenv("XNATIVE_FREE_WAITS"); if (fw && *fw) { const int v = atoi(fw); __atomic_store_n(&g_xn_free_waits, v <= 0 ? 0u : v == 1 ? 1u : 2u, __ATOMIC_RELAXED); } }   // at the start only
     { const char *qb = getenv("XNATIVE_QUICK_BIND"); if (qb && *qb) __atomic_store_n(&g_xn_quick_bind, (uint32_t)MIN(MAX(atoi(qb), 0), 3), __ATOMIC_RELAXED); }   // exec_quick_bind.inc
     atomic_store_explicit(&g_msc_memo_mode, d->bindMemoMode, memory_order_relaxed);
-    if (d->rowVer) {   // W22-A3
+    if (d->rowVer) {
       d->descCache = execNbDcNew();
       if (d->descCache) d->descCache->st = &g_desc_cache_stats;
     }
@@ -28649,7 +27432,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   d->mscViewRows = MAX(c->view_rows, 1u);
   d->mscSampRows = MAX(c->sampler_rows, 1u);
   // Fixed MSC view entries past the two row tables: 1024..1047 dummy SRVs, 1048 views metadata, 1049 the global
-  // uavDirty, 1056..1056+EXEC_RB_SLOTS-1 the R86-6 (RB-1b) per-ticket slots; the static ring starts after them.
+  // uavDirty, 1056..1056+EXEC_RB_SLOTS-1 the (RB-1b) per-ticket slots; the static ring starts after them.
   d->mscStaticResBase = d->mscViewRows * 2u + 1056u + EXEC_RB_SLOTS;
   d->mscStaticSampBase = d->mscSampRows * 2u;
   uint64_t msc_v_entries = (uint64_t)d->mscStaticResBase + kMscStaticRingRes;
@@ -28683,7 +27466,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     }
     mv[d->mscViewRows * 2u + 1048u] = (MscDescEntry){ d->views.gpuAddress, 0ull, (uint64_t)d->mscViewRows * sizeof(gpuViewRow) };
     mv[d->mscViewRows * 2u + 1049u] = (MscDescEntry){ d->uavDirty.gpuAddress, 0ull, (uint64_t)d->uavDirty.length };
-    for (uint32_t k = 0; k < EXEC_RB_SLOTS; k++)   // R86-6 (RB-1b)
+    for (uint32_t k = 0; k < EXEC_RB_SLOTS; k++)
       mv[d->mscViewRows * 2u + 1056u + k] = (MscDescEntry){ d->uavDirtySlots.gpuAddress + (uint64_t)k * EXEC_RB_SLOT_BYTES, 0ull,
                                                             (uint64_t)EXEC_RB_SLOT_BYTES };
     // Initialize sampler row 0 to a default point/clamp sampler, and mirror all pre-populated raw samplers!
@@ -28717,7 +27500,7 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   for (id<MTLAllocation> a in @[d->views, d->samplers, d->fault, d->queries, d->uavDirty, d->uavDirtySlots, d->tripwire, d->colourBad]) {
     xnLedgerAddMtl(d->ledger, a, XN_LEDGER_EXEC_MISC, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
   }
-  // MC2-RAWPAGES: variant shaders read 8 bytes at env+96, so the env is 112 B whenever the flag is on (slot 0 if the
+  // variant shaders read 8 bytes at env+96, so the env is 112 B whenever the flag is on (slot 0 if the
   // ring failed: no marks); one ring per process, slots made on first use.
   d->rpEnv = xnRawpagesFlag() ? YES : NO;
   d->rpCur = 0;
@@ -28726,34 +27509,12 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     d->rpOn = xnRpRingOn() ? YES : NO;
     fprintf(stderr, "[RAWPAGES] %s: %u slots of %zu bytes (lazy), env 112 B\n", d->rpOn ? "on" : "FAILED", (unsigned)XN_RP_SLOTS, XN_RP_SLOT_BYTES);
   }
-  // MC2-RT-GPU: one read-through buffer per process (bitmap + summary + table ring), SHADOW until the core says LIVE.
-  d->rtEnv = xnReadthroughFlag() ? YES : NO;
-  d->rtGpu = 0;
-  if (d->rtEnv) {
-    pthread_mutex_init(&d->rtLock, NULL);
-    d->rtBuf = [d->device newBufferWithLength:(NSUInteger)XN_RT_BUF_BYTES options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-    if (d->rtBuf) {
-      memset(d->rtBuf.contents, 0, (size_t)XN_RT_BUF_BYTES);
-      xnRtStateInit(&d->rtState, d->rtBuf.contents);
-      d->rtState.gpu_order = 1;  // MC2-WP9: tree items and views retire by tickets
-      resident(d, d->rtBuf, XN_LEDGER_EXEC_MISC);
-      d->rtGpu = d->rtBuf.gpuAddress;
-      if (d->rtGpu & 0xfffull) {  // the root needs the low 12 bits (never seen: buffers are page aligned)
-        fprintf(stderr, "[RT] buffer at 0x%llx is not 4 KiB aligned: read-through off\n", (unsigned long long)d->rtGpu);
-        d->rtGpu = 0;
-      }
-      d->rtViews = [NSMutableDictionary new];
-      d->rtHandles = [NSMutableDictionary new];
-      d->rtRetire = [NSMutableArray new];
-    }
-    fprintf(stderr, "[RT] read-through %s: buffer %llu bytes, mode SHADOW, env 112 B\n", d->rtBuf ? "on" : "FAILED", (unsigned long long)XN_RT_BUF_BYTES);
-  }
   // C8: Track executor helper compute pipelines in XN_LEDGER_PIPELINE (non-resident directly-bound PSOs).
   for (id<MTLComputePipelineState> pso in @[d->over, d->finiteHdr, d->finiteHdrFsr4, d->transfer4444, d->bytes, d->diffUnits, d->fill, d->clock, d->binary, d->blit2d, d->comp2d, d->patchViewRows]) {
     xnLedgerTrackMtl(d->ledger, (id<MTLAllocation>)pso, XN_LEDGER_PIPELINE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
   }
   if (d->rtConvertInst) xnLedgerTrackMtl(d->ledger, (id<MTLAllocation>)d->rtConvertInst, XN_LEDGER_PIPELINE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
-  {   // R86-58: optional; without comp2d_pair present2 keeps two comp2d dispatches.
+  {   // optional; without comp2d_pair present2 keeps two comp2d dispatches.
     id<MTLFunction> pf = [l newFunctionWithName:@"comp2d_pair"];
     d->comp2dPair = pf ? [m newComputePipelineStateWithFunction:pf error:nil] : nil;
     if (d->comp2dPair) xnLedgerTrackMtl(d->ledger, (id<MTLAllocation>)d->comp2dPair, XN_LEDGER_PIPELINE, XN_LEDGER_AUTO_BYTES, (uintptr_t)d);
@@ -28781,13 +27542,13 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   d->p2Queue = [m newMTL4CommandQueue];
   d->p2KickQueue = [m newCommandQueue];
   {
-    // R86-78A: macOS 27.1 cross-queue MTLSharedEvent misses wake doorbells (4,000 ms stall, identical to R86-75D on
-    // hw0 and R86-76C1 on fsr4Event). So GPU-private MTLEvent.
+    // macOS 27.1 cross-queue MTLSharedEvent misses wake doorbells (4,000 ms stall, identical to on
+    // hw0 on fsr4Event). So GPU-private MTLEvent.
     d->p2StartEvent = [m newEvent];
     d->p2DoneEvent  = [m newEvent];
   }
   d->p2FxFence = [m newFence];
-  {   // R86-60D (exec_p2_sched.h): XNATIVE_P2_TIMELINE
+  {   // XNATIVE_P2_TIMELINE
     if (p2_tl_on()) {
       d->p2tl = calloc(1, sizeof *d->p2tl);
       pthread_mutex_init(&d->p2tlMu, NULL);
@@ -28852,28 +27613,28 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
     dispatch_resume(d->cacheSeal);
   }
   ExecDev v = {(void *)CFBridgingRetain(d), (__bridge void *)d->queue, d->nHw, t_begin, t_sync_hw, t_serial_only, t_pending_global_sync, t_take_global_sync, t_jobs, t_ops, t_present, t_commit, t_post, t_show, t_present2, t_show2, t_drop, t_row, t_read, t_read_plane, t_read_out, t_faults, t_diag, t_drain_uav_dirty, t_inv_rt, t_destroy, t_set_max_barriers, t_present2_dropped, t_wait_present2, t_wake_shutdown, t_quiesce, t_queue_barrier, t_set_pass_prof, t_detach_pass_prof, t_finish_pass_prof, t_set_timed_can_opt, t_cancel_maps, t_flush_retired, t_plan_digest, t_encode_failed, t_abort_ticket, t_commit_checked,
-                t_jobs /* lane_fills (MC2-CUTOVER WP7): MC2-WP9's poison fills are convert jobs (kernel 0x50, the fill kernel) */,
-                t_lane_blits /* lane_blits (MC2-LIVEEXEC step 3, D-LEAD-I1-BLIT) */,
-                t_lane_images /* lane_images (MC2-LIVEEXEC export step) */,
-                t_export_befores /* export_befores (MC2-CUTOVER WP4 step 4) */,
-                t_h_ring /* h_ring (MC2-H-MIN) */, t_h_dsts /* h_dsts (MC2-H-MIN) */, t_h_inspect /* h_inspect (Step 0) */,
+                t_jobs,
+                t_lane_blits,
+                t_lane_images,
+                t_export_befores,
+                t_h_ring, t_h_dsts, t_h_inspect,
                 t_present2_async /* present2_async (R78) */, t_present2_inflight /* present2_inflight (R78) */,
                 t_stage_view_row_timed /* stage_view_row (R78) */, t_has_ready_staged_views /* has_ready_staged_views (R78) */,
                 t_flush_staged_views /* flush_staged_views (R78) */,
-                t_range_alias /* range_alias (R85-7 P1) */, t_jobs_multi /* jobs_multi (R85-7 P3) */,
-                t_gpu_page_at /* gpu_page_at (R85-7b P1) */, t_reclaim_why /* reclaim_why (R86-2B/2C) */,
-                t_drain_uav_dirty_ticket /* drain_uav_dirty_ticket (R86-6 RB-1b) */,
-                t_queue_progress /* queue_progress (R86-9 I2) */,
-                execRtOnly(d->rt) ? 1u : 0u /* rt_only (R86-10A): d->rt is made above, before execMake, never re-made */,
+                t_range_alias, t_jobs_multi,
+                t_gpu_page_at, t_reclaim_why,
+                t_drain_uav_dirty_ticket,
+                t_queue_progress,
+                execRtOnly(d->rt) ? 1u : 0u,
                 t_recover_poll /* recover_poll: live hw[q] queue swap at the next ticket's begin */,
-                d->atomic64Ok ? 1u : 0u /* atomic64 (R86-20b-1): ulong texture atomics on RG32Uint/Sint (Apple9) */,
-                (__bridge void *)(d->hw[0] ? d->hw[0]->event : nil) /* hw0_event (R86-75B) */,
-                t_note_hw0_wait /* note_hw0_wait (R86-75B) */,
-                t_hw0_done /* hw0_done (R86-76A Item 5) */,
-                t_hw_outstanding /* hw_outstanding (R86-86A Wave V4 Rank 1) */,
-                t_materialize_upload_targets /* materialize_upload_targets (R86-87A Wave W1) */,
+                d->atomic64Ok ? 1u : 0u,
+                (__bridge void *)(d->hw[0] ? d->hw[0]->event : nil),
+                t_note_hw0_wait,
+                t_hw0_done,
+                t_hw_outstanding,
+                t_materialize_upload_targets,
                 t_row_retiring,
-                t_tex_phys_bytes /* tex_phys_bytes (W24 X-ray) */, t_leaving /* leaving */, t_row_leaving /* row_leaving */, t_row_changed /* row_changed */, t_row_pair /* row_pair */,
+                t_tex_phys_bytes, t_leaving /* leaving */, t_row_leaving /* row_leaving */, t_row_changed /* row_changed */, t_row_pair /* row_pair */,
                 t_levels_seen /* levels_seen */, t_freed_rt /* freed_rt */};
   d->e = execMake(&v, mem, c, why);
   if (!d->e) { t_destroy(v.self); return NULL; }
@@ -28883,203 +27644,6 @@ Exec *execCreate(void *device, Mem *mem, const ExecConfig *c, ExecErr *why) { @a
   }
   return d->e;
 } }
-
-// ---- MC2-RT-GPU: the read-through executor API (include/xn_rt_exec.h; xn/mcore2/10_RT_GPU.md, 09_READTHROUGH.md)
-// An entry reads its twin through its own view (a uint view of the element for family-0 colour, the depth format
-// itself for one-plane depth), made here, put in residency before its resource ID is published (D6 rule 1). MC2-WP9:
-// the view lives as long as its entry (later versions carry the entry and its resource ID); when an apply drops or
-// replaces the entry, the view retires with that apply's stamp (the committed ticket read after the publish) and
-// leaves residency only once that ticket ended, like the slice (xn_rt.h, GPU-ordered retire). Thread-safe: rtLock.
-static uint32_t rt_kind(id<MTLTexture> t, int depth) {
-  switch (t.textureType) {
-  case MTLTextureType2D: return depth ? XN_RT_K_DEPTH : XN_RT_K_2D;
-  case MTLTextureType2DArray: return depth ? XN_RT_K_DEPTHA : XN_RT_K_2DA;
-  case MTLTextureType3D: return depth ? ~0u : XN_RT_K_3D;
-  default: return ~0u;
-  }
-}
-// One entry for src, or 0 (skipped). The view goes to `views`. MC2-CUTOVER R2: the base is read, its rt_live counted and
-// the view made under d->lock, so a texture swap or demat (both under d->lock) either sees the entry or runs before it
-// (rt_entry then reads the new storage). The caller drops the count when the entry does not stand (execRtSet).
-static int rt_entry(__unsafe_unretained ExecMetal *d, const XnRtTwinSrc *s, XnRtTwin *out, NSMutableArray *views) {
-  ExecObject *o = execObject(s->handle);
-  if (!o || o->kind != EXEC_TEXTURE || o->view || o->lazy || !o->object ||
-      o->samples > 1) return 0;
-  TexDesc td = {.format = s->format, .dimension = s->dim, .width = s->width, .height = s->height, .depth = s->depth ? s->depth : 1,
-                .levels = s->levels, .slices = s->slices, .samples = 1, .mode = s->mode};
-  TexFormat f;
-  char why[96];
-  if (texFormat(s->format, &f, why) != TEX_OK) return 0;
-  int cls = xnRtFormatClass(f.metal, f.metal_uint, f.bytes, f.planes, f.compressed);
-  XnRtPlane p;
-  if (cls < 0 || texRtPlane(&td, 0, &p, why) != TEX_OK || p.bytes != s->plane_bytes) return 0;
-  if (!xnRtBuildEntry(&p, (uint32_t)cls, out, why)) return 0;
-  [d->lock lock];
-  id<MTLTexture> base = atomic_load_explicit(&o->alive, memory_order_acquire) && !o->lazy ? (__bridge id<MTLTexture>)o->object : nil;
-  uint32_t kind = base ? rt_kind(base, cls != XN_RT_F_BITS) : ~0u;
-  id<MTLTexture> v = nil;
-  if (base && base.mipmapLevelCount == s->levels && base.sampleCount <= 1 && kind != ~0u) {
-    NSUInteger slices = base.textureType == MTLTextureType3D ? 1 : base.arrayLength;
-    v = [base newTextureViewWithPixelFormat:(cls == XN_RT_F_BITS ? (MTLPixelFormat)f.metal_uint : base.pixelFormat)
-                                textureType:base.textureType levels:NSMakeRange(0, base.mipmapLevelCount) slices:NSMakeRange(0, slices)];
-  }
-  if (v) atomic_fetch_add_explicit(&o->rt_live, 1u, memory_order_acq_rel);
-  [d->lock unlock];
-  if (!v) return 0;
-  resident(d, v, XN_LEDGER_EXEC_MISC);
-  [views addObject:v];
-  out->at = s->plane_at;
-  out->va = s->va, out->end = s->va + s->bytes, out->id = s->id, out->kind = kind;
-  out->tex = v.gpuResourceID._impl;
-  return 1;
-}
-// After a successful apply: stamp what the new version retired, move the dropped entries' views to the retire list with
-// the same stamp.
-static void rt_after_apply_locked(__unsafe_unretained ExecMetal *d) {
-  // MC2-RTTAB: read after the publish. A ticket encodes its root at encode (env), so the open ticket may hold the old
-  // root while `committed` is one below it: C = max(committed, open ticket) (neon consult Q2.2).
-  const uint64_t c = execRetireTicket(d->e);
-  xnRtStamp(&d->rtState, c);
-  for (uint32_t k = 0; k < d->rtState.ngone; k++) {
-    NSNumber *key = @(d->rtState.gone[k].tex);
-    NSNumber *h = d->rtHandles[key];
-    if (h) {  // MC2-CUTOVER R2: the entry no longer holds its texture
-      ExecObject *o = execObjectRaw((ExecHandle)h.unsignedIntValue);
-      if (o) atomic_fetch_sub_explicit(&o->rt_live, 1u, memory_order_acq_rel);
-      [d->rtHandles removeObjectForKey:key];
-    }
-    id<MTLTexture> v = d->rtViews[key];
-    if (!v) continue;
-    [d->rtRetire addObject:@[v, @(c)]];
-    [d->rtViews removeObjectForKey:key];
-  }
-}
-// The views whose stamp ended leave the residency set (xn_rt_retire.h: compacted by index, tests/unit/test_rt_retire.m).
-static void rt_free_ended_locked(ExecMetal *d) {
-  const uint64_t ended = execEnded(d->e);
-  xnRtSetEnded(&d->rtState, ended);
-  xnRtRetireSweep(d->rtRetire, ended, ^(id v) { xnLedgerRemoveMtl(d->ledger, (id<MTLAllocation>)v); });
-}
-uint32_t execRtSet(Exec *e, const XnRtTwinSrc *src, uint32_t n, int replace_all, uint32_t max_entries, uint32_t *skipped) { @autoreleasepool {
-  ExecMetal *d = of(e);
-  if (skipped) *skipped = 0;
-  if (!d || !d->rtEnv || !d->rtBuf) return 0;
-  if (max_entries > XN_RT_SLOTS - 1u) max_entries = XN_RT_SLOTS - 1u;
-  XnRtTwin *ents = calloc(max_entries ? max_entries : 1, sizeof *ents);
-  ExecHandle *hs = calloc(max_entries ? max_entries : 1, sizeof *hs);
-  NSMutableArray *views = [NSMutableArray new];
-  uint32_t m = 0, skip = 0;
-  if (!ents || !hs) { free(ents); free(hs); if (skipped) *skipped = n; return 0; }
-  pthread_mutex_lock(&d->rtLock);
-  rt_free_ended_locked(d);
-  for (uint32_t i = 0; i < n && m < max_entries; i++) {
-    int clash = 0;  // disjoint entries only (an alias twin on the same bytes is stale: 06 alias rule)
-    for (uint32_t k = 0; k < m && !clash; k++) clash = src[i].va < ents[k].end && ents[k].va < src[i].va + src[i].bytes;
-    if (!clash && rt_entry(d, &src[i], &ents[m], views)) hs[m++] = src[i].handle;
-    else skip++;
-  }
-  (void)xnLedgerCommit(d->ledger, XN_LEDGER_COMMIT_BEFORE_PUBLISH);  // the views are resident before their IDs are published
-  char why[96];
-  if (!xnRtApply(&d->rtState, ents, m, NULL, 0, replace_all, why)) {
-    fprintf(stderr, "[RT] set refused: %s\n", why);
-    for (id<MTLTexture> v in views) xnLedgerRemoveMtl(d->ledger, (id<MTLAllocation>)v);
-    for (uint32_t k = 0; k < m; k++) {  // MC2-CUTOVER R2: no entry stands
-      ExecObject *o = execObjectRaw(hs[k]);
-      if (o) atomic_fetch_sub_explicit(&o->rt_live, 1u, memory_order_acq_rel);
-    }
-    m = 0;
-  } else {
-    rt_after_apply_locked(d);
-    for (uint32_t k = 0; k < m; k++) { d->rtViews[@(ents[k].tex)] = views[k]; d->rtHandles[@(ents[k].tex)] = @(hs[k]); }
-  }
-  pthread_mutex_unlock(&d->rtLock);
-  free(ents);
-  free(hs);
-  if (skipped) *skipped = skip;
-  return m;
-} }
-int execRtClear(Exec *e, const uint32_t *ids, uint32_t n) {
-  ExecMetal *d = of(e);
-  if (!d || !d->rtEnv || !d->rtBuf) return 0;
-  char why[96];
-  pthread_mutex_lock(&d->rtLock);
-  rt_free_ended_locked(d);
-  int ok = xnRtApply(&d->rtState, NULL, 0, ids, n, 0, why);
-  if (ok) rt_after_apply_locked(d);
-  else fprintf(stderr, "[RT] clear refused: %s\n", why);
-  pthread_mutex_unlock(&d->rtLock);
-  return ok;
-}
-uint32_t execRtFlushed(Exec *e, const uint32_t *ids, uint32_t n) {
-  ExecMetal *d = of(e);
-  if (!d || !d->rtEnv || !d->rtBuf) return 0;
-  pthread_mutex_lock(&d->rtLock);
-  uint32_t m = xnRtFlushed(&d->rtState, ids, n);
-  pthread_mutex_unlock(&d->rtLock);
-  return m;
-}
-uint32_t execRtPagesSet(Exec *e, uint64_t va, uint64_t end) {
-  ExecMetal *d = of(e);
-  if (!d || !d->rtEnv || !d->rtBuf) return 0;
-  return xnRtPagesSet(&d->rtState, va, end);
-}
-void execRtReport(Exec *e, FILE *out, const char *why) {
-  ExecMetal *d = of(e);
-  if (!d || !d->rtEnv || !d->rtBuf) return;
-  pthread_mutex_lock(&d->rtLock);
-  const uint32_t *h = d->rtBuf.contents;
-  uint64_t c[14];
-  for (int k = 0; k < 14; k++) c[k] = __atomic_load_n(&h[k], __ATOMIC_RELAXED);
-  const uint32_t mode = __atomic_load_n(&h[XN_RT_H_MODE], __ATOMIC_RELAXED);
-  const uint32_t n = d->rtState.live;
-  const uint64_t bytes = d->rtState.live_bytes;
-  fprintf(out, "[RT] %s: mode %s entries %u (%.1f MiB) versions %llu | slow %llu twin %llu notwin %llu mismatch %llu retry %llu torn %llu bvh_in_twin %llu bytes %llu samples %llu"
-          " poison_clusters %llu poison_slots %llu poison_fmt8 %llu | since last: slow %llu twin %llu mismatch %llu poison_clusters %llu\n",
-          why, mode ? "LIVE" : "SHADOW", n, (double)bytes / 1048576.0, (unsigned long long)d->rtState.versions,
-          (unsigned long long)c[XN_RT_H_SLOW], (unsigned long long)c[XN_RT_H_TWIN], (unsigned long long)c[XN_RT_H_NOTWIN],
-          (unsigned long long)c[XN_RT_H_MISMATCH], (unsigned long long)c[XN_RT_H_RETRY], (unsigned long long)c[XN_RT_H_TORN],
-          (unsigned long long)c[XN_RT_H_BVH], (unsigned long long)c[XN_RT_H_BYTES], (unsigned long long)c[XN_RT_H_NSAMPLE],
-          (unsigned long long)c[XN_RT_H_PCLUSTER], (unsigned long long)c[XN_RT_H_PSLOT], (unsigned long long)c[XN_RT_H_PFMT8],
-          (unsigned long long)(c[XN_RT_H_SLOW] - d->rtLast[XN_RT_H_SLOW]), (unsigned long long)(c[XN_RT_H_TWIN] - d->rtLast[XN_RT_H_TWIN]),
-          (unsigned long long)(c[XN_RT_H_MISMATCH] - d->rtLast[XN_RT_H_MISMATCH]), (unsigned long long)(c[XN_RT_H_PCLUSTER] - d->rtLast[XN_RT_H_PCLUSTER]));
-  memcpy(d->rtLast, c, sizeof c);
-  if (d->rtState.gpu_order)
-    fprintf(out, "[RT-LIVE] %s: in use (high, of) slots %u (%u, %u) nodes %u (%u, %u) leaves %u (%u, %u) subs %u (%u, %u), retiring %u, "
-            "pool_full %llu, copied %.1f MiB (max %llu B per apply), views %lu (retiring %lu), swaps under a live entry %llu, demats refused %llu\n",
-            why, xnRtInUse(&d->rtState, XN_RT_P_SLOT), d->rtState.used_hi[XN_RT_P_SLOT], XN_RT_SLOTS - 1u, xnRtInUse(&d->rtState, XN_RT_P_NODE),
-            d->rtState.used_hi[XN_RT_P_NODE], XN_RT_NODES - 1u, xnRtInUse(&d->rtState, XN_RT_P_LEAF), d->rtState.used_hi[XN_RT_P_LEAF],
-            XN_RT_LEAVES - 1u, xnRtInUse(&d->rtState, XN_RT_P_SUB), d->rtState.used_hi[XN_RT_P_SUB], XN_RT_SUBS - 1u, d->rtState.nret,
-            (unsigned long long)(d->rtState.refused_full[0] + d->rtState.refused_full[1] + d->rtState.refused_full[2] + d->rtState.refused_full[3]),
-            (double)d->rtState.copied / 1048576.0, (unsigned long long)d->rtState.copied_max, (unsigned long)d->rtViews.count,
-            (unsigned long)d->rtRetire.count,
-            (unsigned long long)atomic_load(&d->rtSwapLive), (unsigned long long)atomic_load(&d->rtDematRefused));
-  {  // the counting form (XNATIVE_READTHROUGH=count): executed read sites per kind and per descriptor size bin, 64-bit
-    static const char *const kn[7] = {"smem", "sbuf", "mubuf", "global", "vfetch", "bvh", "fmt"};
-    static const char *const bn[8] = {"<=4K", "<=64K", "<=1M", "<=16M", "<=256M", "<=4G", ">4G", "nodesc"};
-    uint64_t tot = 0, k64[7], b64[8];
-    for (int k = 0; k < 7; k++) tot += k64[k] = (uint64_t)h[16 + 2 * k] | (uint64_t)h[17 + 2 * k] << 32;
-    for (int b = 0; b < 8; b++) b64[b] = (uint64_t)h[32 + 2 * b] | (uint64_t)h[33 + 2 * b] << 32;
-    if (tot) {
-      fprintf(out, "[RT-COUNT] %s: lanes %llu |", why, (unsigned long long)tot);
-      for (int k = 0; k < 7; k++) fprintf(out, " %s %llu", kn[k], (unsigned long long)k64[k]);
-      fprintf(out, " | desc");
-      for (int b = 0; b < 8; b++) fprintf(out, " %s %llu", bn[b], (unsigned long long)b64[b]);
-      fprintf(out, "\n");
-    }
-  }
-  uint32_t ns = (uint32_t)(c[XN_RT_H_NSAMPLE] < XN_RT_SAMPLES ? c[XN_RT_H_NSAMPLE] : XN_RT_SAMPLES);
-  const XnRtSample *sm = (const XnRtSample *)((const uint8_t *)d->rtBuf.contents + XN_RT_SAMPLE_OFF);
-  for (uint32_t i = d->rtSampleShown; i < ns; i++) {
-    const XnRtSample *s = &sm[i];
-    const XnRtTwin *t = xnRtSlotEntry(&d->rtState, xnRtSlotOf(&d->rtState, s->id));
-    fprintf(out, "[RT-SAMPLE] %u va 0x%llx twin %u off 0x%llx n %u round %u twin %08x %08x %08x %08x mem %08x %08x %08x %08x%s\n", i,
-            (unsigned long long)s->va, s->id, t ? (unsigned long long)(s->va - t->va) : 0ull, s->nbytes, s->round, s->twin[0], s->twin[1], s->twin[2], s->twin[3],
-            s->mem[0], s->mem[1], s->mem[2], s->mem[3], t ? "" : " (entry gone)");
-  }
-  d->rtSampleShown = ns;
-  pthread_mutex_unlock(&d->rtLock);
-  fflush(out);
-}
 
 void execSetNativeBindHooks(Exec *e, ExecNbFallbackFn fb_fn, ExecNbSpecReqFn spec_fn, void *ud) {
   if (!e) return;

@@ -276,8 +276,7 @@ static int run_edit(int kase) {
   return s.upload_first;
 }
 #ifndef NO_LISTS
-// The same calls twice, on an executor that walks the whole queue for a boost (execTestBoostWalk) and then on one with a list per texture: after every
-// call the queue holds the same items in the same order. The second one also compares its lists with the walk itself (XNATIVE_UP_IDX_CHECK=1).
+// Compare the queue after each boost with the order from a full walk.
 enum { L_TEX = 24, L_JOBS = 40, L_OPS = 140, L_DUMP = 1 << 16 };
 static uint32_t l_rng;
 static uint32_t l_rnd(uint32_t n) { l_rng ^= l_rng << 13; l_rng ^= l_rng >> 17; l_rng ^= l_rng << 5; return l_rng % n; }
@@ -289,9 +288,7 @@ static void lists_side(uint32_t seed, int walk) {
   size_t at = 0;
   ExecHandle t[L_TEX];
   l_rng = seed * 2654435761u | 1u;
-  EnvPin pin = env_pin("XNATIVE_UP_IDX_CHECK", walk ? "0" : "1");
   Exec *e = make_exec(&d, 1, 0);
-  env_unpin(pin);
   if (walk) execTestBoostWalk(e);
   const ExecHandle pipe = make_compute_pipe(e);
   const ExecObject ro = {.kind = EXEC_TEXTURE, .format = 70, .type = 2, .width = 64, .height = 64, .depth = 1, .levels = 1, .slices = 1, .samples = 1, .usage = 1};

@@ -33,13 +33,6 @@ enum {
   MEM_GPU_NONE = 64, MEM_GPU_R = 128, MEM_GPU_RW = 256
 };
 
-// Behavior for unmapped pages inside a reserved GPU window (e.g., missing corpus pages vs strict faults).
-typedef enum {
-  MEM_UNMAPPED_DEFAULT = 0,     // Existing sparse window behavior
-  MEM_UNMAPPED_ZERO_PAGE = 1,   // Map unmapped GPU window slots to zero page (tracks stores via memZeroClean)
-  MEM_UNMAPPED_FAULT_TRAP = 2   // Strict trap/check mode for tests & audits
-} MemUnmappedMode;
-
 Mem *memCreate(void *device /* id<MTLDevice> */, MemErr *why);
 // Fixed at creation so queue attachment and ledger commits always agree.
 Mem *memCreateWithResidency(void *device, MemErr *why, int detached);
@@ -181,7 +174,6 @@ void memSetGuard(Mem *, MemGuardTouch touch, MemGuardFresh fresh, void *ctx);
 // its number may be used again. MEM_BUSY: the calling thread holds a bracket there, so the promise cannot be kept (the
 // arms before that one stand). MEM_NOT_RESERVED: no guard is set.
 MemErr memGuardProtect(Mem *, const uint32_t (*arm)[2], uint32_t n);
-void memSetUnmappedMode(Mem *, MemUnmappedMode mode);
 void memSetGpuFallback(Mem *, int on);
 
 // GPU mappings, window table, residency, and contiguous completion frontier.
@@ -261,7 +253,6 @@ uint32_t memGpuRangeUpAlias(Mem *, uint64_t va, uint64_t bytes);
 //   MEM_BAR_SL        a backed page is pinned by a SharedLinear lease (every page, also past an unbacked one).
 //   MEM_BAR_WINDOW    the range starts in a window's STEP overlap or crosses into the next window; also !m / bytes 0 /
 //                     wrap / outside mem.
-// Exact equivalences (bit-for-bit, any va / bytes, tests/unit/test_mem_bar_facts.c):
 //   memGpuRangeAliased(m, va, bytes)          == (f != 0)
 //   memGpuRangeHasSharedLinear(m, va, bytes)  == ((f & MEM_BAR_SL) != 0)
 //   memGpuRangeRbAlias(m, va, bytes)          == (f & (MEM_BAR_UNBACKED | MEM_BAR_MULTI_VA))
@@ -291,12 +282,6 @@ void memGpuBarFactsStats(Mem *, MemBarFactsStats *out);   // any thread; relaxed
 // with an exact per-page SharedLinear pin check (before run merging, so merged gaps
 // between physical runs never falsely hit unrelated SL pages). out_has_sl may be NULL.
 uint32_t memGpuPhysRunsSl(Mem *, uint64_t va, uint64_t bytes, uint64_t (*runs)[2], uint32_t cap, uint32_t *out_n, int *out_has_sl);
-// Thread-safe (any thread) exact physical byte-run snapshot behind guest
-// [va, va + bytes). Prefers m->cpu[g] (reflecting synchronous memMap/memScatter before async GPU map lands),
-// falls back to m->gpu[g]. Only Metal-owned physical pages (< HOST) qualify; NEVER merges gaps between disjoint
-// physical pages. Writes sorted, disjoint, strictly-coalesced [lo, hi) runs ((phys_page << 16) | off) to runs[].
-enum { MEM_PHYS_RUNS_OK = 0u, MEM_PHYS_RUNS_UNBACKED = 1u, MEM_PHYS_RUNS_OVERFLOW = 2u };
-uint32_t memPhysRuns(Mem *, uint64_t va, uint64_t bytes, uint64_t (*runs)[2], uint32_t cap, uint32_t *out_n);
 // Monotonic generation incremented on every SharedLinear lease pin / unpin (keys cached has_sl in XnBdBigCache).
 uint64_t memLinLeaseGen(Mem *);
 // exact dense linear binding. A guest range qualifies only when, under one mapping snapshot,
@@ -478,11 +463,6 @@ int memDecoupleTestTriggerWritePromote(Mem *m, uint32_t page);
 uint8_t memDecoupleTestDemoteState(const Mem *m, uint32_t page);
 uint32_t memDecoupleTestTrackedCount(const Mem *m, uint32_t page);
 uint32_t memDecoupleTestPendingPromoteCount(const Mem *m);
-// The barrier tests take the same locks and update the same generations after each store as the production writers.
-void memBarFactsTestSetOwn(Mem *m, uint32_t own);                  // window geometry (STEPs per window); 0 = none
-void memBarFactsTestSetGpu(Mem *m, uint64_t va, uint32_t entry);   // raw GPU entry of va's granule (backing + 1 / 0)
-void memBarFactsTestSetRefs(Mem *m, uint32_t page, uint32_t refs); // raw GPU mapping count of a physical page
-void memBarFactsTestPin(Mem *m, uint32_t first, uint32_t n, int pin); // SharedLinear lease pin (1) / unpin (0)
 
 const char *memText(MemErr);
 

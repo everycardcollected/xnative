@@ -97,21 +97,21 @@ static int load_texmem_mode(XnConfig *out, char *err, size_t cap) {
   uint32_t said = 0;
   const char *p = getenv("XNATIVE_TEXMEM");
   if (!p || !*p) p = "shared-all";
-  out->texmem = !strncmp(p, "shared-all", 10) ? 3 : 0;
+  int valid = !strncmp(p, "shared-all", 10);
   out->texmem_parts = XN_TEXMEM_PARTS;
-  for (const char *at = p + (out->texmem ? 10 : 0); out->texmem && *at;) {
-    if (*at++ != '-') { out->texmem = 0; break; }
+  for (const char *at = p + (valid ? 10 : 0); valid && *at;) {
+    if (*at++ != '-') { valid = 0; break; }
     const int off = !strncmp(at, "no", 2);
     if (off) at += 2;
     size_t i = 0;
     while (i < sizeof more / sizeof *more && (strncmp(at, more[i].word, strlen(more[i].word)) || (said & more[i].part))) i++;
-    if (i == sizeof more / sizeof *more) { out->texmem = 0; break; }
+    if (i == sizeof more / sizeof *more) { valid = 0; break; }
     said |= more[i].part;
     if (off) out->texmem_parts &= ~more[i].part; else out->texmem_parts |= more[i].part;
     at += strlen(more[i].word);
   }
-  g_texmem_parts = out->texmem ? out->texmem_parts : XN_TEXMEM_PARTS;
-  if (out->texmem) return 0;
+  g_texmem_parts = valid ? out->texmem_parts : XN_TEXMEM_PARTS;
+  if (valid) return 0;
   if (err && cap) snprintf(err, cap, "XNATIVE_TEXMEM='%s' invalid (shared-all, then -[no]ownrow, giveback, maps, skipzero, samestaged)", p);
   return -1;
 }

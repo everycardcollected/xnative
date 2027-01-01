@@ -1,14 +1,6 @@
-// MC2-RT-GPU (xn/mcore2/10_RT_GPU.md, include/xn_rt.h): the Metal helpers of the read-through variant. Emitted only when
-// gpuOptions.readthrough is set and the shader has a raw read site (C.usesRx), so flag-off MSL is byte-identical.
+// Only shaders that use read-through need these Metal helpers.
 //
-// Each raw read site keeps its load and then makes ONE call to a non-inlined helper, x = g_rx_*(<access>, x, env):
-//   - the helper returns x at once when the read-through buffer (env word 14) is 0;
-//   - else it checks the 4 KiB page bitmap (first/last page of the span; the summary word is voted per SIMD group:
-//     the first active lane loads it and broadcasts it, lanes whose word differs load their own);
-//   - on a hit it calls the slow path, which finds the entry, gathers the twin bytes (xn_rt_gather, the decode shared
-//     with the C tests), compares them with the memory bytes, counts, samples mismatches, and in LIVE mode (header
-//     word 1) replaces the bytes; in SHADOW mode (test mode) it returns the memory bytes.
-// No per-site inline work beyond the call (an inlined check at every site made Apple's backend 14x slower, 07 §4).
+// By default each raw read calls one helper that checks the page bitmap and reconstructs deferred bytes only on a hit.
 #include "gpuc.h"
 #include <stdlib.h>
 #include <string.h>
@@ -42,8 +34,7 @@ static const char rxMid[] =
   "  b[0] = v.x; b[1] = v.y; b[2] = v.z; b[3] = v.w;\n"
   "}\n";
 static const char rxCore[] =
-  // The env word: the buffer address (4 KiB aligned) | the table root this draw / dispatch latched at encode (MC2-RTTAB).
-  // Every pointer into the buffer goes through g_rx_buf; g_rx_slow and g_rx_bvh take the root from the low 12 bits.
+  // The low 12 bits of the aligned buffer address hold the tree root saved for this draw or dispatch.
   "inline ulong g_rx_base(constant gpuEnv &w) { return ((constant ulong *)&w)[14]; }\n"
   "inline ulong g_rx_buf(ulong rt) { return rt & ~0xffful; }\n"
   // The slots of the twins holding the first and the last byte of [e, e + n) in the latched version (-1: none; the
@@ -168,7 +159,7 @@ static const char rxCore[] =
   "  if (sgn != 0u) x = nb == 1u ? uint(int(x << 24) >> 24) : uint(int(x << 16) >> 16);\n"
   "  return x;\n"
   "}\n"
-  // BVH node / HW-RT candidate reads: check only (A-BVH-NOT-TWIN). Bytes inside an entry count XN_RT_H_BVH (fail loud).
+  // Count a traversal read that overlaps a deferred texture without changing its bytes.
   "__attribute__((noinline)) static void g_rx_bvh(ulong va, uint span, constant gpuEnv &w) {\n"
   "  ulong rt = g_rx_base(w);\n"
   "  if (rt == 0ul || !g_rx_hit(va, span, rt, w)) return;\n"
@@ -240,69 +231,7 @@ static const char rxFormats[] =
   "  return (q.x & 0xffffu) | ((q.y & 0xffffu) << 16);\n"
   "}\n";
 
-// RX_M_FMTCOLD (candidate fix for the runtime ICE on mesh stages with ~70 formatted-load sites): the per-site formatted
-// helpers keep only the format size, the room test and the page check; the raw re-read, the slow path and the generic
-// format decode move into ONE non-inlined cold function, called only on a hit.
-static const char rxFormatsCold[] =
-  "inline uint4 g_rx_conv(uint format, uint sel, uint4 raw, uint want) {\n"
-  "  uint2 f = g_format(format);\n"
-  "  bool whole = f.y == 4u || f.y == 5u;\n"
-  "  uint4 v = 0u, c = g_split(f.x, raw), bits = g_formatBits(f.x);\n"
-  "  for (uint k = 0; k < 4u; k++) v[k] = g_decode1(c[k], bits[k], f.y);\n"
-  "  if (!bits.w) v.w = whole ? 1u : 0x3f800000u;\n"
-  "  return uint4(g_select(sel & 7u, v, whole), want > 1u ? g_select(sel >> 3 & 7u, v, whole) : 0u, want > 2u ? g_select(sel >> 6 & 7u, v, whole) : 0u, want > 3u ? g_select(sel >> 9 & 7u, v, whole) : 0u);\n"
-  "}\n"
-  // form 0: uint4 result; 4: d16 x4 in .xy; 2: d16 x2 in .x. Returns r unless LIVE and the twin answered.
-  "__attribute__((noinline)) static uint4 g_rx_fcold(uint format, uint sel, uint want, uint form, Buf b, uint4 r, ulong rt, constant gpuEnv &w) {\n"
-  "  uint n = g_formatBytes(g_format(format).x), nd = (n + 3u) >> 2;\n"
-  "  device uint *H = (device uint *)g_rx_buf(rt);\n"
-  "  uint4 raw = 0u;\n"
-  "  if (n < 4u) {\n"
-  "    ulong a = n == 1u ? b.at : (b.at & ~1ul);\n"
-  "    uint x = n == 1u ? uint(*(device const uchar *)g_host(a, w)) : uint(*(device const ushort *)g_host(a, w));\n"
-  "    ulong v = ulong(x) << (8u * uint(a & 3ul));\n"
-  "    uint m[5] = {uint(v), uint(v >> 32), 0u, 0u, 0u};\n"
-  "    g_rx_slow(g_rx_eva(a, w), n, m, rt);\n"
-  "    raw.x = uint(((ulong(m[1]) << 32) | ulong(m[0])) >> (8u * uint(a & 3ul))) & (n == 1u ? 0xffu : 0xffffu);\n"
-  "  } else if (b.step == 4u) {\n"
-  "    uint m[5] = {0u, 0u, 0u, 0u, 0u};\n"
-  "    for (uint k = 0u; k < nd; k++) m[k] = g_word(b.at + 4ul * k, w);\n"
-  "    g_rx_slow(g_rx_eva(b.at & ~3ul, w), n, m, rt);\n"
-  "    raw = uint4(m[0], m[1], m[2], m[3]);\n"
-  "  } else {\n"
-  "    for (uint k = 0u; k < nd; k++) { uint m[5] = {g_word(b.at + k * b.step, w), 0u, 0u, 0u, 0u}; g_rx_slow(g_rx_eva((b.at + k * b.step) & ~3ul, w), 4u, m, rt); raw[k] = m[0]; }\n"
-  "  }\n"
-  "  if (H[48] != 1u) return r;\n"
-  "  uint4 q = g_rx_conv(format, sel, raw, form == 0u ? want : form);\n"
-  "  if (form == 0u) return q;\n"
-  "  if (form == 4u) return uint4(g_fmt_cls(format) == 0u ? as_type<uint2>(half4(as_type<float4>(q))) : uint2((q.x & 0xffffu) | ((q.y & 0xffffu) << 16), (q.z & 0xffffu) | ((q.w & 0xffffu) << 16)), 0u, 0u);\n"
-  "  return uint4(g_fmt_cls(format) == 0u ? as_type<uint>(half2(as_type<float2>(q.xy))) : (q.x & 0xffffu) | ((q.y & 0xffffu) << 16), 0u, 0u, 0u);\n"
-  "}\n"
-  "inline bool g_rx_fhit(uint format, Buf b, ulong rt, constant gpuEnv &w) {\n"
-  "  uint n = g_formatBytes(g_format(format).x);\n"
-  "  if (n == 0u || !(b.first || n <= b.room)) return false;\n"
-  "  uint nd = (n + 3u) >> 2;\n"
-  "  return g_rx_hit(b.at, b.step == 4u ? n : (nd - 1u) * b.step + 4u, rt, w);\n"
-  "}\n"
-  "__attribute__((noinline)) static uint4 g_rx_f(uint format, uint sel, Buf b, uint want, uint4 r, constant gpuEnv &w) {\n"
-  "  ulong rt = g_rx_base(w);\n"
-  "  if (rt == 0ul || !g_rx_fhit(format, b, rt, w)) return r;\n"
-  "  return g_rx_fcold(format, sel, want, 0u, b, r, rt, w);\n"
-  "}\n"
-  "__attribute__((noinline)) static uint2 g_rx_f16_4(uint format, uint sel, Buf b, uint2 r, constant gpuEnv &w) {\n"
-  "  ulong rt = g_rx_base(w);\n"
-  "  if (rt == 0ul || !g_rx_fhit(format, b, rt, w)) return r;\n"
-  "  return g_rx_fcold(format, sel, 4u, 4u, b, uint4(r, 0u, 0u), rt, w).xy;\n"
-  "}\n"
-  "__attribute__((noinline)) static uint g_rx_f16_2(uint format, uint sel, Buf b, uint r, constant gpuEnv &w) {\n"
-  "  ulong rt = g_rx_base(w);\n"
-  "  if (rt == 0ul || !g_rx_fhit(format, b, rt, w)) return r;\n"
-  "  return g_rx_fcold(format, sel, 2u, 2u, b, uint4(r, 0u, 0u, 0u), rt, w).x;\n"
-  "}\n";
-
-// The counting form (XNATIVE_READTHROUGH=count, 10_RT_GPU.md cost analysis): each read site makes one call that counts the
-// lanes executing it per kind (header words 16 + 2k, 64-bit) and per size bin of the buffer descriptor it reads through
-// (words 32 + 2b: <=4 KiB, 64 KiB, 1 MiB, 16 MiB, 256 MiB, 4 GiB, larger, no descriptor), simd-reduced. No check.
+// The counting mode counts active lanes by read kind and buffer size without checking any pages.
 static const char rxCountText[] =
   "inline void g_rx_add64(device atomic_uint *p, uint x) { uint o = atomic_fetch_add_explicit(p, x, memory_order_relaxed); if (o + x < o) atomic_fetch_add_explicit(p + 1, 1u, memory_order_relaxed); }\n"
   "__attribute__((noinline)) static void g_rx_cnt(uint kind, uint4 d, uint hasd, constant gpuEnv &w) {\n"
@@ -316,9 +245,7 @@ static const char rxCountText[] =
   "  if (simd_is_first()) g_rx_add64(H + 16u + 2u * kind, n);\n"
   "  for (uint b = 0u; b < 8u; b++) { uint nb = simd_sum(bin == b ? 1u : 0u); if (simd_is_first() && nb != 0u) g_rx_add64(H + 32u + 2u * b, nb); }\n"
   "}\n";
-// (v-c) XNATIVE_READTHROUGH=desc: once per hoisted buffer descriptor, the bytes of its range if no page of it has a bit
-// (xn_rt_range_clean, the shared C/MSL scan), else 0; accesses through it whose bytes lie in that range skip the check.
-// Ranges over RX_DESC_MAX (16 MiB: e.g. the 4 GiB bindless views) return 0 and keep the per-access check.
+// Check a shared descriptor once and skip individual page checks only when the entire range is clear.
 static const char rxDescText[] =
   "__attribute__((noinline)) static ulong g_rx_clean(uint4 d, constant gpuEnv &w) {\n"
   "  ulong rt = g_rx_base(w);\n"
@@ -331,19 +258,7 @@ static const char rxDescText[] =
   "  if (e0 == ~0ul || e1 == ~0ul || e1 - e0 != n - 1ul) return 0ul;\n"
   "  return xn_rt_range_clean((device const uint *)g_rx_buf(rt), e0, n) != 0u ? n : 0ul;\n"
   "}\n";
-// POISON-COMPARE (XNATIVE_READTHROUGH=poison, 10_RT_GPU.md §14-15): a read site compares the bits it loaded with
-// XN_RT_POISON (xn_rt_pslot, inline: 1..4 compares) and ORs the result into rxh_. The read sites of a basic block form
-// clusters of at most 8 slots: scalar loads (wave-uniform), vector dword and 16-bit loads, and formatted loads (their
-// rule reads the raw element: g_rx_fpoison). A cluster stays open across instructions that do not touch a slot's
-// registers (ALU, waits, other loads); it closes before the first one that does, before a store or a branch, and at the
-// block end, with ONE cold branch: in it each slot whose own rule hits runs the full check straight into its registers
-// (g_rx_v / g_rx_s / g_rx_f: bitmap, slow path; SGPRs through simd_broadcast_first, so they stay uniform), then
-// one counting call (g_rx_pcl: the entry and the slots that hit). No per-slot marshalling: the slot's VA, step/room and format word are locals. A vector slot
-// is valid in the lanes that loaded it (rxm_ bit), so a fixup outside the exec guard never touches another lane.
-// Vertex-table loads and vector loads in dual-lane code check at the site (one cold branch each); BVH reads keep the
-// bitmap check. An 8-bit load compares its byte against the sentinel's byte at its address parity (kind 3).
-// rxdJ_: step | min(room, 0xffff) << 16; rxeJ_ (formatted): format | sel << 8 | want << 20 | form << 24
-// (0 uint4, 1 d16 x4, 2 d16 x2) | first << 28.
+// Check loaded values against the sentinel so a group of reads can share one call to the slow path.
 static const char rxPoisonText[] =
   // the bytes an s_buffer_load of n dwords at o loaded (g_rx_sb's rule: dword k iff g_dot(d, o, k))
   "inline uint g_rx_sbroom(uint4 d, uint o, uint n) { uint k = 0u; while (k < n && g_dot(d, o, k) != 0u) k++; return 4u * k; }\n"
@@ -372,8 +287,7 @@ static const char rxPoisonFmtText[] =
   "  for (uint k = 0u; k < n / 4u; k++) h |= g_word(b.at + k * b.step, w) == 0x7fd37fd3u ? 1u : 0u;\n"
   "  return h;\n"
   "}\n"
-  // the formatted slot's fetch and its rule in ONE call (#760: a second call per formatted site in the hot path and a
-  // re-test call in the cold block took the AGX backend from 75 s to over 840 s; this form 125 s)
+  // Fetch the formatted value and check the sentinel in one call.
   "struct FP_ { uint4 v; uint p; };\n"
   "__attribute__((noinline)) static FP_ g_fetchDP(uint format, uint sel, Buf b, uint want, constant gpuEnv &w) {\n"
   "  FP_ o; o.v = g_fetchD(format, sel, b, want, w); o.p = g_rx_fpoison(format, b, w); return o;\n"
@@ -390,9 +304,7 @@ static void rxCnt(C *c, int lane, unsigned k, const char *desc) {
   else emit(c, "%s", s);
 }
 
-// The helper text: the shared types and decode, the texel reader, the check and slow path, and (formats) the
-// formatted-load helpers. Called after memory.metal (Buf, g_word, g_dot) and formats.metal are in.
-// Every occurrence of `from` in `s` replaced (heap string).
+// Replace all occurrences in the allocated helper text and release the old string.
 static char *rxSub(char *s, const char *from, const char *to) {
   size_t lf = strlen(from), lt = strlen(to), n = 0;
   for (const char *q = s; (q = strstr(q, from)); q += lf) n++;
@@ -406,128 +318,37 @@ static char *rxSub(char *s, const char *from, const char *to) {
 void rxEmitHelpers(C *c, Text *t) {
   if (!c->readthrough || !c->usesRx) return;
   if (c->rxCount) { textAdd(t, "%s", rxCountText); return; }
-  if (!(c->rxMode & ~(uint32_t)(RX_M_TAG | RX_M_DESC | RX_M_POISON))) {  // the shipped variant (descriptor-level, poison forms)
+  if (!(c->rxMode & RX_M_INLINE)) {
     textAdd(t, "%s%s\n%s%s\n%s\n%s", rxHead, rxTypes, rxMid, rxFuncs, rxTree, rxCore);
     if (c->usesFormats) textAdd(t, "%s", rxFormats);
     if (c->rxMode & RX_M_DESC) textAdd(t, "%s", rxDescText);
     if (c->rxMode & RX_M_POISON) rxPoisonEmit(c, t);
     return;
   }
-  // Bisection variants (gpuOptions.rx_mode): the same text with the vote, the slow path or the noinline changed.
-  char *core = strdup(rxCore), *fmt = strdup(c->usesFormats ? ((c->rxMode & RX_M_FMTCOLD) ? rxFormatsCold : rxFormats) : "");
-  if (c->rxMode & RX_M_NOVOTE)
-    core = rxSub(core, "  uint l = simd_broadcast_first(wi);\n  uint v = 0u;\n  if (simd_is_first() && l != ~0u) v = R[64u + l];\n  v = simd_broadcast_first(v);\n  if (wi == ~0u) return false;\n  uint sw = wi == l ? v : R[64u + wi];\n",
-                 "  if (wi == ~0u) return false;\n  uint sw = R[64u + wi];\n");
-  if (c->rxMode & RX_M_NOSLOW)
-    core = rxSub(core, "static void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) {\n",
-                 "static void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) {\n  (void)e; (void)n; (void)m; atomic_fetch_add_explicit((device atomic_uint *)g_rx_buf(rt) + 2, 1u, memory_order_relaxed);\n}\n__attribute__((unused)) static void g_rx_slow_unused(ulong e, uint n, thread uint *m, ulong rt) {\n");
-  if (c->rxMode & RX_M_NOSIMD) {  // no simd_* anywhere: per-lane summary load, per-lane counter atomics
-    core = rxSub(core, "  uint l = simd_broadcast_first(wi);\n  uint v = 0u;\n  if (simd_is_first() && l != ~0u) v = R[64u + l];\n  v = simd_broadcast_first(v);\n  if (wi == ~0u) return false;\n  uint sw = wi == l ? v : R[64u + wi];\n",
-                 "  if (wi == ~0u) return false;\n  uint sw = R[64u + wi];\n");
-    core = rxSub(core, "{ uint s = simd_sum(x); if (simd_is_first() && s != 0u) atomic_fetch_add_explicit((device atomic_uint *)(H + k), s, memory_order_relaxed); }",
-                 "{ if (x != 0u) atomic_fetch_add_explicit((device atomic_uint *)(H + k), x, memory_order_relaxed); }");
-  }
-  if (c->rxMode & RX_M_SLOWSTUB)  // slow path reduced to a write through its thread pointer (keeps the ABI, drops the body)
-    core = rxSub(core, "static void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) {\n",
-                 "static void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) {\n  (void)rt; if (e == 1ul) m[0] = n;\n}\n__attribute__((unused)) static void g_rx_slow_unused(ulong e, uint n, thread uint *m, ulong rt) {\n");
-  if (c->rxMode & RX_M_STUB) {  // opaque stubs: same noinline signatures, a non-foldable trivial body (neon V1)
-    static const char *const def[][2] = {
-      {"static uint4 g_rx_v(ulong va, uint step, uint n, uint room, uint4 r, constant gpuEnv &w) {\n", "va"},
-      {"static uint4 g_rx_sb(uint4 d, uint o, uint n, ulong va, uint4 r, constant gpuEnv &w) {\n", "va"},
-      {"static uint g_rx_s(ulong va, uint nb, uint sgn, bool ok, uint r, constant gpuEnv &w) {\n", "va"},
-      {"static uint4 g_rx_f(uint format, uint sel, Buf b, uint want, uint4 r, constant gpuEnv &w) {\n", "b.at"},
-      {"static uint2 g_rx_f16_4(uint format, uint sel, Buf b, uint2 r, constant gpuEnv &w) {\n", "b.at"},
-      {"static uint g_rx_f16_2(uint format, uint sel, Buf b, uint r, constant gpuEnv &w) {\n", "b.at"},
-      {"static void g_rx_bvh(ulong va, uint span, constant gpuEnv &w) {\n", NULL}};
-    for (size_t k = 0; k < sizeof def / sizeof *def; k++) {
-      char to[1024], ren[256];
-      const char *nm = strstr(def[k][0], "g_rx_");  // the renamed copy keeps the original body (unused)
-      snprintf(ren, sizeof ren, "%.*sg_rx_unused_%s", (int)(nm - def[k][0]), def[k][0], nm + 5);
-      if (def[k][1])
-        snprintf(to, sizeof to, "%s  if ((%s & 0xfffffffful) == 0xdeadbeeful && ((constant ulong *)&w)[14] == 1ul) *(device uint *)(%s) = 0u;\n  return r;\n}\n__attribute__((unused)) %s", def[k][0], def[k][1], def[k][1], ren);
-      else
-        snprintf(to, sizeof to, "%s  if ((va & 0xfffffffful) == 0xdeadbeeful && ((constant ulong *)&w)[14] == 1ul) *(device uint *)va = span;\n  return;\n}\n__attribute__((unused)) %s", def[k][0], ren);
-      core = rxSub(core, def[k][0], to), fmt = rxSub(fmt, def[k][0], to);
-    }
-  }
-  if (c->rxMode & RX_M_RETVAL) {  // V2': no thread pointer across the noinline slow path (an inline wrapper keeps the callers)
-    core = rxSub(core, "__attribute__((noinline)) static void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) {\n",
-                 "struct RxW { uint w[5]; };\n__attribute__((noinline)) static RxW g_rx_slow_v(ulong e, uint n, RxW mm, ulong rt) {\n  thread uint *m = mm.w;\n");
-    core = rxSub(core, "  g_rx_count(H, 10u, rounds != 0u ? n : 0u);\n}\n",
-                 "  g_rx_count(H, 10u, rounds != 0u ? n : 0u);\n  return mm;\n}\n"
-                 "inline void g_rx_slow(ulong e, uint n, thread uint *m, ulong rt) { RxW a; for (uint k = 0u; k < 5u; k++) a.w[k] = m[k]; a = g_rx_slow_v(e, n, a, rt); for (uint k = 0u; k < 5u; k++) m[k] = a.w[k]; }\n");
-  }
-  if (c->rxMode & RX_M_CTX) {  // V4: by-value context for the v/sb/s/bvh helpers (formats keep the env: g_host needs it)
-    core = rxSub(core, "inline bool g_rx_hit(ulong va, uint span, ulong rt, constant gpuEnv &w) {\n",
-                 "struct RxCtx { ulong rt; uint hi0, hi1, pad1, pad; };\n"
-                 "inline RxCtx g_rx_ctx(constant gpuEnv &w) { RxCtx x; x.rt = g_rx_base(w); x.hi0 = w.addr_hi[0]; x.hi1 = w.addr_hi[1]; x.pad1 = w.pad1; x.pad = 0u; return x; }\n"
-                 "inline ulong g_rx_base(RxCtx w) { return w.rt; }\n"
-                 "inline ulong g_rx_eva(ulong t, RxCtx w) {\n"
-                 "#ifdef CODE\n  if ((t >> 40 & 0xfful) == 0xc5ul) return ~0ul;\n#endif\n"
-                 "  t &= 0xfffffffffful;\n  uint band = uint(t >> 30);\n  if (band < 4u) {\n    if (t < 0x1000ul) return ~0ul;\n"
-                 "    bool is_samp = (w.hi1 != 0u && w.pad1 != 0u && uint(t) >= w.pad1 && (uint(t) - w.pad1) < 0x10000u);\n"
-                 "    t |= ulong(is_samp ? w.hi1 : w.hi0) << 32;\n    if ((t >> 40) != 0ul) return ~0ul;\n    band = uint(t >> 30);\n  }\n"
-                 "  return (band - 512u) < 508u ? t : ~0ul;\n}\n"
-                 "inline bool g_rx_bit(device const uint *R, ulong e);\n"
-                 "inline bool g_rx_hit(ulong va, uint span, ulong rt, RxCtx w) {\n  device const uint *R = (device const uint *)g_rx_buf(rt);\n"
-                 "  ulong e0 = g_rx_eva(va, w), e1 = g_rx_eva(va + ulong(span - 1u), w);\n  bool h = g_rx_bit(R, e0);\n"
-                 "  if ((e1 >> 12) != (e0 >> 12)) h = g_rx_bit(R, e1) || h;\n  return h;\n}\n"
-                 "inline bool g_rx_hit(ulong va, uint span, ulong rt, constant gpuEnv &w) {\n");
-    static const char *const sig[] = {
-      "static uint4 g_rx_v(ulong va, uint step, uint n, uint room, uint4 r, constant gpuEnv &w) {\n",
-      "static uint4 g_rx_sb(uint4 d, uint o, uint n, ulong va, uint4 r, constant gpuEnv &w) {\n",
-      "static uint g_rx_s(ulong va, uint nb, uint sgn, bool ok, uint r, constant gpuEnv &w) {\n",
-      "static void g_rx_bvh(ulong va, uint span, constant gpuEnv &w) {\n"};
-    for (size_t k = 0; k < sizeof sig / sizeof *sig; k++) {
-      char to[256];
-      snprintf(to, sizeof to, "%.*sRxCtx w) {\n", (int)(strlen(sig[k]) - strlen("constant gpuEnv &w) {\n")), sig[k]);
-      core = rxSub(core, sig[k], to);
-    }
-  }
-  if (c->rxMode & RX_M_NOEVA)  // fast-path ablation: no bands 0..3 redirect branch in the VA -> aperture step
-    core = rxSub(core, "  if (band < 4u) {\n    if (t < 0x1000ul) return ~0ul;\n    bool is_samp = (w.addr_hi[1] != 0u && w.pad1 != 0u && uint(t) >= w.pad1 && (uint(t) - w.pad1) < 0x10000u);\n    t |= ulong(is_samp ? w.addr_hi[1] : w.addr_hi[0]) << 32;\n    if ((t >> 40) != 0ul) return ~0ul;\n    band = uint(t >> 30);\n  }\n", "");
-  if (c->rxMode & RX_M_ONEPAGE)  // fast-path ablation: the first page only (no second, divergent bit lookup)
-    core = rxSub(core, "  if ((e1 >> 12) != (e0 >> 12)) h = g_rx_bit(R, e1) || h;\n", "  (void)e1;\n");
-  if (c->rxMode & RX_M_ONELOAD)  // fast-path ablation: one L1 word load, no summary level, no vote
-    core = rxSub(core, "inline bool g_rx_bit(device const uint *R, ulong e) {\n",
-                 "inline bool g_rx_bit(device const uint *R, ulong e) {\n  if (e == ~0ul) return false;\n  uint pg1 = uint((e - 0x8000000000ul) >> 12);\n  return ((R[64u + 130048u + (pg1 >> 5)] >> (pg1 & 31u)) & 1u) != 0u;\n}\n__attribute__((unused)) inline bool g_rx_bit_unused(device const uint *R, ulong e) {\n");
-  if (c->rxMode & RX_M_INLINE) {
-    static const char *const fn[] = {"uint4 g_rx_v(", "uint4 g_rx_sb(", "uint g_rx_s(", "uint4 g_rx_f(", "uint2 g_rx_f16_4(", "uint g_rx_f16_2("};
-    for (size_t k = 0; k < sizeof fn / sizeof *fn; k++) {
-      char a[96], b[96];
-      snprintf(a, sizeof a, "__attribute__((noinline)) static %s", fn[k]);
-      snprintf(b, sizeof b, "__attribute__((always_inline)) inline %s", fn[k]);
-      core = rxSub(core, a, b), fmt = rxSub(fmt, a, b);
-    }
+  char *core = strdup(rxCore), *fmt = strdup(c->usesFormats ? rxFormats : "");
+  static const char *const fn[] = {"uint4 g_rx_v(", "uint4 g_rx_sb(", "uint g_rx_s(", "uint4 g_rx_f(", "uint2 g_rx_f16_4(", "uint g_rx_f16_2("};
+  for (size_t k = 0; k < sizeof fn / sizeof *fn; k++) {
+    char a[96], b[96];
+    snprintf(a, sizeof a, "__attribute__((noinline)) static %s", fn[k]);
+    snprintf(b, sizeof b, "__attribute__((always_inline)) inline %s", fn[k]);
+    core = rxSub(core, a, b), fmt = rxSub(fmt, a, b);
   }
   textAdd(t, "%s%s\n%s%s\n%s\n%s%s", rxHead, rxTypes, rxMid, rxFuncs, rxTree, core, fmt);
   if (c->rxMode & RX_M_POISON) rxPoisonEmit(c, t);
   free(core), free(fmt);
 }
 
-// MC2-RT-GPU bisection: is this site (of `kind`, RX_K_*) emitted? Index counts text-pass sites in emission order.
-static int rxOn(C *c, uint32_t kind) {
-  if (!c->readthrough) return 0;
-  if (c->pass != PASS_TEXT) return 1;
-  const uint32_t k = c->rxLast = c->rxSite++;
-  if (c->rxKinds && !(c->rxKinds & kind)) return 0;
-  if (c->rxHi && (k < c->rxLo || k >= c->rxHi)) return 0;
-  return 1;
-}
-// (v-c): the guard that skips the call when the access [at, at + span) lies in its clean descriptor's range.
+// Skip the call for an access inside the descriptor's known clear range.
 static const char *rxGuard(C *c, const char *at, const char *span) {
   if (!(c->rxMode & RX_M_DESC) || !c->rxDescName) return "";
   return tmp(c, "if ((%s - %s.base) + ulong(%s) > rx%s) ", at, c->rxDescName, span, c->rxDescName);
 }
-static const char *rxWin(C *c) { return (c->rxMode & RX_M_CTX) ? "g_rx_ctx(WINDOW)" : "WINDOW"; }
-static const char *rxTag(C *c) { return (c->rxMode & RX_M_TAG) && c->pass == PASS_TEXT ? tmp(c, " /*rx#%u*/", c->rxLast) : ""; }
-// (v-c): the companion of a hoisted BufDesc `name` (bdN_ / bbdN_): its clean range, or "" when not in desc mode.
+// Store the size of the clear range beside the shared descriptor.
 const char *rxDescHoist(C *c, const char *name) {
   if (!c->readthrough || c->rxCount || !(c->rxMode & RX_M_DESC)) return "";
   c->usesRx = 1;
   return tmp(c, " const ulong rx%s = g_rx_clean(%s.d, env);", name, name);
 }
-// ---- POISON-COMPARE ----
 static int rxPoison(const C *c) { return (c->rxMode & RX_M_POISON) != 0; }
 // The words of `v` (n 1..4: uint, or uint2..4 components) as xn_rt_pslot's r0..r3 arguments.
 static const char *rxPWords(C *c, unsigned n, const char *v) {
@@ -591,11 +412,7 @@ void rxPFlush(C *c) {
   int vec = 0;
   size_t cap = 256 + (size_t)ns * 900, at = 0;
   char *s = malloc(cap);
-  // the cold block: per slot (a vector or formatted slot only in the lanes that loaded it) the full check straight into
-  // the registers (no marshalling: a direct call per slot, in the cold block only). No per-slot re-test of the rule:
-  // #760 (8ae931bd, 4396 cold blocks) built in over 840 s on the AGX backend with the re-tests and 125 s without them
-  // (flag w 75 s); the full check of a slot whose rule did not hit returns its words unchanged. rxn_ (header word 12)
-  // counts the slots checked in clusters whose rule hit.
+  // After a sentinel hit, check each loaded slot once and leave unrelated values unchanged.
   at += (size_t)snprintf(s + at, cap - at, "if (rxh_ != 0u) { rxh_ = 0u; uint rxn_ = 0u;");
   for (int j = 0; j < ns; j++) {
     const unsigned reg = c->rxP[j].reg, n = c->rxP[j].n, sc = c->rxP[j].sc, kind = c->rxP[j].kind, buf = c->rxP[j].buf;
@@ -648,12 +465,12 @@ static int rxPNew(C *c, unsigned n, unsigned kind, unsigned contig, unsigned sgn
 static void rxPSlot(C *c, const char *va, int buf, unsigned n, unsigned kind, unsigned contig, unsigned sgn, const char *words) {
   const int j = rxPNew(c, n, kind, contig, sgn, (unsigned)buf, 0u);
   emitLane(c, "rxa%d_ = %s;%s rxm_ = rxm_ | %uu; rxh_ = rxh_ | xn_rt_pslot(%uu, %uu, %uu, %s);%s", j, va, buf ? tmp(c, " rxd%d_ = b.step | (min(b.room, 0xffffu) << 16);", j) : "",
-           1u << j, kind, n, contig, words, rxTag(c));
+           1u << j, kind, n, contig, words, "");
 }
 // A scalar slot (wave-uniform): the VA (and an s_buffer_load's loaded bytes, `room`) and the rule into rxh_.
 static void rxPSlotS(C *c, const char *va, const char *room, unsigned n, unsigned contig, const char *words) {
   const int j = rxPNew(c, n, 0u, contig, 0u, room != NULL, 1u);
-  emit(c, "rxa%d_ = %s;%s rxh_ = rxh_ | xn_rt_pslot(0u, %uu, %uu, %s);%s", j, va, room ? tmp(c, " rxd%d_ = 4u | (%s << 16);", j, room) : "", n, contig, words, rxTag(c));
+  emit(c, "rxa%d_ = %s;%s rxh_ = rxh_ | xn_rt_pslot(0u, %uu, %uu, %s);%s", j, va, room ? tmp(c, " rxd%d_ = 4u | (%s << 16);", j, room) : "", n, contig, words, "");
 }
 // A group of a wide contiguous scalar load (rxSpanG > 1): the hot compare is the load's first word (group 0) or its last
 // (the last group); the middle groups only record their slot (the cold block still checks every group by its own rule).
@@ -662,7 +479,7 @@ static void rxPSlotSpan(C *c, const char *va, const char *v) {
   const int k = c->rxSpanK, g = c->rxSpanG;
   const char *hot = k == 0 ? tmp(c, " rxh_ = rxh_ | xn_rt_pslot(0u, 1u, 1u, %s.x, 0u, 0u, 0u);", v)
                   : k == g - 1 ? tmp(c, " rxh_ = rxh_ | xn_rt_pslot(0u, 1u, 1u, %s.w, 0u, 0u, 0u);", v) : " /*rxspan*/";
-  emit(c, "rxa%d_ = %s;%s%s", j, va, hot, rxTag(c));
+  emit(c, "rxa%d_ = %s;%s%s", j, va, hot, "");
 }
 // A formatted slot: the element (Buf b: at, step, room, first), format, dst_sel, want and result form; the rule reads
 // the raw element (g_rx_fpoison).
@@ -672,37 +489,37 @@ static void rxPSlotF(C *c, const char *f, const char *sel, const char *b, unsign
   c->rxP[j].want = want, c->rxP[j].form = form;
   const char *p = c->rxFuseOp == c->now ? "fp_.p" : tmp(c, "g_rx_fpoison(%s, q_, WINDOW)", f);
   emitLane(c, "{ Buf q_ = %s; rxa%d_ = q_.at; rxd%d_ = q_.step | (min(q_.room, 0xffffu) << 16); rxe%d_ = (%s) | ((%s) << 8) | %uu | (q_.first ? 0x10000000u : 0u); "
-           "rxm_ = rxm_ | %uu; rxh_ = rxh_ | %s; }%s", b, j, j, j, f, sel, want << 20 | form << 24, 1u << j, p, rxTag(c));
+           "rxm_ = rxm_ | %uu; rxh_ = rxh_ | %s; }%s", b, j, j, j, f, sel, want << 20 | form << 24, 1u << j, p, "");
 }
 // `dst = g_rx_v(va, step, n, room, uint4(...), WINDOW)<sel>;` for a vector of `n` (1..4) dwords named `v` of MSL type
 // uint (n 1), uint2, uint3 or uint4. lane: emitLane (vector code) or emit (scalar code).
 void rxV(C *c, int lane, const char *va, const char *step, unsigned n, const char *room, const char *v) {
-  const uint32_t kind = !lane ? RX_K_SMEM : !strncmp(va, "b.at", 4) ? RX_K_MUBUF : !strncmp(va, "(vbt", 4) ? RX_K_VFETCH : RX_K_GLOBAL;
-  if (!rxOn(c, kind)) return;
-  if (c->rxCount) { c->usesRx = 1; rxCnt(c, lane, kind == RX_K_SMEM ? RXC_SMEM : kind == RX_K_MUBUF ? RXC_MUBUF : kind == RX_K_VFETCH ? RXC_VFETCH : RXC_GLOBAL, kind == RX_K_MUBUF ? c->rxDesc : NULL); return; }
+  const uint32_t kind = !lane ? RXC_SMEM : !strncmp(va, "b.at", 4) ? RXC_MUBUF : !strncmp(va, "(vbt", 4) ? RXC_VFETCH : RXC_GLOBAL;
+  if (!c->readthrough) return;
+  if (c->rxCount) { c->usesRx = 1; rxCnt(c, lane, kind, kind == RXC_MUBUF ? c->rxDesc : NULL); return; }
   c->usesRx = 1;
   static const char *const widen[5] = {"", "uint4(%s, 0u, 0u, 0u)", "uint4(%s, 0u, 0u)", "uint4(%s, 0u)", "%s"};
   static const char *const narrow[5] = {"", ".x", ".xy", ".xyz", ""};
-  const char *g = kind == RX_K_MUBUF ? rxGuard(c, "b.at", strcmp(step, "4u") ? tmp(c, "(%uu * %s + 4u)", n - 1u, step) : tmp(c, "%uu", 4u * n)) : "";
-  if (rxPoison(c) && kind != RX_K_VFETCH) {
+  const char *g = kind == RXC_MUBUF ? rxGuard(c, "b.at", strcmp(step, "4u") ? tmp(c, "(%uu * %s + 4u)", n - 1u, step) : tmp(c, "%uu", 4u * n)) : "";
+  if (rxPoison(c) && kind != RXC_VFETCH) {
     const int own = c->rxVdstOp == c->now;
     // contiguous and wholly loaded: a global or scalar load (a buffer load may be strided or cut by its range)
-    const unsigned contig = kind != RX_K_MUBUF;
+    const unsigned contig = kind != RXC_MUBUF;
     const int defer = own && (!lane || !c->dual);
-    if (defer && lane) rxPSlot(c, va, kind == RX_K_MUBUF, n, 0u, contig, 0u, rxPWords(c, n, v));
+    if (defer && lane) rxPSlot(c, va, kind == RXC_MUBUF, n, 0u, contig, 0u, rxPWords(c, n, v));
     else if (defer && c->rxSpanG > 1 && n == 4u && contig) rxPSlotSpan(c, va, v);
     else if (defer) rxPSlotS(c, va, NULL, n, contig, rxPWords(c, n, v));
     else g = tmp(c, "if (xn_rt_pslot(0u, %uu, %uu, %s) != 0u) ", n, contig, rxPWords(c, n, v));
     if (own) c->rxWordOff += (int)n;
     if (defer) return;
   }
-  const char *s = tmp(c, "%s%s = g_rx_v(%s, %s, %uu, %s, %s, %s)%s;%s", g, v, va, step, n, room, tmp(c, widen[n], v), rxWin(c), narrow[n], rxTag(c));
+  const char *s = tmp(c, "%s%s = g_rx_v(%s, %s, %uu, %s, %s, %s)%s;%s", g, v, va, step, n, room, tmp(c, widen[n], v), "WINDOW", narrow[n], "");
   if (lane) emitLane(c, "%s", s);
   else emit(c, "%s", s);
 }
 // s_buffer_load: n (1..4) dwords of `v` at va, offset o into the buffer whose descriptor is `d`.
 void rxSb(C *c, const char *d, const char *o, unsigned n, const char *va, const char *v) {
-  if (!rxOn(c, RX_K_SBUF)) return;
+  if (!c->readthrough) return;
   if (c->rxCount) { c->usesRx = 1; (void)o, (void)n, (void)va, (void)v; rxCnt(c, 0, RXC_SBUF, d); return; }
   c->usesRx = 1;
   static const char *const widen[5] = {"", "uint4(%s, 0u, 0u, 0u)", "uint4(%s, 0u, 0u)", "uint4(%s, 0u)", "%s"};
@@ -713,11 +530,11 @@ void rxSb(C *c, const char *d, const char *o, unsigned n, const char *va, const 
     return;
   }
   const char *g = rxPoison(c) ? tmp(c, "if (xn_rt_pslot(0u, %uu, 0u, %s) != 0u) ", n, rxPWords(c, n, v)) : rxGuard(c, va, tmp(c, "%uu", 4u * n));
-  emit(c, "%s%s = g_rx_sb(%s, %s, %uu, %s, %s, %s)%s;%s", g, v, d, o, n, va, tmp(c, widen[n], v), rxWin(c), narrow[n], rxTag(c));
+  emit(c, "%s%s = g_rx_sb(%s, %s, %uu, %s, %s, %s)%s;%s", g, v, d, o, n, va, tmp(c, widen[n], v), "WINDOW", narrow[n], "");
 }
 // A byte or short load into `v` (vector code).
 void rxS(C *c, const char *va, unsigned nb, int sgn, const char *ok, const char *v) {
-  if (!rxOn(c, strstr(va, "b.at") ? RX_K_MUBUF : RX_K_GLOBAL)) return;
+  if (!c->readthrough) return;
   if (c->rxCount) { c->usesRx = 1; (void)nb, (void)sgn, (void)ok, (void)v; rxCnt(c, 1, strstr(va, "b.at") ? RXC_MUBUF : RXC_GLOBAL, strstr(va, "b.at") ? c->rxDesc : NULL); return; }
   c->usesRx = 1;
   const char *g = strstr(va, "b.at") ? rxGuard(c, "b.at", "4u") : "";
@@ -729,22 +546,19 @@ void rxS(C *c, const char *va, unsigned nb, int sgn, const char *ok, const char 
     if (own) c->rxWordOff += 1;
     g = tmp(c, "if (xn_rt_pslot(%uu, 1u, 0u, %s) != 0u) ", kind, words);
   }
-  emitLane(c, "%s%s = g_rx_s(%s, %uu, %uu, %s, %s, %s);%s", g, v, va, nb, sgn ? 1u : 0u, ok, v, rxWin(c), rxTag(c));
+  emitLane(c, "%s%s = g_rx_s(%s, %uu, %uu, %s, %s, %s);%s", g, v, va, nb, sgn ? 1u : 0u, ok, v, "WINDOW", "");
 }
-// Before a kind-4 formatted fetch: 1 when rxF will make it a poison slot (rxOn without taking the site index), so the
-// caller fetches with g_fetchDP (the fetch and the slot's rule in one call) and rxF uses fp_.p.
+// A fused fetch computes the poison check and returns it in fp_.p for rxF.
 int rxFFuse(C *c, int kind, const char *b) {
   c->rxFuseOp = NULL;
   if (kind != 4 || !c->readthrough || c->pass != PASS_TEXT || c->rxCount || !rxPoison(c) || !strcmp(b, "b_")) return 0;
-  const uint32_t k = c->rxSite;
-  if ((c->rxKinds && !(c->rxKinds & RX_K_FMT)) || (c->rxHi && (k < c->rxLo || k >= c->rxHi))) return 0;
   if (c->rxVdstOp != c->now || c->dual || strstr(c->now->i.row->name, "d16") != NULL) return 0;
   c->rxFuseOp = c->now;
   return 1;
 }
 // A formatted load: kind 4 (uint4 `v`, want), 16 (d16 x4: uint2), 2 (d16 x2: uint).
 void rxF(C *c, int kind, const char *f, const char *sel, const char *b, unsigned want, const char *v) {
-  if (!rxOn(c, RX_K_FMT)) return;
+  if (!c->readthrough) return;
   if (c->rxCount) { c->usesRx = 1; (void)kind, (void)f, (void)sel, (void)want, (void)v; rxCnt(c, 1, !strcmp(b, "b_") ? RXC_VFETCH : RXC_FMT, c->rxDesc); return; }
   c->usesRx = 1;
   const char *g = strcmp(b, "b_") ? rxGuard(c, "b.at", "16u") : "";
@@ -754,14 +568,14 @@ void rxF(C *c, int kind, const char *f, const char *sel, const char *b, unsigned
     if (own && !c->dual && !packed) { rxPSlotF(c, f, sel, b, want, kind == 4 ? 0u : kind == 16 ? 1u : 2u, kind == 4 ? want : kind == 16 ? 2u : 1u); return; }
     g = tmp(c, "if (g_rx_fpoison(%s, %s, WINDOW) != 0u) ", f, b);
   }
-  if (kind == 4) emitLane(c, "%s%s = g_rx_f(%s, %s, %s, %uu, %s, WINDOW);%s", g, v, f, sel, b, want, v, rxTag(c));
-  else if (kind == 16) emitLane(c, "%s%s = g_rx_f16_4(%s, %s, %s, %s, WINDOW);%s", g, v, f, sel, b, v, rxTag(c));
-  else emitLane(c, "%s%s = g_rx_f16_2(%s, %s, %s, %s, WINDOW);%s", g, v, f, sel, b, v, rxTag(c));
+  if (kind == 4) emitLane(c, "%s%s = g_rx_f(%s, %s, %s, %uu, %s, WINDOW);%s", g, v, f, sel, b, want, v, "");
+  else if (kind == 16) emitLane(c, "%s%s = g_rx_f16_4(%s, %s, %s, %s, WINDOW);%s", g, v, f, sel, b, v, "");
+  else emitLane(c, "%s%s = g_rx_f16_2(%s, %s, %s, %s, WINDOW);%s", g, v, f, sel, b, v, "");
 }
 // BVH node read (check only), guarded by cond.
 void rxBvh(C *c, const char *cond, const char *va, const char *span) {
-  if (!rxOn(c, RX_K_BVH)) return;
+  if (!c->readthrough) return;
   if (c->rxCount) { c->usesRx = 1; emitLane(c, "if (%s) g_rx_cnt(%uu, uint4(0u), 0u, WINDOW);", cond, (unsigned)RXC_BVH); (void)va, (void)span; return; }
   c->usesRx = 1;
-  emitLane(c, "if (%s) g_rx_bvh(%s, %s, %s);%s", cond, va, span, rxWin(c), rxTag(c));
+  emitLane(c, "if (%s) g_rx_bvh(%s, %s, %s);%s", cond, va, span, "WINDOW", "");
 }

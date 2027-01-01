@@ -611,6 +611,3 @@ int main(int argc, char **argv) {
   return bad != 0;
 }
 
-// AS_CHECK (src/exec/exec_as_check.inc) is off here: gfx_queue.c only names these.
-uint32_t g_xn_as_check;
-void execAsHomeNote(const XnAsHomeJob *j, uint32_t n) { (void)j; (void)n; }

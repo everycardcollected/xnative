@@ -28,7 +28,7 @@ static void add(const char *path, const char *text) {
 }
 
 int main(void) {
-  char path[] = "/tmp/xn_control_XXXXXX";
+  char path[] = "tests/xn_control_XXXXXX";
   const int fd = mkstemp(path);
   CHECK(fd >= 0);
   close(fd);

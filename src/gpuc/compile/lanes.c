@@ -32,14 +32,14 @@ int lowerLanes(C *c) {
     if (c->trackSync) c->curHasSync = 1;
     if (c->tg64 && !c->whole) {
       c->crossLane = 1;
-      const char *em = execMask(c), *v = one(c, s0, n);
+      const char *em = rdM(c, R_EXEC), *v = one(c, s0, n);
       wrN(c, vdst, tmp(c, "RFL1(%s, %s)", v, em));
       return 1;
     }
     if (c->wave64 && !c->dual && !c->tg64 && !c->whole) {
       c->crossLane = 1;
       c->usesReadFirstLane = 1;
-      const char *em = execMask(c), *v = one(c, s0, n);
+      const char *em = rdM(c, R_EXEC), *v = one(c, s0, n);
       wrN(c, vdst, tmp(c, "SHUFFLE(%s, g_first(BALLOT(%s), 0u))", v, em));
       return 1;
     }
@@ -107,7 +107,7 @@ int lowerLanes(C *c) {
     }
     unsigned fi = F_(11, 1), bc = F_(12, 1);
     if (F_(8, 3) || F_(61, 3) || F_(59, 2)) refuse(c, "modifiers");
-    const char *lo = src(c, s1), *hi = src(c, s2), *v = one(c, s0, n), *e1 = execMask(c);
+    const char *lo = src(c, s1), *hi = src(c, s2), *v = one(c, s0, n), *e1 = rdM(c, R_EXEC);
     c->crossLane = 1;
     if (c->dual) {
       const char *d = vop(c, vdst);
@@ -129,7 +129,7 @@ int lowerLanes(C *c) {
   }
   if (!strcmp(n, "ds_swizzle_b32")) {
     unsigned o = F_(0, 16), a = instField(&c->now->i, 32, 8), d = instField(&c->now->i, 56, 8);
-    const char *v, *e1 = execMask(c), *sw;
+    const char *v, *e1 = rdM(c, R_EXEC), *sw;
     int id = ++c->label;
     if (F_(17, 1)) refuse(c, "GDS");
     if (c->lossy && (c->p->stage == GPU_VERTEX || !(o < 0xc000 && (o & 0x8000 || !(((o & 31) | ~28u) != ~0u || o >> 5 & 28 || o >> 10 & 28))))) {
@@ -174,7 +174,7 @@ int lowerLanes(C *c) {
   }
   if (!strcmp(n, "ds_bpermute_b32")) {
     unsigned o = F_(0, 16), a = instField(&c->now->i, 32, 8), v = instField(&c->now->i, 40, 8), d = instField(&c->now->i, 56, 8);
-    const char *l = o ? tmp(c, "((%s + %uu) >> 2 & %uu)", vop(c, a), o, c->wave64 ? 63 : 31) : tmp(c, "(%s >> 2 & %uu)", vop(c, a), c->wave64 ? 63 : 31), *e1 = execMask(c);
+    const char *l = o ? tmp(c, "((%s + %uu) >> 2 & %uu)", vop(c, a), o, c->wave64 ? 63 : 31) : tmp(c, "(%s >> 2 & %uu)", vop(c, a), c->wave64 ? 63 : 31), *e1 = rdM(c, R_EXEC);
     int id = ++c->label;
     if (F_(17, 1)) refuse(c, "GDS");
     if (c->wave64 || (c->lossy && c->p->stage != GPU_PIXEL)) refuse(c, "across a wave of 64, or one whose lanes are not all there");

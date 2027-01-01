@@ -1,11 +1,34 @@
 // Check memGpuRangeBarFacts against the three range queries and an independent model on a CPU-only memory device.
-#include <pthread.h>
-#include <stdatomic.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "mem.h"
+#include "../../src/mem/mem.m"
+
+static void testSetGpu(Mem *m, uint64_t va, uint32_t entry) {
+  if (!m || !inside(va, 1)) return;
+  lock(m);
+  const uint32_t g = grain(va);
+  if (m->decouple) gpuLink_(m, g, m->gpu[g], entry);
+  __atomic_store_n(&m->gpu[g], entry, __ATOMIC_RELEASE);
+  testTableEdited(m);
+  unlock(m);
+}
+static void testSetRefs(Mem *m, uint32_t page, uint32_t refs) {
+  if (!m || page >= HOST) return;
+  lock(m);
+  m->refs[page] = refs;
+  testTableEdited(m);
+  unlock(m);
+}
+static void testPin(Mem *m, uint32_t first, uint32_t n, int pin) {
+  if (!m || !m->lin.pin || !n || first >= m->lin.phys_pages || n > m->lin.phys_pages - first) return;
+  lock(m);
+  if (pin) {
+    (void)memLinPin(&m->lin, first, n);
+  } else {
+    const MemLinRel r = {0u, 0u, NULL, first, n, 0u, 0u};
+    memLinUnpin(&m->lin, &r, NULL, NULL, NULL);
+  }
+  atomic_fetch_add_explicit(&m->linGen, 1u, memory_order_release);
+  unlock(m);
+}
 
 static _Atomic int g_fail = 0;      // CHECK runs on the exec, foreign and pinner threads
 static _Atomic long g_checks = 0;
@@ -57,11 +80,11 @@ static void region_set(Mem *m, Region *r, uint32_t i, uint8_t s) {
   uint32_t entry = 0u;
   if (s == ST_UH) entry = TEST_HOST + 1u + i;   // a GPU entry naming host-only memory
   else if (!st_unbacked(s)) entry = pg + 1u;
-  memBarFactsTestSetGpu(m, va, entry);
-  memBarFactsTestSetRefs(m, pg, st_unbacked(s) ? 0u : st_refs(s));
+  testSetGpu(m, va, entry);
+  testSetRefs(m, pg, st_unbacked(s) ? 0u : st_refs(s));
   const int want_pin = st_pinned(s);
-  if (want_pin && !r->pinned[i]) memBarFactsTestPin(m, pg, 1u, 1);
-  if (!want_pin && r->pinned[i]) memBarFactsTestPin(m, pg, 1u, 0);
+  if (want_pin && !r->pinned[i]) testPin(m, pg, 1u, 1);
+  if (!want_pin && r->pinned[i]) testPin(m, pg, 1u, 0);
   r->pinned[i] = (uint8_t)want_pin;
   r->st[i] = s;
 }
@@ -133,7 +156,7 @@ static uint64_t g_ticket = 0;
 static Mem *make_mem(void) {
   Mem *m = memDecoupleTestCreate(16u, 256u);
   if (!m) { fprintf(stderr, "memDecoupleTestCreate failed\n"); exit(2); }
-  memBarFactsTestSetOwn(m, OWN);
+  m->own = OWN;
   g_ticket = 0;
   return m;
 }
@@ -316,26 +339,26 @@ static void test_cache(Mem *m) {
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == 0u, "clean");
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == 0u, "clean hit");
   uint64_t tg = memGpuTableGen(m), lg = memLinLeaseGen(m);
-  memBarFactsTestSetRefs(m, r5.page0 + 1u, 2u);
+  testSetRefs(m, r5.page0 + 1u, 2u);
   CHECK(memGpuTableGen(m) != tg && memLinLeaseGen(m) == lg, "refs edit bumps the table gen only");
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == M, "refs 2 seen after a table-gen bump");
-  memBarFactsTestSetGpu(m, r5.va, 0u);
+  testSetGpu(m, r5.va, 0u);
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == U, "unbacked first granule freezes MULTI_VA");
   stats(m, &s1);
   EXPECT_DELTA(s0, s1, 1, 3, "table gen invalidation");
-  memBarFactsTestSetGpu(m, r5.va, r5.page0 + 1u);
-  memBarFactsTestSetRefs(m, r5.page0 + 1u, 1u);
+  testSetGpu(m, r5.va, r5.page0 + 1u);
+  testSetRefs(m, r5.page0 + 1u, 1u);
 
   // Invalidation by memLinLeaseGen alone.
   stats(m, &s0);
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == 0u, "clean again");
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == 0u, "clean again hit");
   tg = memGpuTableGen(m); lg = memLinLeaseGen(m);
-  memBarFactsTestPin(m, r5.page0 + 1u, 1u, 1);
+  testPin(m, r5.page0 + 1u, 1u, 1);
   CHECK(memGpuTableGen(m) == tg && memLinLeaseGen(m) != lg, "pin bumps the lease gen only");
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == S, "pin seen after a lease-gen bump");
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == S, "pin hit");
-  memBarFactsTestPin(m, r5.page0 + 1u, 1u, 0);
+  testPin(m, r5.page0 + 1u, 1u, 0);
   CHECK(memGpuRangeBarFacts(m, r5.va, 2 * P, 0u) == 0u, "unpin seen after a lease-gen bump");
   stats(m, &s1);
   EXPECT_DELTA(s0, s1, 2, 3, "lease gen invalidation");
@@ -344,7 +367,7 @@ static void test_cache(Mem *m) {
   const uint32_t q = 12000u;
   const uint64_t va1 = R_MAIN + 700ull * P, va2 = R_MAIN + 710ull * P;
   CHECK(memDecoupleTestCommitFresh(m, q, 1u) == 1, "commit page");
-  memBarFactsTestSetRefs(m, q, 0u);   // the harness commit counts one GPU map; start from none
+  testSetRefs(m, q, 0u);   // the harness commit counts one GPU map; start from none
   memDecoupleTestSetupMap(m, va1, q, -1, -1, 0xffu);
   memDecoupleTestSetupMap(m, va2, q, -1, -1, 0xffu);
   stats(m, &s0);
@@ -412,8 +435,8 @@ static void *conc_pinner(void *arg) {
   Conc *c = arg;
   const uint32_t pg = c->r->page0 + CONC_PIN;
   while (!atomic_load_explicit(&c->stop, memory_order_acquire)) {
-    memBarFactsTestPin(c->m, pg, 1u, 1);
-    memBarFactsTestPin(c->m, pg, 1u, 0);
+    testPin(c->m, pg, 1u, 1);
+    testPin(c->m, pg, 1u, 0);
     atomic_fetch_add_explicit(&c->pin_iters, 1, memory_order_relaxed);
   }
   return NULL;
@@ -435,10 +458,10 @@ static void *conc_lockstep_pinner(void *arg) {
   Conc *c = arg;
   const uint32_t pg = c->r->page0 + CONC_PIN;
   for (int i = 0; i < 2000; i++) {
-    memBarFactsTestPin(c->m, pg, 1u, 1);
+    testPin(c->m, pg, 1u, 1);
     atomic_store_explicit(&c->phase, 1, memory_order_release);
     while (atomic_load_explicit(&c->phase, memory_order_acquire) != 2) { }
-    memBarFactsTestPin(c->m, pg, 1u, 0);
+    testPin(c->m, pg, 1u, 0);
     atomic_store_explicit(&c->phase, 3, memory_order_release);
     while (atomic_load_explicit(&c->phase, memory_order_acquire) != 0) { }
   }
@@ -466,7 +489,7 @@ static void test_concurrency(void) {
                    atomic_load_explicit(&c.pin_iters, memory_order_relaxed) < 200; it++) {
     if (it % 64 == 0) {
       refs3 = refs3 == 1u ? 2u : 1u;
-      memBarFactsTestSetRefs(m, r.page0 + CONC_REFS, refs3);   // exec-thread writer, under the lock
+      testSetRefs(m, r.page0 + CONC_REFS, refs3);   // exec-thread writer, under the lock
     }
     const uint32_t want_m = refs3 == 2u ? M : 0u;
     const uint32_t f_lo = memGpuRangeBarFacts(m, r.va, CONC_PIN * P, 0u);   // granules 0..6: no pin there

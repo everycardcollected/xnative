@@ -635,9 +635,27 @@ OS_BOOL osSetWaitableTimer(OsWin32Runtime *rt, OS_HANDLE hTimer, int64_t due_tim
 }
 
 // Wait for several objects of any kind, without polling
-OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS_HANDLE *handles,
-                                    OS_BOOL wait_all, OS_DWORD ms, OS_BOOL alertable) {
-  (void)alertable;
+struct OsTpWait {
+  OsWin32Runtime *rt;
+  OsTpPool *pool;
+  OsTpWaitCallback cb;
+  void *ctx;
+  pthread_mutex_t lock;
+  pthread_cond_t cond;
+  pthread_cond_t done_cond;
+  OS_HANDLE handle;
+  OS_DWORD timeout_ms;
+  int armed;
+  int running;
+  int shutdown;
+  uint64_t generation;
+  OsWaiter *blocked; // Protected by rt->wait_lock while the watcher sleeps.
+  pthread_t watcher;
+  int watcher_started;
+};
+
+static OS_DWORD wait_objects(OsWin32Runtime *rt, OS_DWORD count, const OS_HANDLE *handles,
+                             OS_BOOL wait_all, OS_DWORD ms, OsTpWait *watch) {
   if (!rt || !handles || count == 0 || count > OS_MAXIMUM_WAIT_OBJECTS) {
     osSetLastError(OS_ERROR_INVALID_PARAMETER);
     return OS_WAIT_FAILED;
@@ -668,8 +686,12 @@ OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS
   bool asleep = false;
   uint64_t was = 0;
   if (count == 1 && has_state(objs[0])) {
-    const OS_DWORD r = st_wait(objs[0], ms, &was);
-    if (r != USE_LOCK && r != USE_LOCK_ASLEEP) { osObjRelease(rt, objs[0]); return r; }
+    // A watcher can take a ready object here but must sleep where close can wake it.
+    const OS_DWORD r = st_wait(objs[0], watch ? 0 : ms, &was);
+    if (r != USE_LOCK && r != USE_LOCK_ASLEEP && !(watch && r == OS_WAIT_TIMEOUT && ms)) {
+      osObjRelease(rt, objs[0]);
+      return r;
+    }
     asleep = r == USE_LOCK_ASLEEP;
   }
   if (count > 1) atomic_fetch_add_explicit(&g_ev_multi, 1, memory_order_relaxed);
@@ -690,9 +712,10 @@ OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS
     if (has_state(objs[i])) st_to_lock(objs[i]);
     wait_link_add_locked(objs[i], &links[i], &waiter);
   }
+  if (watch) watch->blocked = &waiter;
   if (asleep && st_leave_locked(objs[0], was)) { waiter.served = 1; waiter.result = OS_WAIT_OBJECT_0; }
 
-  for (;;) {
+  while (!watch || !watch->shutdown) {
     if (waiter_take_locked(&waiter)) { result = waiter.result; break; }
 
     if (ms == 0) {
@@ -723,6 +746,7 @@ OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS
     }
   }
 
+  if (watch) watch->blocked = NULL;
   for (OS_DWORD i = 0; i < count; i++) {
     wait_link_remove_locked(objs[i], &links[i]);
   }
@@ -764,6 +788,12 @@ OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS
     osObjRelease(rt, objs[i]);
   }
   return result;
+}
+
+OS_DWORD osWaitForMultipleObjectsEx(OsWin32Runtime *rt, OS_DWORD count, const OS_HANDLE *handles,
+                                    OS_BOOL wait_all, OS_DWORD ms, OS_BOOL alertable) {
+  (void)alertable;
+  return wait_objects(rt, count, handles, wait_all, ms, NULL);
 }
 
 OS_DWORD osWaitForMultipleObjects(OsWin32Runtime *rt, OS_DWORD count, const OS_HANDLE *handles,
@@ -1205,23 +1235,17 @@ typedef struct OsTpJob {
 } OsTpJob;
 
 struct OsTpCallbackInstance {
-  OsTpPool *pool;
   OsTpJob *job;
-  int may_run_long;
   int disassociated;
 };
 
 struct OsTpPool {
-  OsWin32Runtime *rt;
   pthread_mutex_t lock;
   pthread_cond_t cond;
-  pthread_cond_t idle_cond;
   OsTpJob *head;
   OsTpJob *tail;
   pthread_t *workers;
   uint32_t nworkers;
-  uint32_t min_threads;
-  uint32_t active_jobs;
   int shutdown;
   // The grower adds a worker when jobs wait and none has been taken for TP_STUCK_NS: every worker then stands in a callback, perhaps waiting for the very job that waits here.
   pthread_t grower;
@@ -1250,26 +1274,7 @@ struct OsTpWork {
   void (*free_ctx)(void *ctx);
 };
 
-struct OsTpWait {
-  OsWin32Runtime *rt;
-  OsTpPool *pool;
-  OsTpWaitCallback cb;
-  void *ctx;
-  pthread_mutex_t lock;
-  pthread_cond_t cond;
-  pthread_cond_t done_cond;
-  OS_HANDLE handle;
-  OS_DWORD timeout_ms;
-  int armed;
-  int running;
-  int shutdown;
-  uint64_t generation;
-  pthread_t watcher;
-  int watcher_started;
-};
-
 struct OsTpTimer {
-  OsWin32Runtime *rt;
   OsTpPool *pool;
   OsTpTimerCallback cb;
   void *ctx;
@@ -1366,10 +1371,9 @@ static void *tp_worker_main(void *arg) {
     if (!pool->head) pool->tail = NULL;
     pool->queued--;
     pool->taken_ns = osNowMonotonicNs();
-    pool->active_jobs++;
     pthread_mutex_unlock(&pool->lock);
 
-    OsTpCallbackInstance inst = { pool, job, 0, 0 };
+    OsTpCallbackInstance inst = { job, 0 };
     if (job->kind != OS_TP_ITEM_WAIT) atomic_fetch_add_explicit(&g_tp_run, 1, memory_order_relaxed);
     tls_tp_job = job;
 
@@ -1393,11 +1397,8 @@ static void *tp_worker_main(void *arg) {
     if (!inst.disassociated) tp_job_done(job);   // else its object may be gone already
     free(job);
 
+    // Keep the synchronization with the pool after each callback.
     pthread_mutex_lock(&pool->lock);
-    pool->active_jobs--;
-    if (pool->active_jobs == 0 && !pool->head) {
-      pthread_cond_broadcast(&pool->idle_cond);
-    }
     pthread_mutex_unlock(&pool->lock);
   }
   return NULL;
@@ -1438,12 +1439,9 @@ OsTpPool *osCreateThreadpool(OsWin32Runtime *rt, void *reserved) {
   (void)reserved;
   OsTpPool *pool = (OsTpPool *)calloc(1, sizeof(*pool));
   if (!pool) return NULL;
-  pool->rt = rt;
   pool->nworkers = (rt && rt->default_tp_workers) ? rt->default_tp_workers : 4u;
-  pool->min_threads = 1;
   pthread_mutex_init(&pool->lock, NULL);
   pthread_cond_init(&pool->cond, NULL);
-  pthread_cond_init(&pool->idle_cond, NULL);
   pthread_cond_init(&pool->grow_cond, NULL);
   pool->workers = (pthread_t *)calloc(pool->nworkers, sizeof(pthread_t));
   for (uint32_t i = 0; i < pool->nworkers; i++) {
@@ -1472,7 +1470,6 @@ void osCloseThreadpool(OsTpPool *pool) {
     free(j);
   }
   pthread_cond_destroy(&pool->grow_cond);
-  pthread_cond_destroy(&pool->idle_cond);
   pthread_cond_destroy(&pool->cond);
   pthread_mutex_destroy(&pool->lock);
   free(pool);
@@ -1579,7 +1576,7 @@ static void *tp_wait_watcher_main(void *arg) {
     wa->armed = 0; // One-shot per SetThreadpoolWait call
     pthread_mutex_unlock(&wa->lock);
 
-    OS_DWORD res = osWaitForSingleObject(wa->rt, h, tmo);
+    OS_DWORD res = wait_objects(wa->rt, 1, &h, 0, tmo, wa);
 
     pthread_mutex_lock(&wa->lock);
     if (!wa->shutdown && wa->generation == gen) {
@@ -1666,7 +1663,15 @@ void osWaitForThreadpoolWaitCallbacks(OsTpWait *wait, OS_BOOL cancel_pending) {
 void osCloseThreadpoolWait(OsTpWait *wait) {
   if (!wait) return;
   pthread_mutex_lock(&wait->lock);
+  // Hold both locks so the watcher sees shutdown even if it has yet to register.
+  pthread_mutex_lock(&wait->rt->wait_lock);
   wait->shutdown = 1;
+  if (wait->blocked) {
+    wait->blocked->served = 1;
+    wait->blocked->result = OS_WAIT_TIMEOUT;
+    pthread_cond_signal(&wait->blocked->cond);
+  }
+  pthread_mutex_unlock(&wait->rt->wait_lock);
   wait->armed = 0;
   wait->generation++;
   pthread_cond_broadcast(&wait->cond);
@@ -1730,7 +1735,6 @@ OsTpTimer *osCreateThreadpoolTimer(OsWin32Runtime *rt, OsTpTimerCallback cb, voi
   if (!rt || !pool || !cb) { osSetLastError(OS_ERROR_INVALID_PARAMETER); return NULL; }
   OsTpTimer *ti = (OsTpTimer *)calloc(1, sizeof(*ti));
   if (!ti) return NULL;
-  ti->rt = rt;
   ti->pool = pool;
   ti->cb = cb;
   ti->ctx = ctx;
@@ -1806,9 +1810,7 @@ void osCloseThreadpoolTimerCtx(OsTpTimer *timer, void (*free_ctx)(void *ctx)) {
 
 
 OS_BOOL osCallbackMayRunLong(OsTpCallbackInstance *inst) {
-  if (!inst) return 0;
-  inst->may_run_long = 1;
-  return 1;
+  return inst != NULL;
 }
 
 void osDisassociateCurrentThreadFromCallback(OsTpCallbackInstance *inst) {
@@ -1823,10 +1825,6 @@ void osGetSystemTimeAsFileTime(OsFileTime *ft) {
   if (!ft) return;
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
-  uint64_t ticks = 116444736000000000ull +
-                   (uint64_t)ts.tv_sec * 10000000ull +
-                   (uint64_t)(ts.tv_nsec / 100);
-  ft->dwLowDateTime = (OS_DWORD)(ticks & 0xFFFFFFFFu);
-  ft->dwHighDateTime = (OS_DWORD)(ticks >> 32);
+  *ft = timespec_to_filetime(ts);
 }
 

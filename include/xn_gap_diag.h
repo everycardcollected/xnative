@@ -4,8 +4,6 @@
 // commit=...@ and [PASS_PROF_T] gpu_s / gpu_e), so a gap between commits can be matched to the guest wait that ended it:
 // [GUEST_WAIT]        os_win32_thread.c  WaitForSingle/MultipleObjects that blocked (event set_by = the setter)
 // [GUEST_FENCE_BLOCK] gfx_fence.c        SetEventOnCompletion(v, NULL) blocking the caller
-// [GUEST_FENCE_FIRE]  gfx_fence.c        a fence callback firing (GPU completion -> CPU visible), with its age
-// [GUEST_FENCE_POLL]  gfx_fence.c        GetCompletedValue polled below a pending value until it completed
 // [GUEST_PACER_WAIT]  gfx_queue.c        WaitFrameEventX(ORIGIN) / PresentX capacity waits
 // [P2_WAIT_EV]        exec_metal.m       exec-thread present2 waits (slot ring, slot reuse, sync fallback)
 // Spinning on a fence's CPU address (GetCpuAddressX) and GPU label spins cannot be seen from the host.

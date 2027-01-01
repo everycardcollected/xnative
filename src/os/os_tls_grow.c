@@ -19,48 +19,6 @@ struct OsTlsRegistry {
   uint32_t nthreads;
 };
 
-static OsErr tls_guest_read(const OsMemOps *m, uint64_t va, void *dst, uint64_t len, OsDiag *d) {
-  if (len == 0) return OS_OK;
-  uint64_t bad = 0;
-  void *p = m->hostBegin(m->ctx, va, len, OS_R, &bad);
-  if (!p) return osFail(d, OS_E_MEM, bad, len, "tls guest read failed at 0x%llx", (unsigned long long)bad);
-  memcpy(dst, p, (size_t)len);
-  m->hostEnd(m->ctx, va, len);
-  return OS_OK;
-}
-
-static OsErr tls_guest_write(const OsMemOps *m, uint64_t va, const void *src, uint64_t len, OsDiag *d) {
-  if (len == 0) return OS_OK;
-  uint64_t bad = 0;
-  void *p = m->hostBegin(m->ctx, va, len, OS_W, &bad);
-  if (!p) return osFail(d, OS_E_MEM, bad, len, "tls guest write failed at 0x%llx", (unsigned long long)bad);
-  if (src) memcpy(p, src, (size_t)len);
-  else memset(p, 0, (size_t)len);
-  m->hostEnd(m->ctx, va, len);
-  return OS_OK;
-}
-
-static OsErr tls_alloc_region(OsSpace *s, uint64_t bytes, uint64_t *va_out, OsDiag *d) {
-  uint64_t sz = up(bytes, OS_MEM_PAGE);
-  const OsMemOps *m = &s->mem;
-  int me = m->reserve(m->ctx, 0, sz, OS_MEM_PAGE, OS_MEM_LO, OS_MEM_HI, va_out);
-  if (me != 0) {
-    return osFail(d, OS_E_PLACEMENT, 0, (uint64_t)me, "tls reserve 0x%llx failed (%d)",
-                  (unsigned long long)sz, me);
-  }
-  me = m->commit(m->ctx, *va_out, sz, OS_R | OS_W);
-  if (me != 0) {
-    m->release(m->ctx, *va_out, sz);
-    return osFail(d, OS_E_MEM, *va_out, (uint64_t)me, "tls commit failed (%d)", me);
-  }
-  OsErr e = tls_guest_write(m, *va_out, NULL, sz, d);
-  if (e != OS_OK) {
-    m->release(m->ctx, *va_out, sz);
-    return e;
-  }
-  return OS_OK;
-}
-
 static int tls_record_alloc(OsTlsThreadState *ts, uint64_t va, uint64_t bytes) {
   if (ts->nallocs == ts->alloc_cap) {
     uint32_t nc = ts->alloc_cap ? ts->alloc_cap * 2u : 8u;
@@ -104,25 +62,9 @@ void osTlsRegistryDestroy(OsTlsRegistry *reg, OsSpace *space) {
 OsErr osTlsAssignLateModules(OsTlsRegistry *reg, OsSpace *space, OsDiag *diag) {
   if (!space) return osFail(diag, OS_E_ARG, 0, 0, "osTlsAssignLateModules: NULL space");
   if (reg) pthread_mutex_lock(&reg->lock);
-  for (uint32_t i = 0; i < space->nmodules; i++) {
-    OsModule *m = space->module[i];
-    if (!m || !m->tls.present || m->tls_assigned) continue;
-    if (space->ntls >= OS_TLS_MAX_SLOTS) {
-      if (reg) pthread_mutex_unlock(&reg->lock);
-      return osFail(diag, OS_E_TLS_LIMIT, 0, space->ntls, "exceeded %u dynamic TLS slots", OS_TLS_MAX_SLOTS);
-    }
-    uint32_t idx = space->ntls;
-    OsErr e = tls_guest_write(&space->mem, m->base + m->tls.index_rva, &idx, 4, diag);
-    if (e != OS_OK) {
-      if (reg) pthread_mutex_unlock(&reg->lock);
-      return e;
-    }
-    m->tls_index = idx;
-    m->tls_assigned = 1;
-    space->ntls++;
-  }
+  OsErr e = osTlsAssignSlots(space, OS_TLS_MAX_SLOTS, diag);
   if (reg) pthread_mutex_unlock(&reg->lock);
-  return OS_OK;
+  return e;
 }
 
 OsErr osTlsThreadRegister(OsTlsRegistry *reg, OsSpace *space, const OsThread *base_thread,
@@ -201,8 +143,7 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
                   need_slots, OS_TLS_MAX_SLOTS);
   }
 
-  // Step 1: If the thread's TLS pointer vector needs expansion, allocate a larger vector, copy ALL existing slot pointers verbatim (existing TLS
-  // blocks keep their address), and update TEB+OS_TEB_TLS atomically. The old vector stays alive until thread exit.
+  // Keep the old vector alive until thread exit and preserve the addresses of existing TLS blocks.
   if (need_slots > ts->vector_cap) {
     uint32_t new_cap = ts->vector_cap;
     while (new_cap < need_slots) {
@@ -215,12 +156,12 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
 
     uint64_t vec_bytes = up((uint64_t)new_cap * 8ull, OS_MEM_PAGE);
     uint64_t new_vec_va = 0;
-    OsErr e = tls_alloc_region(space, vec_bytes, &new_vec_va, diag);
+    OsErr e = osTlsRegion(space, vec_bytes, &new_vec_va, 1, diag);
     if (e != OS_OK) return e;
 
     // Copy existing slots into the new guest TLS pointer array.
     if (ts->vector_cap > 0) {
-      e = tls_guest_write(&space->mem, new_vec_va, ts->slot_va, (uint64_t)ts->vector_cap * 8ull, diag);
+      e = osGuestWrite(&space->mem, new_vec_va, ts->slot_va, (uint64_t)ts->vector_cap * 8ull, diag);
       if (e != OS_OK) {
         space->mem.release(space->mem.ctx, new_vec_va, vec_bytes);
         return e;
@@ -241,7 +182,7 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
     }
 
     // Publish TEB + OS_TEB_TLS (0x58) only after all host metadata allocations succeeded.
-    e = tls_guest_write(&space->mem, ts->base.teb + OS_TEB_TLS, &new_vec_va, 8, diag);
+    e = osGuestWrite(&space->mem, ts->base.teb + OS_TEB_TLS, &new_vec_va, 8, diag);
     if (e != OS_OK) {
       return e;
     }
@@ -249,7 +190,6 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
     ts->current_vector_va = new_vec_va;
   }
 
-  // Step 2: Materialize TLS data blocks for any late-loaded modules missing from this thread.
   for (uint32_t i = 0; i < space->nmodules; i++) {
     const OsModule *m = space->module[i];
     if (!m || !m->tls.present || !m->tls_assigned) continue;
@@ -266,7 +206,7 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
 
     uint64_t alloc_sz = up(total, OS_MEM_PAGE);
     uint64_t block_va = 0;
-    OsErr e = tls_alloc_region(space, alloc_sz, &block_va, diag);
+    OsErr e = osTlsRegion(space, alloc_sz, &block_va, 1, diag);
     if (e != OS_OK) return e;
 
     // Copy relocated TLS template from loaded image into new per-thread block.
@@ -276,9 +216,9 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
         space->mem.release(space->mem.ctx, block_va, alloc_sz);
         return osFail(diag, OS_E_NOMEM, 0, m->tls.raw_bytes, "out of memory copying TLS template");
       }
-      e = tls_guest_read(&space->mem, m->base + m->tls.start_rva, tmp, m->tls.raw_bytes, diag);
+      e = osGuestRead(&space->mem, m->base + m->tls.start_rva, tmp, m->tls.raw_bytes, diag);
       if (e == OS_OK) {
-        e = tls_guest_write(&space->mem, block_va, tmp, m->tls.raw_bytes, diag);
+        e = osGuestWriteSpan(&space->mem, block_va, tmp, m->tls.raw_bytes, diag);
       }
       free(tmp);
       if (e != OS_OK) {
@@ -288,7 +228,7 @@ static OsErr grow_thread_locked(OsSpace *space, OsTlsThreadState *ts, uint32_t m
     }
 
     // Write the new block VA into the thread's active TLS vector at slot `idx`.
-    e = tls_guest_write(&space->mem, ts->current_vector_va + (uint64_t)idx * 8ull, &block_va, 8, diag);
+    e = osGuestWrite(&space->mem, ts->current_vector_va + (uint64_t)idx * 8ull, &block_va, 8, diag);
     if (e != OS_OK) {
       space->mem.release(space->mem.ctx, block_va, alloc_sz);
       return e;

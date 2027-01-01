@@ -1,6 +1,4 @@
-// MC2-RAWPAGES (xn/mcore2/07_RAWPAGES.md): the Metal helpers of the raw-page variant. Emitted only when
-// gpuOptions.rawpages is set and the shader marks pages (C.usesRawMark) or runs a BVH path (C.usesBvh), so flag-off
-// MSL is byte-identical to the translator without this file.
+// Emit page tracking helpers only for shaders that use them.
 //
 // A raw guest access marks the 4 KiB guest page(s) it touches (the core's PAGE) in its ticket's slot. The slot's GPU
 // address is the 64-bit word at byte 96 of buffer 0 (the executor writes a 128-byte env when the variant is on; 0 = no
@@ -17,12 +15,12 @@ const char gpucRawpages[] =
   "#define RP_CAP 262144u\n"
   "#define RP_LIST 131072u\n"
   "#define RP_COARSE 260096u\n"
-  "#define RP_MSK 653568u\n"        // MC2-WMARK-BYTE: 16-bit masks of 256 B blocks, two table entries per word
+  "#define RP_MSK 653568u\n"        // Each word holds two masks of the 256-byte blocks written on a page.
   "#define RP_SET_WORDS 784640u\n"
   "#define RP_HDR_WORDS 16u\n"
-  "#define RP_ROW_AT 1569296u\n"     // MC2-CUTOVER WP3: the UAV row bitmap (8192 words) and its summary (8 words)
+  "#define RP_ROW_AT 1569296u\n"     // The row bitmap has 8192 words and an eight-word summary.
   "#define RP_ROW_WORDS 8192u\n"
-  "#define RP_OPT 4096u\n"          // MC2-WP3b: the op-mask table (4096 x [row + 1, opmask]) after the row summary
+  "#define RP_OPT 4096u\n"          // Each of the 4096 entries holds a row number plus one and an operation mask.
   "inline ulong g_rp_slot(constant gpuEnv &w) { return ((constant ulong *)&w)[12]; }\n"
   "inline uint g_rp_page(ulong t, bool rd, constant gpuEnv &w) {\n"
   "#ifdef CODE\n"
@@ -82,18 +80,7 @@ const char gpucRawpages[] =
   "  uint g = ci >> 5, gb = 1u << (g & 31u);\n"
   "  if ((atomic_load_explicit(&cs[g >> 5], memory_order_relaxed) & gb) == 0u) atomic_fetch_or_explicit(&cs[g >> 5], gb, memory_order_relaxed);\n"
   "}\n"
-  // Each access site is ONE call to a non-inlined function per kind, with no per-thread state. Inlined page work at
-  // every site (r0, 1d51e0e) made the Apple GPU backend 1.7-14x slower (precompile 30x past worklist position ~770);
-  // a per-thread memo kept inline (4c989a2) still cost 1.48x on the worst shader (8ae931bd, 4,449 sites); one call
-  // per site: 1.20x backend, 1.12x front+back (07_RAWPAGES.md section 4). set: 0 R, 1 W. rd: the access is a read
-  // (bands 0..3 redirect).
-  // MC2-WMARK (07_RAWPAGES.md section 4.1): per-SIMD-group dedup. The lanes active here vote: those whose page equals
-  // the first active lane's leave, and the first active lane of THAT branch (whose page is the broadcast value)
-  // inserts it; one more round for a group spanning two pages; any lane still left inserts its own page. A lane only
-  // skips inside a branch whose first lane inserts the same page, so divergence and partial groups lose nothing. RP_HP:
-  // a fragment helper thread (its side effects may be discarded) never leads a vote; it inserts its own page.
-  // MC2-WMARK-BYTE (section 5): the leader inserts the OR of the block bits of exactly the lanes in its branch (the
-  // lanes on that page); the per-lane fallback inserts its own bits.
+  // Lanes writing the same page combine their block masks so one lane can mark the page for all of them.
   "inline void g_rp_vote(uint pg, uint bits, uint set, constant gpuEnv &w) {\n"
   "  if (!RP_HP) {\n"
   "    uint l0 = simd_broadcast_first(pg);\n"
@@ -115,10 +102,7 @@ const char gpucRawpages[] =
   "__attribute__((noinline)) static void g_rp_r(ulong t, uint span, constant gpuEnv &w) { g_rp_mark_at(t, span, 0u, true, w); }\n"
   "__attribute__((noinline)) static void g_rp_w(ulong t, uint span, constant gpuEnv &w) { g_rp_mark_at(t, span, 1u, false, w); }\n"
   "__attribute__((noinline)) static void g_rp_a(ulong t, uint span, constant gpuEnv &w) { g_rp_mark_at(t, span, 0u, false, w); g_rp_mark_at(t, span, 1u, false, w); }\n"
-  // MC2-CUTOVER WP3 (13_CUTOVER r1 section 3, D-UAVDIRTY-RACE): a UAV store's view row goes to the slot of the ticket
-  // running it as well as to the executor's global bitset (g_mark_uav: the old path's drain, unchanged), so a ticket's
-  // rows are its own. The row word's bit, then its summary bit; no slot (NOSLOT): nothing (the ticket's rows are
-  // unknown). The same first-lane dedup as g_mark_uav (_u: a uniform row, the first lane only).
+  // Record each written row in the global bitmap and in the ticket's own bitmap when a slot is available.
   "__attribute__((noinline)) static void g_rp_row_at(uint row, constant gpuEnv &w) {\n"
   "  ulong s = g_rp_slot(w);\n"
   "  if (s == 0ul || row >= 262144u) return;\n"
@@ -127,10 +111,7 @@ const char gpucRawpages[] =
   "  if ((atomic_load_explicit(&rw[wi], memory_order_relaxed) & bit) == 0u) atomic_fetch_or_explicit(&rw[wi], bit, memory_order_relaxed);\n"
   "  device atomic_uint *sm = rw + RP_ROW_WORDS;\n"
   "  if ((atomic_load_explicit(&sm[g >> 5], memory_order_relaxed) & gb) == 0u) atomic_fetch_or_explicit(&sm[g >> 5], gb, memory_order_relaxed);\n"
-  // MC2-WP3b: the op's bit in the row's op mask (xn_rawpages.c xnRpMarkRowOp). The env's second slot word is the op's
-  // ordinal + 1 in its ticket; 0 (old mode, no op masks): no entry (the row reads all-ones). The entry is claimed by a
-  // CAS loop (Metal's is weak: a spurious failure retries, so a row never gets two entries), four fixed probes, else
-  // the overflow word.
+  // Claim one entry per row with compare and exchange and use the overflow word if all four probes fail.
   "  uint o = uint(((constant ulong *)&w)[13]);\n"
   "  if (o == 0u) return;\n"
   "  uint ob = 1u << min(o - 1u, 31u);\n"
@@ -169,8 +150,7 @@ void rpMark(C *c, int lane, const char *cond, const char *addr, const char *span
   else emit(c, "%s", s);
 }
 
-// MC2-CUTOVER WP3: the UAV mark call of a store to view row `row` (image.c): the global mark `mu` and, with the
-// variant on, the ticket's slot row too (needs the helpers above). Flag off: `mu` alone, so flag-off MSL is unchanged.
+// Page tracking adds the ticket's slot mark to the global write mark.
 const char *rpUavMark(C *c, const char *mu, const char *row, int uniform) {
   if (!c->rawpages) return tmp(c, "%s(%s, env)", mu, row);
   c->usesRawMark = 1;
@@ -185,9 +165,9 @@ static const char *rpReplace(C *c, const char *s, const char *from, const char *
   if (!at) return s;
   return tmp(c, "%.*s%s%s", (int)(at - s), s, to, at + strlen(from));
 }
-// MC2-RT-GPU: with the read-through variant the same read gets its check (g_rx_bvh, A-BVH-NOT-TWIN) the same way.
+// Read-through checks the same candidate read.
 const char *rpRt(C *c, const char *s) {
-  const int rp = c->rawpages == 1, rx = c->readthrough && !c->rxCount && (!c->rxKinds || (c->rxKinds & RX_K_BVH));
+  const int rp = c->rawpages == 1, rx = c->readthrough && !c->rxCount;
   if (!rp && !rx) return s;
   const char *r = rpReplace(c, s, "constant ulong *win, uint flags0,", "constant ulong *win, constant gpuEnv &rp_env_, uint flags0,");
   r = rpReplace(c, r, "      mw = *(const device uint4 *)(addr + win[uint(addr >> 30)]);\n",

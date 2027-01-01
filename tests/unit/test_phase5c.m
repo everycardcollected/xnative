@@ -496,24 +496,21 @@ static void test_bvh_fixes_gpu(Exec *exec, Mem *mem) {
   memDecommit(mem, out_va, 65536); memRelease(mem, out_va, 65536);
 }
 
-// 7: a pass dump gets the passes still queued
+// A clear without a draw needs an explicit readback.
 typedef struct { uint32_t count; uint32_t got_rgba; } PdTestCtx;
 static void pd_test_cb(void *vctx, const ExecPassSnap *s, const void *pixels) {
   PdTestCtx *c = (PdTestCtx *)vctx;
   c->count++;
-  if (s->slot == 0 && s->width == 64 && s->height == 64 && s->mtl_format == 70) {
+  if (s->slot == -1 && s->width == 64 && s->height == 64 && s->mtl_format == 70) {
     memcpy(&c->got_rgba, pixels, 4);
   }
 }
 static void test_pass_dump_gpu(Exec *exec) {
   printf("[6] test_pass_dump_gpu...\n");
-  // Create 64x64 RGBA8 render target, clear+draw a trivial triangle, verify pass dump captures it.
   ExecTextureDesc td = {.type = 2 /* 2D */, .format = 70 /* RGBA8Unorm */, .width = 64, .height = 64, .levels = 1, .slices = 1, .usage = 1 | 4 /* ShaderRead | RenderTarget */};
   ExecHandle tex = execTexture(exec, &td);
   CHECK(tex != 0, "execTexture 64x64");
-  // A pass that only clears is not captured (draws==0), so execPassDumpReadTexture is tested on the cleared texture, and execPassDumpBegin/End by
-  // themselves
-  ExecClear clr = {.texture = tex, .words = {0x40, 0x80, 0xc0, 0xff}};
+  ExecClear clr = {.texture = tex, .words = {0xffc08040u}};
   ExecOp op = {EXEC_OP_CLEAR, 0};
   ExecStream st = {.version = EXEC_VERSION, .nops = 1, .ops = &op, .nclears = 1, .clears = &clr};
   execPassDumpBegin(exec);
@@ -524,6 +521,7 @@ static void test_pass_dump_gpu(Exec *exec) {
   CHECK(execPassDumpActive() == 0, "pass dump disarmed after end");
   CHECK(execPassDumpReadTexture(exec, tex, "clear_rt", pd_test_cb, &ctx) == 1, "execPassDumpReadTexture");
   CHECK(ctx.count >= 1, "expected at least 1 readback snap, got %u", ctx.count);
+  CHECK(ctx.got_rgba == clr.words[0], "cleared RGBA pixel was %#x", ctx.got_rgba);
   execReleaseAfterQueued(exec, tex);
   execDrain(exec);
 }

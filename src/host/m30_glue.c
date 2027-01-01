@@ -1,6 +1,3 @@
-// Connects the libraries of the runtime: libos_pe.a (PE images, TLS), libhost_rt.a (host functions), libos_runtime.a (exceptions, Win32) and
-// libxnative_app_io.a (DirectStorage, GameInput, audio).
-
 #define _DARWIN_C_SOURCE 1
 #include "m30_glue.h"
 
@@ -167,7 +164,6 @@ static int m30_is_guest_va(uint64_t va) {
   return va >= OS_MEM_LO && va < HOST_VA_HI;
 }
 
-// Bridge 2: HostEhOps of the host runtime <-> two-phase SEH / FH3 / FH4 of the OS layer
 
 // Active glue slot for OsEhCallbacks (OsEhPersonalityFn takes OsEhRuntime*, not user_ctx): a small table keyed by OsEhRuntime*, so several glues can
 // exist one after the other or at once.
@@ -413,7 +409,6 @@ static HostOutcome th_unhandled_exception_filter(M30Glue *g, const HostThunkEntr
   return HOST_RET;
 }
 
-// Bridge 3: Win32 files, OVERLAPPED, threads and threadpool of the host runtime <-> the OS layer
 
 static void m30_async_io_done_cb(OsTpCallbackInstance *inst, void *ctx,
                                  OsTpWait *wait, OS_DWORD wait_result) {
@@ -1380,7 +1375,6 @@ static HostOutcome th_tp_disassociate(M30Glue *g, const HostThunkEntry *e, HostR
   return HOST_RET;
 }
 
-// Bridge 4: DirectStorage / GameInput / XAudio2 / AcpHal Apu*
 
 // Return values differ: osVfsResolveW returns 1=ok/0=err; DirectStorage expects 0=ok/-1=err.
 static int m30_ds_resolve_path(void *ctx, const WCHAR *guest_path, char *out_path, size_t out_cap) {
@@ -1672,8 +1666,6 @@ static void m30_install_overrides(M30Glue *g) {
     g->overrides[i].upgraded_from_trap = 0;
   }
 
-  // Bridge 2: SEH / FH3 / FH4 (13 HOST_F_HOOK entries and 2 UnhandledExceptionFilter). The HOST_F_HOOK entries go through hostInvoke to HostEhOps (fn
-  // == NULL).
   for (uint32_t i = 0; i < n; i++) {
     const HostThunkEntry *e = hostEntry(reg, i);
     if (!e || !(e->flags & HOST_F_HOOK)) continue;
@@ -1687,7 +1679,6 @@ static void m30_install_overrides(M30Glue *g) {
   m30_bind_symbol_family(g, "kernel32_fam", "UnhandledExceptionFilter", 0,
                          th_unhandled_exception_filter, M30_PROV_TASK_M_EH);
 
-  // Bridge 3: Win32 file I/O, OVERLAPPED, VFS, sync, threading and threadpool. Only here, not in the host runtime: threadpool (10)
   m30_bind_symbol_family(g, "kernel32_fam", "CreateThreadpoolWork", 0, th_tp_create_work, M30_PROV_TASK_M_WIN32);
   m30_bind_symbol_family(g, "kernel32_fam", "SubmitThreadpoolWork", 0, th_tp_submit_work, M30_PROV_TASK_M_WIN32);
   m30_bind_symbol_family(g, "kernel32_fam", "WaitForThreadpoolWorkCallbacks", 0, th_tp_wait_work, M30_PROV_TASK_M_WIN32);
@@ -1758,7 +1749,6 @@ static void m30_install_overrides(M30Glue *g) {
   m30_bind_symbol_family(g, "kernel32_fam", "GetCurrentThreadId", 0, th_get_cur_tid, M30_PROV_TASK_M_WIN32);
   m30_bind_symbol_family(g, "kernel32_fam", "GetCurrentThreadStackLimits", 0, th_get_stack_limits, M30_PROV_TASK_M_WIN32);
 
-  // Bridge 4: app I/O (9 symbols)
   m30_bind_symbol_family(g, "XCRDAPI.dll", "DStorageGetFactory", 0, th_dstorage_get_factory, M30_PROV_TASK_O_DSTORAGE);
   m30_bind_symbol_family(g, "GameInput.dll", NULL, 1, th_gameinput_create, M30_PROV_TASK_O_INPUT);
   m30_bind_symbol_family(g, "XAudio2_9.dll", NULL, 1, th_xaudio2_create, M30_PROV_TASK_O_AUDIO);
@@ -1909,8 +1899,8 @@ fail:
 
 void m30GlueDestroy(M30Glue *g) {
   if (!g) return;
+  if (g->ds_ops.ctx) xnativeDStorageClearDefaultHostOps(g);
 
-  // The order of teardown matters: 1) Drain and close pending OVERLAPPED contexts and leftover threadpool wraps
   if (g->win32_rt) {
     m30_async_reap_completed(g, 1);
 
@@ -1932,25 +1922,22 @@ void m30GlueDestroy(M30Glue *g) {
       tw = next;
     }
 
-    // 2) Destroy the Win32 runtime BEFORE HostRt, so that worker threads exit and run their pthread_key destructors.
+    // Workers must run their thread destructors before the host runtime goes away.
     osWin32Destroy(g->win32_rt);
     g->win32_rt = NULL;
   }
 
-  // 3) Destroy the TLS registry while OsSpace is still alive
   if (g->tls_reg) {
     osTlsRegistryDestroy(g->tls_reg, g->space);
     g->tls_reg = NULL;
   }
 
-  // 4) Destroy the EH runtime
   if (g->eh_rt) {
     m30_eh_map_del(g->eh_rt);
     osEhDestroy(g->eh_rt);
     g->eh_rt = NULL;
   }
 
-  // 5) Destroy HostRt after all worker threads have joined
   if (g->host_rt) {
     hostDestroy(g->host_rt);
     g->host_rt = NULL;

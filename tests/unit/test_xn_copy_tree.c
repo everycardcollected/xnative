@@ -5,7 +5,7 @@
 #include <sys/resource.h>
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; fprintf(stderr, "[FAIL] line %d: %s\n", __LINE__, #c); } } while (0)
-static char g_dir[] = "/tmp/xn_copy_tree.XXXXXX";
+static char g_dir[] = XN_TEST_TMP "/xn_copy_tree.XXXXXX";
 static const char *in(const char *name) { static char b[4][PATH_MAX]; static int k; k = (k + 1) & 3; snprintf(b[k], sizeof b[k], "%s/%s", g_dir, name); return b[k]; }
 static void put(const char *name, size_t n) { FILE *f = fopen(in(name), "wb"); if (!f) abort(); for (size_t i = 0; i < n; i++) fputc((int)(i * 7 & 255), f); fclose(f); }
 static long size(const char *name) { struct stat st; return stat(in(name), &st) ? -1 : (long)st.st_size; }

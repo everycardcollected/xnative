@@ -33,11 +33,9 @@ static void xlOffered(NSMutableDictionary *s) {
   if ([xlEnum(s, @"render_scale") isEqual:@"native"]) s[@"render_scale"] = @"quality";
   for (NSString *k in @[@"console", @"display_res", @"render_scale"]) if (xlChoiceAt(k, xlEnum(s, k)) == NSNotFound) s[k] = xlDefaults()[k];
 }
-// Are the version's shaders built by the compilers of this build? What is missing is built while playing, so this never stops a start.
 static BOOL xlShadersReady(NSString *cache) {
-  NSData *d = [NSData dataWithContentsOfFile:[cache stringByAppendingPathComponent:@"precompile_stamp.json"]];
-  id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-  return [j isKindOfClass:NSDictionary.class] && [j[@"gpuc_build_id"] isEqual:@XN_GPUC_BUILD_ID] && [j[@"msc_build_id"] isEqual:@XN_MSC_BUILD_ID];
+  NSDictionary *j = xlStamp(cache);
+  return [j[@"gpuc_build_id"] isEqual:@XN_GPUC_BUILD_ID] && [j[@"msc_build_id"] isEqual:@XN_MSC_BUILD_ID];
 }
 
 @interface XlController : NSObject <NSApplicationDelegate, NSWindowDelegate>

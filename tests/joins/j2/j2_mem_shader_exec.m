@@ -44,15 +44,15 @@ static void on_fault(void *ctx, const char *name, const char *detail) {
 static NSData *assemble_metallib(const uint8_t *ir, size_t ir_len, const char *tag) {
   if (ir_len >= 4 && memcmp(ir, "MTLB", 4) == 0)
     return [NSData dataWithBytes:ir length:ir_len];
-  char ll_path[128], air_path[128], lib_path[128];
-  snprintf(ll_path, sizeof(ll_path), "/tmp/xn_j2_%s_%d.ll", tag, (int)getpid());
-  snprintf(air_path, sizeof(air_path), "/tmp/xn_j2_%s_%d.air", tag, (int)getpid());
-  snprintf(lib_path, sizeof(lib_path), "/tmp/xn_j2_%s_%d.metallib", tag, (int)getpid());
+  char ll_path[1024], air_path[1024], lib_path[1024];
+  snprintf(ll_path, sizeof(ll_path), XN_TEST_TMP "/xn_j2_%s_%d.ll", tag, (int)getpid());
+  snprintf(air_path, sizeof(air_path), XN_TEST_TMP "/xn_j2_%s_%d.air", tag, (int)getpid());
+  snprintf(lib_path, sizeof(lib_path), XN_TEST_TMP "/xn_j2_%s_%d.metallib", tag, (int)getpid());
   FILE *f = fopen(ll_path, "wb");
   if (!f || fwrite(ir, 1, ir_len, f) != ir_len) fail("write %s", ll_path);
   fclose(f);
 
-  char cmd[512];
+  char cmd[4352];
   snprintf(cmd, sizeof(cmd),
            "xcrun --sdk macosx metal -mmacosx-version-min=26.0 -x ir -c '%s' -o '%s' && "
            "xcrun --sdk macosx metallib '%s' -o '%s'",

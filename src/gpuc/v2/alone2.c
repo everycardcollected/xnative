@@ -33,8 +33,6 @@ static int alQuadRead(const V2Func *fn, const V2Inst *in) {
   if (o >= 0x8000u) return o < 0xc000u;
   return (o & 28u) == 28u && !((o >> 5) & 28u) && !((o >> 10) & 28u);
 }
-static int alDead(const V2Inst *in) { return (in->flags & V2_F_DEAD) != 0; }
-static const V2Inst *alDef(const V2Func *fn, V2Val v) { return v < fn->nval && fn->def_inst[v] < fn->ninst ? &fn->insts[fn->def_inst[v]] : NULL; }
 static BddId alSet(const V2Func *fn, V2Val v) { return v < fn->nval ? fn->val_bdd[v] : BDD_NONE; }
 static int alWithin(V2Func *fn, BddId a, BddId b) {   // is every lane of a in b?
   if (b == BDD_TRUE || a == BDD_FALSE) return 1;
@@ -125,7 +123,7 @@ static int alAlike(Al *a) {
       const V2Block *b = &fn->blocks[fn->rpo[ri]];
       for (uint32_t k = 0; k < b->nphi + b->ninst; k++) {
         const V2Inst *in = &fn->insts[k < b->nphi ? b->phis[k] : b->insts[k - b->nphi]];
-        if (alDead(in) || in->dst >= fn->nval || a->alike[in->dst] == BDD_FALSE) continue;
+        if (v2Dead(in) || in->dst >= fn->nval || a->alike[in->dst] == BDD_FALSE) continue;
         BddId s = alOf(a, in);
         if (s == BDD_FALSE && in->type == V2_T_BOOL && alSet(fn, in->dst) != BDD_NONE) s = alSet(fn, in->dst);   // a yes is the same yes for all who have it
         if (s == a->alike[in->dst]) continue;
@@ -167,7 +165,7 @@ static int alDeeper(const Al *a, uint32_t use, uint32_t def) {   // is the use i
 static int alWant(Al *a, V2Val v, BddId d, uint32_t use) {
   V2Func *fn = a->fn;
   if (v >= fn->nval || a->want[v] == BDD_TRUE || d == BDD_FALSE) return 0;
-  const V2Inst *in = alDef(fn, v);
+  const V2Inst *in = v2Def(fn, v);
   if (d == BDD_NONE || (in && in->block < fn->nblock && in->kind != V2_OP_CONST && alDeeper(a, use, in->block))) d = BDD_TRUE;   // other turns of that loop have other sets
   BddId n = d == BDD_TRUE ? BDD_TRUE : bddOr(&fn->bdd, a->want[v], d);
   if (n == BDD_NONE) n = BDD_TRUE;
@@ -190,7 +188,7 @@ static void alWants(Al *a) {
       const V2Block *b = &fn->blocks[fn->rpo[ri]];
       for (uint32_t k = b->ninst + b->nphi; k-- > 0u;) {
         const V2Inst *in = &fn->insts[k < b->ninst ? b->insts[k] : b->phis[k - b->ninst]];
-        if (alDead(in)) continue;
+        if (v2Dead(in)) continue;
         const V2Val *av = fn->args + in->arg_off;
         const uint32_t n = in->nargs, at = in->block;
         const int out = in->dst >= fn->nval || (in->flags & V2_F_SIDE_FX) || in->kind == V2_OP_BRANCH;
@@ -230,7 +228,7 @@ static int alTabOff(const Al *a, const AlTab *t, V2Val v) {
   V2Func *fn = a->fn;
   if (v >= fn->nval) return 0;
   if (!t->off[v]) {
-    const V2Inst *in = alDef(fn, v);
+    const V2Inst *in = v2Def(fn, v);
     if (!in) { t->off[v] = AL_ON | AL_OUT; return 0; }
     if (in->block < fn->nblock && t->in[in->block] && in->kind != V2_OP_CONST) t->off[v] = AL_OFF;
     else t->off[v] = (uint8_t)((alOffWithout(fn, v, t->m, NULL, 0) ? AL_OFF : AL_ON) | AL_OUT);
@@ -240,14 +238,14 @@ static int alTabOff(const Al *a, const AlTab *t, V2Val v) {
 static V2Val alTabRep(const Al *a, const AlTab *t, V2Val v) {   // V2_VAL_NONE: not looked at yet
   V2Func *fn = a->fn;
   if (v >= fn->nval) return v;
-  const V2Inst *in = alDef(fn, v);
+  const V2Inst *in = v2Def(fn, v);
   if (t->rep[v] == V2_VAL_NONE && (!in || in->block >= fn->nblock || !t->in[in->block] || in->kind == V2_OP_CONST)) t->rep[v] = alWithout(fn, v, t->m, NULL);
   return t->rep[v];
 }
 // The values behind v in a lane without m: those a join can hand on, or the one side of a "new value under c" that such a lane gets. 0: v is a value of its own.
 static uint32_t alTabFrom(Al *a, const AlTab *t, V2Val v, uint32_t k, V2Val *x) {   // the k-th of them in *x; returns how many places there are (a place may be empty: V2_VAL_NONE)
   V2Func *fn = a->fn;
-  const V2Inst *in = alDef(fn, v);
+  const V2Inst *in = v2Def(fn, v);
   *x = V2_VAL_NONE;
   if (!in || in->block >= fn->nblock || !t->in[in->block]) return 0;
   const V2Val *av = fn->args + in->arg_off;
@@ -277,7 +275,7 @@ static int alTabValues(Al *a, AlTab *t) {
     if (!t->in[b->id]) continue;
     for (uint32_t k = 0; k < b->nphi + b->ninst; k++) {
       const V2Inst *in = &fn->insts[k < b->nphi ? b->phis[k] : b->insts[k - b->nphi]];
-      if (alDead(in) || in->dst >= nv || in->kind == V2_OP_CONST) continue;
+      if (v2Dead(in) || in->dst >= nv || in->kind == V2_OP_CONST) continue;
       if (alTabFrom(a, t, in->dst, 0, &x)) { list[nlist++] = in->dst; set[in->dst] = 1u; } else t->rep[in->dst] = in->dst;
     }
   }
@@ -342,7 +340,7 @@ static int alTab(Al *a, AlTab *t, const uint8_t *part, uint32_t from, BddId m) {
       if (!part[b] || !fn->blocks[b].header) continue;
       for (uint32_t k = 0; k < fn->blocks[b].nphi && known != BDD_NONE; k++) {
         const V2Inst *in = &fn->insts[fn->blocks[b].phis[k]];
-        if (!alDead(in) && in->type == V2_T_BOOL && alSet(fn, in->dst) != BDD_NONE && alTabOff(a, t, in->dst)) known = bddOr(&fn->bdd, known, alSet(fn, in->dst));
+        if (!v2Dead(in) && in->type == V2_T_BOOL && alSet(fn, in->dst) != BDD_NONE && alTabOff(a, t, in->dst)) known = bddOr(&fn->bdd, known, alSet(fn, in->dst));
       }
     }
     if (known == BDD_NONE || known == BDD_TRUE) known = m;
@@ -351,7 +349,7 @@ static int alTab(Al *a, AlTab *t, const uint8_t *part, uint32_t from, BddId m) {
       if (!part[b->id]) continue;
       for (uint32_t k = 0; k < b->nphi + b->ninst; k++) {
         const V2Inst *in = &fn->insts[k < b->nphi ? b->phis[k] : b->insts[k - b->nphi]];
-        if (alDead(in) || in->dst >= fn->nval || in->kind == V2_OP_CONST || in->type != V2_T_BOOL || !alTabOff(a, t, in->dst)) continue;
+        if (v2Dead(in) || in->dst >= fn->nval || in->kind == V2_OP_CONST || in->type != V2_T_BOOL || !alTabOff(a, t, in->dst)) continue;
         const V2Val *av = fn->args + in->arg_off, v = in->dst;
         int off = alWithin(fn, alSet(fn, v), in->kind == V2_OP_PHI ? m : known);
         if (!off) switch (in->kind) {
@@ -372,7 +370,7 @@ static int alSame(Al *a, const AlTab *t, V2Val x, V2Val y) {   // the same in ev
   V2Func *fn = a->fn;
   const V2Val u = alTabRep(a, t, x), w = alTabRep(a, t, y);
   if (u == w) return u != V2_VAL_NONE;
-  const V2Inst *p = alDef(fn, u), *q = alDef(fn, w);
+  const V2Inst *p = v2Def(fn, u), *q = v2Def(fn, w);
   if (!p || !q) return 0;
   if (p->kind == V2_OP_CONST && q->kind == V2_OP_CONST && p->type == q->type && p->imm64 == q->imm64) return 1;
   return p->type == V2_T_BOOL && q->type == V2_T_BOOL && alTabOff(a, t, x) && alTabOff(a, t, y);
@@ -384,8 +382,8 @@ static int alEffectsUnder(Al *a, uint32_t b, BddId m, const AlTab *t) {   // eve
   if (v2AlonePlant == 1) return 1;
   for (uint32_t k = 0; k < bk->ninst; k++) {
     const V2Inst *in = &fn->insts[bk->insts[k]];
-    if (!alDead(in) && alPixel(fn) && alMeets(fn, in) && v2AlonePlant != 5) return 0;
-    if (alDead(in) || !(in->flags & V2_F_SIDE_FX) || in->kind == V2_OP_FENCE) continue;
+    if (!v2Dead(in) && alPixel(fn) && alMeets(fn, in) && v2AlonePlant != 5) return 0;
+    if (v2Dead(in) || !(in->flags & V2_F_SIDE_FX) || in->kind == V2_OP_FENCE) continue;
     if (in->kind == V2_OP_JUMP || in->kind == V2_OP_BRANCH) continue;
     if (in->kind == V2_OP_SENDMSG || in->kind == V2_OP_KILL || in->kind == V2_OP_END || in->kind == V2_OP_SET_MODE || !(in->flags & V2_F_HAS_EXEC) || !in->nargs) return 0;
     const V2Val x = fn->args[in->arg_off + in->nargs - 1u];
@@ -455,7 +453,7 @@ static V2Val alWithout(const V2Func *fn, V2Val v, BddId m, const AlCame *c) { in
 static int alSameWithout(V2Func *fn, V2Val x, V2Val y, BddId m, const AlCame *c) {   // are x and y the same in every lane where m is false?
   const V2Val a = alWithout(fn, x, m, c), b = alWithout(fn, y, m, c);
   if (a == b) return 1;
-  const V2Inst *p = alDef(fn, a), *q = alDef(fn, b);
+  const V2Inst *p = v2Def(fn, a), *q = v2Def(fn, b);
   if (!p || !q) return 0;
   if (p->kind == V2_OP_CONST && q->kind == V2_OP_CONST && p->type == q->type && p->imm64 == q->imm64) return 1;
   if (p->type != V2_T_BOOL || q->type != V2_T_BOOL || alSet(fn, a) == BDD_NONE || alSet(fn, b) == BDD_NONE) return 0;
@@ -480,7 +478,7 @@ static int alSides(Al *a, uint32_t b, BddId m, uint32_t one, uint32_t two, uint3
   const V2Block *mb = &fn->blocks[meet];
   for (uint32_t k = 0; k < mb->nphi; k++) {
     const V2Inst *phi = &fn->insts[mb->phis[k]];
-    if (alDead(phi)) continue;
+    if (v2Dead(phi)) continue;
     const BddId w = alCare(a, phi->dst, m);
     if (w == BDD_TRUE) continue;
     V2Val ref = V2_VAL_NONE;
@@ -496,7 +494,7 @@ static int alSides(Al *a, uint32_t b, BddId m, uint32_t one, uint32_t two, uint3
 }
 
 static int alOffWithout(V2Func *fn, V2Val v, BddId m, const AlCame *c, int depth) {   // is the mark v false in every lane where m is false?
-  const V2Inst *in = alDef(fn, v);
+  const V2Inst *in = v2Def(fn, v);
   if (!in || depth > 24) return 0;
   if (alWithin(fn, alSet(fn, v), m)) return 1;
   const V2Val *av = fn->args + in->arg_off;
@@ -511,7 +509,7 @@ static int alOffWithout(V2Func *fn, V2Val v, BddId m, const AlCame *c, int depth
 // A read of a constant buffer in a loop (or a part of it) whose address comes from before the loop, in a program that writes no memory: every turn reads the same.
 static int alConstRead(uint32_t kind) { return kind == V2_OP_SMEM_LOAD || kind == V2_OP_LOAD_WB || kind == V2_OP_WB_LOAD || kind == V2_OP_LOAD_CB || kind == V2_OP_CB_LOAD; }
 static int alFrom(const V2Func *fn, V2Val v, const uint8_t *body, int depth) {   // v is from before the loop, a constant, or put together from such numbers and reads
-  const V2Inst *d = alDef(fn, v);
+  const V2Inst *d = v2Def(fn, v);
   if (!d || depth > 8) return 0;
   if (d->kind == V2_OP_CONST || d->block >= fn->nblock || !body[d->block]) return 1;
   if ((d->kind != V2_OP_RESULT_PART && d->kind != V2_OP_PACK2 && !alConstRead(d->kind)) || (d->flags & (V2_F_HAS_EXEC | V2_F_SIDE_FX))) return v2AlonePlant == 7;
@@ -523,7 +521,7 @@ static int alSteady(const Al *a, const V2Inst *q, const uint8_t *body) {
   if ((q->kind != V2_OP_RESULT_PART && !alConstRead(q->kind)) || !alFrom(fn, q->dst, body, 0)) return 0;
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (alDead(in) || !(in->flags & V2_F_SIDE_FX)) continue;
+    if (v2Dead(in) || !(in->flags & V2_F_SIDE_FX)) continue;
     switch (in->kind) { case V2_OP_JUMP: case V2_OP_BRANCH: case V2_OP_END: case V2_OP_EXPORT: case V2_OP_SENDMSG: case V2_OP_FENCE: case V2_OP_BARRIER: break; default: return 0; }
   }
   return 1;
@@ -537,7 +535,7 @@ static int alOutcome(Al *a, uint32_t b, BddId m, uint32_t head, uint32_t back, c
   Pair *w = NULL;
   for (uint32_t i = 0; ok && i < fn->ninst; i++) {
     const V2Inst *u = &fn->insts[i];
-    if (alDead(u) || u->block >= fn->nblock || !fn->blocks[u->block].reachable || a->in[u->block] || u->block == b) continue;
+    if (v2Dead(u) || u->block >= fn->nblock || !fn->blocks[u->block].reachable || a->in[u->block] || u->block == b) continue;
     const int join = u->kind == V2_OP_PHI && u->block == meet;
     V2Val here = V2_VAL_NONE;
     if (join) for (uint32_t k = 0; k < u->nargs; k++) if (fn->phi_blks[u->arg_off + k] == last) here = fn->args[u->arg_off + k];
@@ -546,11 +544,11 @@ static int alOutcome(Al *a, uint32_t b, BddId m, uint32_t head, uint32_t back, c
     for (uint32_t k = 0; ok && k < u->nargs; k++) {
       const uint32_t from = u->kind == V2_OP_PHI ? fn->phi_blks[u->arg_off + k] : u->block;
       const V2Val y = fn->args[u->arg_off + k], x = join ? here : y;
-      const V2Inst *d = alDef(fn, y);
+      const V2Inst *d = v2Def(fn, y);
       if (join ? from != last && (from >= fn->nblock || !a->in[from]) : !d || d->kind == V2_OP_CONST || d->block >= fn->nblock || !(a->in[d->block] || d->block == b)) continue;
       if (!join && (!body[d->block] || (u->kind == V2_OP_PHI && from < fn->nblock && a->in[from]))) { ok = 0; break; }
       Pair p = { x, y, V2_VAL_NONE, alTabRep(a, later, y), (uint8_t)(join && from != last && from < fn->nblock && a->seen[from]) };
-      const V2Inst *q = alDef(fn, p.top);
+      const V2Inst *q = v2Def(fn, p.top);
       if (!q) { ok = 0; break; }
       if (!(q->block >= fn->nblock || q->kind == V2_OP_CONST || (!a->in[q->block] && q->block != b))) {   // not from before the loop
         if (q->kind != V2_OP_PHI || q->block != head) { ok = 0; break; }
@@ -581,7 +579,7 @@ static int alLeave(Al *a, uint32_t b, BddId m, uint32_t stay, uint32_t out) {
   for (uint32_t x = out; x != meet;) {
     const V2Block *e = &fn->blocks[x];
     if (!px || e->nsucc != 1u || e->npred != 1u || e->succ[0] < 0 || (uint32_t)e->succ[0] >= fn->nblock) return 0;
-    for (uint32_t k = 0; k < e->nphi + e->ninst; k++) { const V2Inst *in = &fn->insts[k < e->nphi ? e->phis[k] : e->insts[k - e->nphi]]; if (!alDead(in) && in->kind != V2_OP_JUMP) return 0; }
+    for (uint32_t k = 0; k < e->nphi + e->ninst; k++) { const V2Inst *in = &fn->insts[k < e->nphi ? e->phis[k] : e->insts[k - e->nphi]]; if (!v2Dead(in) && in->kind != V2_OP_JUMP) return 0; }
     last = x; x = (uint32_t)e->succ[0];
   }
   uint32_t l = UINT32_MAX;   // the largest loop that holds b and not the meeting place; every loop between them has to pass as well, so only one is taken
@@ -615,7 +613,7 @@ static int alLeave(Al *a, uint32_t b, BddId m, uint32_t stay, uint32_t out) {
   for (uint32_t x = 0; px && x < fn->nblock; x++) if (a->seen[x] && !alEffectsUnder(a, x, m, &t)) return 0;
   for (uint32_t k = 0; k < hb->nphi && still == BDD_NONE; k++) {
     const V2Inst *phi = &fn->insts[hb->phis[k]];
-    if (alDead(phi) || phi->type != V2_T_BOOL) continue;
+    if (v2Dead(phi) || phi->type != V2_T_BOOL) continue;
     const BddId p = alSet(fn, phi->dst);
     V2Val next = V2_VAL_NONE;
     for (uint32_t j = 0; j < phi->nargs; j++) if (fn->phi_blks[phi->arg_off + j] == back) next = fn->args[phi->arg_off + j];
@@ -637,7 +635,7 @@ static int alLeave(Al *a, uint32_t b, BddId m, uint32_t stay, uint32_t out) {
   // Every value that comes out: through a join at the meeting place, or used there or later as it is.
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *u = &fn->insts[i];
-    if (alDead(u) || u->block >= fn->nblock || !fn->blocks[u->block].reachable || a->in[u->block] || u->block == b) continue;
+    if (v2Dead(u) || u->block >= fn->nblock || !fn->blocks[u->block].reachable || a->in[u->block] || u->block == b) continue;
     const int join = u->kind == V2_OP_PHI && u->block == meet;
     V2Val here = V2_VAL_NONE;
     if (join) for (uint32_t k = 0; k < u->nargs; k++) if (fn->phi_blks[u->arg_off + k] == b) here = fn->args[u->arg_off + k];
@@ -646,11 +644,11 @@ static int alLeave(Al *a, uint32_t b, BddId m, uint32_t stay, uint32_t out) {
     for (uint32_t k = 0; k < u->nargs; k++) {
       const uint32_t from = u->kind == V2_OP_PHI ? fn->phi_blks[u->arg_off + k] : u->block;
       const V2Val y = fn->args[u->arg_off + k], x = join ? here : y;
-      const V2Inst *d = alDef(fn, y);
+      const V2Inst *d = v2Def(fn, y);
       if (join ? from != b && (from >= fn->nblock || !a->in[from]) : !d || d->kind == V2_OP_CONST || d->block >= fn->nblock || !(a->in[d->block] || d->block == b)) continue;
       if (!join && (!body[d->block] || (u->kind == V2_OP_PHI && from < fn->nblock && a->in[from]))) return 0;
       const V2Val top_v = alWithout(fn, y, still, NULL);   // in a later turn
-      const V2Inst *q = alDef(fn, top_v);
+      const V2Inst *q = v2Def(fn, top_v);
       if (!q) return 0;
       const int fixed = q->block >= fn->nblock || q->kind == V2_OP_CONST || (!a->in[q->block] && q->block != b) || alSteady(a, q, body);   // from before the loop, or a constant: the same in every turn
       if (!fixed) {
@@ -665,8 +663,7 @@ static int alLeave(Al *a, uint32_t b, BddId m, uint32_t stay, uint32_t out) {
   return 1;
 }
 
-// A row of early exits: many questions, one after another, whose "no" goes to the same place. Answered by the lane they become a nest of switches there, and Apple's compiler copies what follows for
-// every way in (8b670735, 24 exits: 799 KB of code instead of 32, 144 s instead of 0.4; 30 Dec 2026). So the questions of a long row stay real ones.
+// Limit chains of early exits because the compiler may duplicate the common exit code for each incoming path.
 static unsigned alRowMax(void) {
   static int v = -1;
   if (v < 0) { const char *t = getenv("XNATIVE_ALONE_ROW"); v = t ? atoi(t) : 8; }   // for measuring; 0: no limit
@@ -683,7 +680,7 @@ static void alRows(const V2Func *fn, uint32_t *count, uint8_t *real) {
       const V2Inst *t = e == UINT32_MAX ? NULL : &fn->insts[e];
       if (bk->nsucc != 2u || !t || t->kind != V2_OP_BRANCH || !t->nargs || bk->ipdom < 0 || (uint32_t)bk->ipdom >= fn->nblock) continue;
       const V2Val c = fn->args[t->arg_off];
-      const V2Inst *q = alDef(fn, c);
+      const V2Inst *q = v2Def(fn, c);
       if (!q || q->kind != V2_OP_ANY) continue;
       int32_t x = bk->succ[t->aux0 ? 0 : 1];
       while (x >= 0 && x != bk->ipdom && (uint32_t)x < fn->nblock && fn->blocks[x].nsucc == 1u && fn->blocks[x].npred == 1u && fn->blocks[x].ninst + fn->blocks[x].nphi <= 1u) x = fn->blocks[x].succ[0];
@@ -714,7 +711,7 @@ int v2Alone(V2Func *fn, uint8_t *ask, V2Alone *o) {
   for (uint32_t l = 0; l < a.nloop; l++) for (uint32_t b = 0; b < fn->nblock; b++) loop[b] |= a.body[(size_t)l * fn->nblock + b];
   if (px) alRows(fn, by, real);
   int quads = 0;
-  for (uint32_t i = 0; !px && i < fn->ninst; i++) quads |= !alDead(&fn->insts[i]) && alQuadRead(fn, &fn->insts[i]);
+  for (uint32_t i = 0; !px && i < fn->ninst; i++) quads |= !v2Dead(&fn->insts[i]) && alQuadRead(fn, &fn->insts[i]);
   int tries = 0;
 again:
   o->any = o->any_ask = o->first = o->first_ask = o->quads = 0;
@@ -728,7 +725,7 @@ again:
     const V2Inst *t = alEnd(fn, b) == UINT32_MAX ? NULL : &fn->insts[alEnd(fn, b)];
     if (!t || t->kind != V2_OP_BRANCH || !t->nargs || fn->args[t->arg_off] >= fn->nval) { ok = alNo(o, "branch", b); break; }
     const V2Val c = fn->args[t->arg_off];
-    const V2Inst *q = alDef(fn, c);
+    const V2Inst *q = v2Def(fn, c);
     if (!q || q->kind != V2_OP_ANY) { if (a.alike[c] != BDD_TRUE) ok = alNo(o, "a lane's own branch", b); continue; }
     const uint32_t qi = fn->def_inst[c], go = (uint32_t)bk->succ[t->aux0 ? 1 : 0], away = (uint32_t)bk->succ[t->aux0 ? 0 : 1];
     if (ask[qi]) continue;
@@ -767,7 +764,7 @@ again:
   // 2. an any() that is used as a value, the first lane's values, and everything that looks at other lanes in another way
   for (uint32_t i = 0; ok && i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (alDead(in) || in->block >= fn->nblock || !fn->blocks[in->block].reachable) continue;
+    if (v2Dead(in) || in->block >= fn->nblock || !fn->blocks[in->block].reachable) continue;
     if (px ? alMeets(fn, in) : quads && alQuadRead(fn, in)) {   // all lanes, or none of this
       if (way[in->block] == BDD_TRUE || v2AlonePlant == 5) { o->quads += !px; goto values; }
       if (by[in->block] == UINT32_MAX || ++tries > AL_TRIES) { ok = alNo(o, "who meets", i); break; }
@@ -793,14 +790,14 @@ again:
     }
   values:
     for (uint32_t k = 0; ok && in->kind != V2_OP_BRANCH && k < in->nargs; k++) {
-      const V2Inst *q = alDef(fn, fn->args[in->arg_off + k]);
-      if (q && q->kind == V2_OP_ANY && !alDead(q)) ask[fn->def_inst[fn->args[in->arg_off + k]]] = 1u;
+      const V2Inst *q = v2Def(fn, fn->args[in->arg_off + k]);
+      if (q && q->kind == V2_OP_ANY && !v2Dead(q)) ask[fn->def_inst[fn->args[in->arg_off + k]]] = 1u;
     }
   }
   // 3. a real question: outside loops, with the mask of those who ask, and none of them may have gone round it
   for (uint32_t i = 0; ok && i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (alDead(in) || in->block >= fn->nblock || !fn->blocks[in->block].reachable) continue;
+    if (v2Dead(in) || in->block >= fn->nblock || !fn->blocks[in->block].reachable) continue;
     if (in->kind == V2_OP_ANY) { o->any++; o->any_ask += ask[i]; }
     if (!ask[i]) continue;
     if (in->kind == V2_OP_READFIRSTLANE) o->first_ask++;

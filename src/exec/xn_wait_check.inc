@@ -13,11 +13,7 @@
 // set WAIT_CHECK 3   both by turns (the setting for a check game)
 // set WAIT_CHECK 4   a planted fault: as 2, but N leaves out its last draw (shows that the comparison works, not that 2 sees every
 // overlap). The game goes on with N: single wrong pictures are shown.
-// Not covered, and counted by reason: passes that write memory or images beside their targets, count samples, have several samples, 3D or
-// more than 4 layers; compute and ray work of any kind; page changes. A race that is won this time is not seen: the answer is a count
-// over many passes. With all waits of a pass taken away on purpose, 124 of 954 passes showed it, nearly all with draw arguments from the
-// GPU (and the GPU hung once, so that fault is not planted); with only the waits of its pixels gone, or in passes without such arguments,
-// 0 of 3095.
+// The comparison covers eligible render passes and can miss a race that happens to finish in order.
 // The pass is drawn three times and copied; nothing waits on the processor.
 // A version of a pipeline that becomes ready between N and R also makes other pixels, and that is no missing wait: each of the three keeps what every draw was drawn with
 // (exec_ready_at_frame.h). Other pixels with another pipeline for the same draw: not to be judged, counted apart, "versions changed". Other pixels with a draw that only one of them has: a fault

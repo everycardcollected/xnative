@@ -16,7 +16,6 @@
 #include "gfx_native_bind.h"
 #include "gfx_front.h"
 #include "exec_dev.h"
-#include "xn_rt_exec.h"          // execRtReport
 #include "xn_prof.h"             // disarm wait timing
 #include "xn_prod_defaults.h"
 
@@ -314,13 +313,6 @@ HRESULT gfxSetName(void *This, const WCHAR *s) {
   return S_OK;
 }
 HRESULT gfxGetDevice(void *This, REFIID id, void **out) { return gfxQI(((GfxObj *)This)->dev, id, out); }
-
-uint64_t gfxHash(const void *p, size_t n) {
-  const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull, w;
-  for (; n >= 8; b += 8, n -= 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x100000001b3ull; h ^= h >> 29; }
-  for (; n; b++, n--) h = (h ^ *b) * 0x100000001b3ull;
-  return h;
-}
 
 enum {
   VA_DEAD_DEFERRED   = 0, // waiting on referencing in-flight GfxSubmit, exec_submitting, or execVaInUse
@@ -790,20 +782,6 @@ void gfxReap(GfxDevice *d) {
   reapVa(d);
 }
 
-// These uploads follow GPU writes, so they cannot use the CPU upload shortcut.
-static void emit_ended_cb(void *ctx, const GpuConvertJob *jobs, uint32_t n) {
-  execConvertMaintUploadGpuEnded((Exec *)ctx, jobs, n);
-}
-// XNATIVE_READTHROUGH=count: the counters every 2 s. Weak defaults: binaries without the executor or xn_config never enter it.
-__attribute__((weak)) int xnReadthroughFlag(void) { return 0; }
-__attribute__((weak)) void execRtReport(Exec *e, FILE *out, const char *why) { (void)e, (void)out, (void)why; }
-static void rt_count_report(GfxDevice *d) {
-  static _Atomic uint64_t last_report_ns;
-  if (xnReadthroughFlag() == 2 && d->exec) {  // the counting form
-    const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), pr = atomic_load_explicit(&last_report_ns, memory_order_relaxed);
-    if (t - pr >= 2000000000ull && atomic_compare_exchange_strong(&last_report_ns, &(uint64_t){pr}, t)) execRtReport(d->exec, stderr, "count");
-  }
-}
 static void gfx_rp_write_sink(void *ctx, uint64_t ticket, const XnRpRun *runs, uint32_t nruns) {
   (void)ticket;
   GfxDevice *d = ctx;
@@ -939,14 +917,13 @@ void gfxEnded(void *device, uint64_t ticket, int failed) {
   if (failed && d->shared_linear && d->exec) (void)texSlNoteFailed(d->tex, execTicketArrivalLo(d->exec, ticket));
   // Commit raw reads only after GPU completion and after this ticket's dirty rows have advanced write_gen.
   gfxDrainRawCommits(d, ticket, failed);
-  if (d->tex) {  // ticket-end write-backs of surfaces
+  if (d->tex) {
     XNREC_REASON_BEGIN(XNREC_R_ENDED);
-    (void)texEndedEmit(d->tex, ticket, emit_ended_cb, d->exec);
+    (void)texEnded(d->tex, ticket, NULL, 0);
     XNREC_REASON_END();
   }
   // Taking gfxLock on the completion thread can deadlock a guest write waiting in execConvertSync.
   gfxVaWakeFlusher(d);
-  rt_count_report(d);
   // EXEC_ENDED_EXIT_SKIPPED: never submitted (exec logs it as [EXIT_DRAIN] ... not a GPU fault).
   if (failed && failed != EXEC_ENDED_EXIT_SKIPPED) fprintf(stderr, "[gfxEnded] ticket %llu failed on the GPU\n", (unsigned long long)ticket);
 }
@@ -1090,8 +1067,6 @@ static HRESULT feature(void *t, UINT f, void *p, UINT n) {
   if (f == D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT && n == 8) { u[0] = u[1] = 40; return S_OK; }
   return gfxRefuse(d, E_NOTIMPL, "ID3D12Device::CheckFeatureSupport", "feature %u size %u", f, n);
 }
-static HRESULT createAlloc(void *t, UINT ty, REFIID id, void **o) { return gfxCreateAlloc(t, ty, id, o); }
-static HRESULT createDHeap(void *t, const D3D12_DESCRIPTOR_HEAP_DESC *p, REFIID id, void **o) { return gfxCreateDescHeap(t, p, id, o); }
 static D3D12_HEAP_PROPERTIES *customProps(void *t, D3D12_HEAP_PROPERTIES *r, UINT node, UINT type) {
   // UMA: every heap type is cacheable L0 memory.
   *r = (D3D12_HEAP_PROPERTIES){D3D12_HEAP_TYPE_CUSTOM, type == D3D12_HEAP_TYPE_UPLOAD ? 2 : 3, 1, 1, 1};
@@ -1118,7 +1093,7 @@ static void noTiling(void *t, void *a, UINT *b, void *c, void *e, UINT *f, UINT 
 
 static const ID3D12Device2Vtbl vt = {
   gfxQI, gfxAddRef, gfxRelease, gfxGetPriv, gfxSetPriv, gfxSetPrivIface, gfxSetName,
-  nodeCount, gfxCreateQueue, createAlloc, gfxCreateGfxPso, gfxCreateCsPso, gfxCreateList, feature, createDHeap, increment,
+  nodeCount, gfxCreateQueue, gfxCreateAlloc, gfxCreateGfxPso, gfxCreateCsPso, gfxCreateList, feature, gfxCreateDescHeap, increment,
   gfxCreateRootSig, gfxCBV, gfxSRV, gfxUAV, gfxRTV, gfxDSV, gfxSampler, gfxCopyDescs, gfxCopyDescsSimple, gfxAllocInfo, customProps,
   gfxCommitted, gfxHeapCreate, gfxPlaced, noReserved, noShared, noOpen, noOpenName, resident, resident, gfxCreateFence, removed,
   gfxFootprints, gfxCreateQueryHeap, noStable, gfxCreateCmdSig, noTiling, luid,
@@ -1314,7 +1289,6 @@ void gfxProbeRow(void *p, uint32_t row, char *out, size_t max) {
   gfxLifeDrop(&r->o);
 }
 
-// ---- F12a pacing measurement table, real thread CPU clocks, T2 JSON & frames.tsv ----
 
 static uint32_t pacingKeyHash(const GfxPacingKey *k) {
   uint32_t h = 2166136261u;
@@ -1621,8 +1595,7 @@ int gfxFrontWriteCountersJson(FILE *fp,
   fprintf(fp, "\"stages\": %llu}\n", (unsigned long long)sum->tripwire_stages);
   fprintf(fp, "  },\n");
 
-  // F12a pacing tuples
-  fprintf(fp, "  \"f12a_pacing\": {\n");
+  fprintf(fp, "  \"pacing\": {\n");
   if (pacing) {
     PacingRowSnap rows[GFX_PACING_MAX_TUPLES];
     uint32_t nrows = 0;
@@ -1673,8 +1646,7 @@ int gfxFrontWriteCountersJson(FILE *fp,
   }
   fprintf(fp, "  },\n");
 
-  // F13 page mapping flags + SKIP ranges
-  fprintf(fp, "  \"f13_page_mapping\": {\n");
+  fprintf(fp, "  \"page_mapping\": {\n");
   if (pm) {
     fprintf(fp, "    \"calls\": %llu,\n", (unsigned long long)atomic_load_explicit(&pm->calls, memory_order_relaxed));
     fprintf(fp, "    \"flag_none\": %llu,\n", (unsigned long long)atomic_load_explicit(&pm->flag_none, memory_order_relaxed));
@@ -1687,8 +1659,7 @@ int gfxFrontWriteCountersJson(FILE *fp,
   }
   fprintf(fp, "  },\n");
 
-  // T2 ignored console state counters
-  fprintf(fp, "  \"t2_console_state\": {\n");
+  fprintf(fp, "  \"console_state\": {\n");
   if (cs) {
     fprintf(fp, "    \"resetx\": {\"calls\": %llu, \"nonzero_flags\": %llu, \"flags_or\": %u, \"minimal\": %llu, \"dont_sync_clear\": %llu, \"dont_sync_copy\": %llu, \"guardband\": %llu, \"unknown_flags\": %llu},\n",
             (unsigned long long)atomic_load_explicit(&cs->resetx_calls, memory_order_relaxed),

@@ -341,6 +341,7 @@ HRESULT DStorageGetFactory(REFIID riid, void **ppv);
 
 // Helper: configure default host ops used by singleton DStorageGetFactory().
 void xnativeDStorageSetDefaultHostOps(const XnDStorageHostOps *ops);
+void xnativeDStorageClearDefaultHostOps(void *ctx);
 
 #ifdef __cplusplus
 }

@@ -1118,32 +1118,6 @@ static void gfxCollectBlobRawReads(GfxDevice *d, const GfxBlob *b, const GfxWrot
   }
 }
 
-// AS_CHECK: which of these jobs write into vertices that a build of this list reads (exec_as_check.inc)
-static _Atomic uint64_t g_as_seen[5];   // lists that build, their triangle inputs, lists of these with anything to bring home, its pieces, pieces inside vertices
-static void as_check_note(const GfxBlob *b, const GpuConvertJob *j, uint32_t n) {
-  // The control for a silent check: what it had to look at, also where nothing came home.
-  if (b->s.nbuild_as) {
-    const uint64_t k = atomic_fetch_add_explicit(&g_as_seen[0], 1, memory_order_relaxed);
-    atomic_fetch_add_explicit(&g_as_seen[1], b->s.nrt_geoms, memory_order_relaxed);
-    if (n) { atomic_fetch_add_explicit(&g_as_seen[2], 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_as_seen[3], n, memory_order_relaxed); }
-    if (k % 64u == 0u) fprintf(stderr, "[AS_CHECK] looked at: %llu lists that build, %llu triangle inputs; %llu of the lists bring something home, %llu pieces, %llu inside vertices\n", (unsigned long long)k + 1u,
-                               (unsigned long long)atomic_load(&g_as_seen[1]), (unsigned long long)atomic_load(&g_as_seen[2]), (unsigned long long)atomic_load(&g_as_seen[3]), (unsigned long long)atomic_load(&g_as_seen[4]));
-  }
-  for (uint32_t i = 0; i < n; i++) {
-    XnAsHomeJob x = {.va = j[i].va, .bytes = j[i].bytes, .texture = j[i].texture};
-    for (uint32_t k = 0; k < b->s.nbuild_as && !x.vhi; k++) {
-      const ExecBuildAS *ba = &b->s.build_as[k];
-      for (uint32_t g = 0; g < ba->geom_count && ba->first_geom + g < b->s.nrt_geoms; g++) {
-        const ExecRtGeom *eg = &b->s.rt_geoms[ba->first_geom + g];
-        const uint64_t step = ba->blas_builder ? eg->vertex_stride & 0x7fffu : eg->vertex_stride, hi = eg->vertex_va + (uint64_t)eg->vertex_count * step;
-        if (!eg->vertex_va || !step || eg->vertex_va >= x.va + x.bytes || hi <= x.va) continue;
-        x.vlo = eg->vertex_va; x.vhi = hi; x.stride = (uint32_t)step; x.format = eg->vertex_format;
-        break;
-      }
-    }
-    if (x.vhi) { atomic_fetch_add_explicit(&g_as_seen[4], 1, memory_order_relaxed); execAsHomeNote(&x, 1); }
-  }
-}
 // Deferred PrivateTwin Gpu -> Both raw-export commit node. Snapshotted with write_gen
 // at enqueue time, bound to the execConvertAsyncOnQueue ticket in raw_commit_on_submit (strictly before retire_hold
 // releases), and applied ONLY on GPU ticket completion in gfxEnded -> gfxDrainRawCommits.
@@ -1944,7 +1918,6 @@ retry_submit:
         gfx_raw_wb_init(&rw, raw_stack, 64);
         RawHome home = {.d = d, .b = b, .written = &bw};
         gfx_raw_home(&rw, raw_home_jobs, raw_home_parts, &home);   // never truncated (gfx_raw_export.h)
-        if (__builtin_expect(__atomic_load_n(&g_xn_as_check, __ATOMIC_RELAXED), 0)) as_check_note(b, rw.at, rw.n);
         if (rw.n) {
           if (b->s.nbuild_as) {   // counter a34 of xn_hunt.h: what a ray build reads was not written in this list, so the old texture bytes may cover it
             uint32_t k = 0;

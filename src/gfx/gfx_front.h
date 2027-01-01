@@ -57,7 +57,6 @@ typedef struct {
 _Static_assert(sizeof(GfxPageMapRange) == 12, "GfxPageMapRange ABI size mismatch");
 _Static_assert(sizeof(GfxPageMapBatch) == 24, "GfxPageMapBatch ABI size mismatch");
 
-// Always-on atomic counters for CopyPageMappingsBatchX (F13 / T2).
 typedef struct {
   _Atomic uint64_t calls;
   _Atomic uint64_t flag_none;
@@ -157,7 +156,7 @@ enum {
   GFX_PACING_TEXT_LOG_CAP              = 100u,
 };
 
-// Distinct (call, argument tuple) key for F12a measurement.
+// Group calls by their arguments when measuring frame pacing.
 // Field mapping by call_kind:
 //   SET_FRAME_INTERVAL:   a0=interval_us, a1=period,      a2=flags,         a3=has_output,     a4=0,           a5=0,             a6=0
 //   SCHEDULE_FRAME_EVENT: a0=event_type,  a1=offset_us,   a2=flags,         a3=has_ancillary,  a4=ancil_count, a5=0,             a6=0

@@ -11,13 +11,6 @@
 extern "C" {
 #endif
 
-// Console RDNA2 shaders with rt=5 / rt=6 pair s[ud] with s_mov_b32 s_hi, 0 and expect the LOW 32 bits of the descriptor heap VA (the high 32 bits
-// travel in gpuEnv.addr_hi[0..1]).
-enum {
-  GFX_SRC_VIEW_LO    = GFX_SRC_VIEW_HI,
-  GFX_SRC_SAMPLER_LO = GFX_SRC_SAMPLER_HI
-};
-
 // Optional counters, passed as `GfxConfig.ctx` (or NULL).
 typedef struct {
   uint32_t    parsed_ok;

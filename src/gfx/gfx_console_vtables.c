@@ -748,15 +748,7 @@ static HRESULT dev_CreateCommandQueueX(void *This, const D3D12XBOX_COMMAND_QUEUE
   return dev_CreateCommandQueue(This, &base, riid, out);
 }
 
-// Slot 55 (+0x1b8)
 static HRESULT dev_CreatePipelineStateX_Graphics1(void *This, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {
-  GfxXsDevice *d = (GfxXsDevice *)This;
-  d->console_calls++;
-  return d->inner->v->CreateGraphicsPipelineState(d->inner, desc, riid, out);
-}
-
-// Slot 57 (+0x1c8)
-static HRESULT dev_CreatePipelineStateX_Graphics2(void *This, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {
   GfxXsDevice *d = (GfxXsDevice *)This;
   d->console_calls++;
   return d->inner->v->CreateGraphicsPipelineState(d->inner, desc, riid, out);
@@ -770,7 +762,6 @@ static HRESULT dev_CreateComputePipelineStateX(void *This, const D3D12_COMPUTE_P
   return d->inner->v->CreateComputePipelineState(d->inner, desc, riid, out);
 }
 
-// Slot 67 (+0x218) — SHIFTED +20 from Windows ID3D12Device2::CreatePipelineState (slot 47)
 static HRESULT dev_CreatePipelineState_Stream(void *This, const D3D12_PIPELINE_STATE_STREAM_DESC *desc, REFIID riid, void **out) {
   GfxXsDevice *d = (GfxXsDevice *)This;
   d->console_calls++;
@@ -783,13 +774,6 @@ static HRESULT dev_CreateCommandListX(void *This, const D3D12XBOX_COMMAND_LIST_D
   if (!xdesc) return E_INVALIDARG;
   d->console_calls++;
   return dev_CreateCommandList(This, xdesc->NodeMask, xdesc->Type, xdesc->pCommandAllocator, xdesc->pInitialState, riid, out);
-}
-
-// Slot 86 (+0x2b0)
-static HRESULT dev_CreatePipelineStateX_MeshOrRT(void *This, const D3D12_PIPELINE_STATE_STREAM_DESC *desc, REFIID riid, void **out) {
-  GfxXsDevice *d = (GfxXsDevice *)This;
-  d->console_calls++;
-  return gfxCreatePsoStreamEx(d->inner, desc, 1, riid, out);
 }
 
 // Slot 101 (+0x328)
@@ -1004,6 +988,7 @@ static HRESULT cl_Close(void *This) {
 static HRESULT cl_Reset(void *This, void *alloc, void *pso) {
   GfxXsCommandList *l = (GfxXsCommandList *)This;
   l->pm4_cur = 0; l->pm4_dispatch_limit = 0; l->pm4_limit = 0;
+  l->label_writes = l->label_waits = l->npending_waits = 0;   // a wait of the new recording must not count as after an old write
   return l->inner->v->Reset(l->inner, unwrap_or_pass(alloc, GFX_XS_KIND_ALLOC), pso);
 }
 
@@ -1559,7 +1544,7 @@ static const ID3D12DeviceXsVtbl g_device_vtbl = {
   BIND_TRAP(dev, 49), BIND_TRAP(dev, 50), BIND_TRAP(dev, 51), BIND_TRAP(dev, 52), BIND_TRAP(dev, 53), BIND_TRAP(dev, 54),
   .CreatePipelineStateX_Graphics1   = dev_CreatePipelineStateX_Graphics1,
   BIND_TRAP(dev, 56),
-  .CreatePipelineStateX_Graphics2   = dev_CreatePipelineStateX_Graphics2,
+  .CreatePipelineStateX_Graphics2   = dev_CreatePipelineStateX_Graphics1,
   BIND_TRAP(dev, 58), BIND_TRAP(dev, 59), BIND_TRAP(dev, 60), BIND_TRAP(dev, 61),
   .CreateComputePipelineStateX      = dev_CreateComputePipelineStateX,
   BIND_TRAP(dev, 63), BIND_TRAP(dev, 64), BIND_TRAP(dev, 65), BIND_TRAP(dev, 66),
@@ -1568,7 +1553,7 @@ static const ID3D12DeviceXsVtbl g_device_vtbl = {
   .CreateCommandListX               = dev_CreateCommandListX,
   BIND_TRAP(dev, 74), BIND_TRAP(dev, 75), BIND_TRAP(dev, 76), BIND_TRAP(dev, 77), BIND_TRAP(dev, 78), BIND_TRAP(dev, 79),
   BIND_TRAP(dev, 80), BIND_TRAP(dev, 81), BIND_TRAP(dev, 82), BIND_TRAP(dev, 83), BIND_TRAP(dev, 84), BIND_TRAP(dev, 85),
-  .CreatePipelineStateX_MeshOrRT    = dev_CreatePipelineStateX_MeshOrRT,
+  .CreatePipelineStateX_MeshOrRT    = dev_CreatePipelineState_Stream,
   BIND_TRAP(dev, 87), BIND_TRAP(dev, 88), BIND_TRAP(dev, 89), BIND_TRAP(dev, 90), BIND_TRAP(dev, 91),
   BIND_TRAP(dev, 92), BIND_TRAP(dev, 93), BIND_TRAP(dev, 94), BIND_TRAP(dev, 95), BIND_TRAP(dev, 96),
   BIND_TRAP(dev, 97), BIND_TRAP(dev, 98), BIND_TRAP(dev, 99), BIND_TRAP(dev, 100),

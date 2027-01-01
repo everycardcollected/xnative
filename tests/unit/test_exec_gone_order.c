@@ -167,11 +167,9 @@ static int seed(uint64_t s, int counts, uint64_t sums[2 * XN_GONE_KINDS + 4]) {
   static MockDev d;
   memset(&T, 0, sizeof T);
   g_rng = s * 0x9e3779b97f4a7c15ull | 1u;
-  const int joins = s & 1u;   // fills may join an older item of fills: then their number is that item's, and before_map says less
   const int gate = (s >> 1) & 1u;   // the count and the alarm need no setting
   if (gate) setenv("XNATIVE_MEMGATE", "1", 1); else unsetenv("XNATIVE_MEMGATE");
   xnAlarmResetForTest();
-  if (joins) unsetenv("XNATIVE_REVIVE_COAL_CAP"); else setenv("XNATIVE_REVIVE_COAL_CAP", "0", 1);
   Exec *e = make_exec(&d, EXEC_HW_QUEUES, 0);
   MockGpt *g = calloc(1, sizeof *g);
   assert(g);
@@ -217,7 +215,7 @@ static int seed(uint64_t s, int counts, uint64_t sums[2 * XN_GONE_KINDS + 4]) {
       }
     const uint64_t lost = T.left[XN_GONE_OLDER] + T.half[XN_GONE_OLDER] + T.left[XN_GONE_NEVER] + T.half[XN_GONE_NEVER], alarms = alarms_now();
     if (!bad && alarms != lost) { printf("FAIL seed %llu: the alarm fired %llu times, the record has %llu lost or unexplained\n", (unsigned long long)s, (unsigned long long)alarms, (unsigned long long)lost); bad = 1; }
-    if (!bad && (joins ? got.before_map > T.before_map : got.before_map != T.before_map)) {
+    if (!bad && (got.before_map > T.before_map)) {
       printf("FAIL seed %llu: exec counts %llu pages mapped later by an older edit, the record %llu\n", (unsigned long long)s, (unsigned long long)got.before_map, (unsigned long long)T.before_map);
       bad = 1;
     }

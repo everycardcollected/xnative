@@ -36,7 +36,7 @@ static void m_dtest(HostCall *c) { double v = 0; gread(c, A(0), &v, 8); ret32(c,
 static void m_fdtest(HostCall *c) { float v = 0; gread(c, A(0), &v, 4); ret32(c, (uint32_t)kind(fpclassify(v))); }
 static void m_fdsign(HostCall *c) { ret32(c, signbit(hostArgF(c, 0)) ? 0x8000 : 0); }
 static void m_isnan(HostCall *c) { ret32(c, isnan(hostArgD(c, 0)) ? 1 : 0); }
-static void m_setuser(HostCall *c) { c->rt->math_handler = A(0); } // recorded; the functions above report through errno, as under the default handler
+static void ignoreSetting(HostCall *c) { (void)c; }
 
 // conversions
 static int isSp(int ch) { return ch == ' ' || (ch >= 9 && ch <= 13); }
@@ -285,7 +285,6 @@ static void r_invalid_nr(HostCall *c) { r_invalid(c); if (ok(c)) hostExit(c, "fa
 static void r_watson(HostCall *c) { hostExit(c, "fastfail", 5, "_invoke_watson"); }
 static void r_wassert(HostCall *c) { uint64_t n; char b[900], f[300]; const uint16_t *w = gwstr(c, 0, A(0), 200, &n); b[utf16to8(w, n, b, 700, NULL)] = 0; w = gwstr(c, 0, A(1), 80, &n); f[utf16to8(w, n, f, 299, NULL)] = 0; if (!ok(c)) return; size_t k = strlen(b); snprintf(b + k, sizeof b - k, ", %s:%u", f, argU(c, 2)); hostExit(c, "abort", 3, b); }
 static void r_set_invalid(HostCall *c) { uint64_t o = c->rt->invalid_handler; c->rt->invalid_handler = A(0); ret(c, o); }
-static void r_apptype(HostCall *c) { c->rt->app_type = argU(c, 0); }
 static void r_threadcb(HostCall *c) { c->t->thread_exit_cb = A(0); }
 static void r_filter_exe(HostCall *c) { ret32(c, 0); } // EXCEPTION_CONTINUE_SEARCH: no signal() action is installed (signal is not imported)
 static void r_filter_dll(HostCall *c) { ret32(c, 0); }
@@ -316,7 +315,7 @@ static void r_winmain(HostCall *c) { // the command line past the program's name
 #define UM(f) D("ucrt", #f, m_##f)
 const HostDef host_ucrt_defs[] = {
   UM(acos), UM(acosf), UM(asin), UM(asinf), UM(atan), UM(atan2), UM(atan2f), UM(atanf), UM(cbrtf), UM(ceilf), UM(cos), UM(cosf), UM(erff), UM(exp), UM(exp2), UM(exp2f), UM(expf), UM(fmod), UM(fmodf), UM(log), UM(log10f), UM(log2), UM(log2f), UM(logf),
-  UM(lroundf), UM(modf), UM(modff), UM(nextafterf), UM(nexttowardf), UM(pow), UM(powf), UM(remainderf), UM(sin), UM(sinf), UM(sinhf), UM(tan), UM(tanf), U("_dtest", m_dtest), U("_fdtest", m_fdtest), U("_fdsign", m_fdsign), U("_isnan", m_isnan), U("__setusermatherr", m_setuser),
+  UM(lroundf), UM(modf), UM(modff), UM(nextafterf), UM(nexttowardf), UM(pow), UM(powf), UM(remainderf), UM(sin), UM(sinf), UM(sinhf), UM(tan), UM(tanf), U("_dtest", m_dtest), U("_fdtest", m_fdtest), U("_fdsign", m_fdsign), U("_isnan", m_isnan), U("__setusermatherr", ignoreSetting),
   U("atoi", c_atoi), U("_wtoi", c_wtoi), U("atoll", c_atoll), U("strtol", c_strtol), U("strtoul", c_strtoul), U("strtoll", c_strtoll), U("strtoull", c_strtoull), U("_strtoi64", c_strtoll), U("_strtoui64", c_strtoull), U("wcstoull", c_wcstoull), U("strtod", c_strtod), U("strtof", c_strtof), U("atof", c_atof), U("_itoa", c_itoa), U("wcstombs", c_wcstombs),
   U("strcmp", s_strcmp), U("strncmp", s_strncmp), U("_stricmp", s_stricmp), U("_strnicmp", s_strnicmp), U("wcscmp", s_wcscmp), U("wcscoll", s_wcscoll), U("_wcsicoll", s_wcsicoll), U("_wcsnicmp", s_wcsnicmp), U("strlen", s_strlen), U("wcslen", s_wcslen), U("strcpy", s_strcpy), U("strcat", s_strcat), U("strncat", s_strncat), U("strncpy", s_strncpy), U("wcsncpy", s_wcsncpy),
   U("strcpy_s", s_strcpy_s), U("wcscpy_s", s_wcscpy_s), U("strcat_s", s_strcat_s), U("wcscat_s", s_wcscat_s), U("strncpy_s", s_strncpy_s), U("strcspn", s_strcspn), U("strpbrk", s_strpbrk), U("strtok", s_strtok), U("strtok_s", s_strtok_s), U("wcstok_s", s_wcstok_s), U("isalnum", i_alnum), U("isalpha", i_alpha), U("isdigit", i_digit), U("islower", i_lower), U("isspace", i_space), U("isxdigit", i_xdigit), U("tolower", i_tolower), U("toupper", i_toupper),
@@ -324,5 +323,5 @@ const HostDef host_ucrt_defs[] = {
   U("_time64", t_time), U("_difftime64", t_diff), U("_ftime64", t_ftime), U("_gmtime64", t_gmtime), U("_gmtime64_s", t_gmtime_s), U("_localtime64_s", t_localtime_s), U("_mktime64", t_mktime), U("_mkgmtime64", t_mkgmtime), U("strftime", t_strftime), U("_configthreadlocale", l_thread), U("localeconv", l_conv),
   U("_wstat64", f_wstat), U("remove", f_remove), U("_lock_file", f_lock), U("_unlock_file", f_unlock),
   U("_errno", r_errno), U("_get_errno", r_get_errno), U("_set_errno", r_set_errno), U("_initterm", r_initterm), U("_initterm_e", r_initterm_e), U("_crt_atexit", r_atexit), U("_crt_at_quick_exit", r_quick), U("_initialize_onexit_table", o_init), U("_register_onexit_function", o_add), U("_execute_onexit_table", o_run),
-  U("exit", r_exit), U("_exit", r__exit), U("_cexit", r_cexit), U("_c_exit", r_c_exit), U("abort", r_abort), U("terminate", r_terminate), U("_invalid_parameter_noinfo", r_invalid), U("_invalid_parameter_noinfo_noreturn", r_invalid_nr), U("_invoke_watson", r_watson), U("_wassert", r_wassert), U("_set_invalid_parameter_handler", r_set_invalid), U("_set_app_type", r_apptype),
+  U("exit", r_exit), U("_exit", r__exit), U("_cexit", r_cexit), U("_c_exit", r_c_exit), U("abort", r_abort), U("terminate", r_terminate), U("_invalid_parameter_noinfo", r_invalid), U("_invalid_parameter_noinfo_noreturn", r_invalid_nr), U("_invoke_watson", r_watson), U("_wassert", r_wassert), U("_set_invalid_parameter_handler", r_set_invalid), U("_set_app_type", ignoreSetting),
   U("_register_thread_local_exe_atexit_callback", r_threadcb), U("_seh_filter_exe", r_filter_exe), U("_seh_filter_dll", r_filter_dll), U("strerror", r_strerror), U("__p___argc", r_argc), U("__p___argv", r_argv), U("_configure_narrow_argv", r_conf), U("_initialize_narrow_environment", r_env), U("_get_narrow_winmain_command_line", r_winmain), {0}};

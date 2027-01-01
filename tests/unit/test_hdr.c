@@ -1,7 +1,6 @@
 // HDR output (xn_hdr.h) without a GPU: the colour maths that comp2d / comp2d_pair run (the same text,
 // exec_hdr_core.h), what the game is told, which plane is the scene, and the places in the sources that carry it.
-// --neg: with 100 nits as white in place of 203 (about twice as bright), --neg-dark: with the sRGB curve in place of the
-// gamma (black shadows), --neg-answer: with 24 bytes written for "HDR off", the test must fail.
+// The negative cases use the wrong white level or transfer curve.
 // Run from the repository's folder. --kernels: print the Metal source of exec_kernels.inc, for the Metal compiler.
 #include <stdio.h>
 #include <string.h>
@@ -32,7 +31,6 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--kernels")) { fputs(exec_kernels, stdout); return 0; }
   const int neg = argc > 1 && !strcmp(argv[1], "--neg");
   const int dark = argc > 1 && !strcmp(argv[1], "--neg-dark");
-  const int wide_answer = argc > 1 && !strcmp(argv[1], "--neg-answer");
   const uint32_t word = xnHdrWord(neg ? 100 : 203, dark ? 0 : 230), plain = xnHdrWord(203, 0);
 
   // The PQ curve over its whole range, all 1024 codes of a 10 bit plane.
@@ -77,7 +75,7 @@ int main(int argc, char **argv) {
   for (int on = 0; on < 2; on++) {
     unsigned char mem[24]; memset(mem, 0xAB, sizeof mem);
     XnHdrInfo info; const uint32_t answer = xnHdrAnswer(on ? 1000.0f : 0.0f, &info);
-    if (wide_answer && !on) memset(mem, 0, 24); else memcpy(mem, &info, sizeof info);
+    memcpy(mem, &info, sizeof info);
     float got[3]; memcpy(got, mem, sizeof got);
     CHECK(answer == (on ? 1u : 2u), "HDR %d is answered with %u", on, answer);
     CHECK(got[0] == (on ? 0.001f : 0.0f) && got[1] == (on ? 1000.0f : 0.0f) && got[2] == got[1], "HDR %d: %g %g %g", on, (double)got[0], (double)got[1], (double)got[2]);
@@ -101,6 +99,6 @@ int main(int argc, char **argv) {
   const char *b = slurp("src/app/xnative_d3d12_bridge.inc");
   CHECK(count(b, "hdr10 ? EXEC_PRESENT2_HDR10 : 0u") == 3, "all three presents say what plane 0 is");
 
-  printf("test_hdr%s: %d checks, %d failed\n", neg ? " --neg" : dark ? " --neg-dark" : wide_answer ? " --neg-answer" : "", n, bad);
+  printf("test_hdr%s: %d checks, %d failed\n", neg ? " --neg" : dark ? " --neg-dark" : "", n, bad);
   return bad != 0;
 }

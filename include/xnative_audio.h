@@ -188,10 +188,8 @@ XN_VT_SLOT(IXAudio2Vtbl, StopEngine, 9);
 // Public XAudio2_9.dll ordinal #1 entry point.
 HRESULT XAudio2Create(IXAudio2 **ppXAudio2, uint32_t flags, uint32_t processor);
 
-// Console audio HAL / APU / DSP entry points (AcpHal.dll, xapu.dll, chad.dll): the 19 audio imports that are not XAudio2 (census/imports.tsv).
 typedef uint32_t XN_APU_ADDRESS;
 
-// AcpHal.dll (9 imports)
 HRESULT ApuCreateHeap(uint32_t cachedSizeInBytes, uint32_t nonCachedSizeInBytes);
 HRESULT ApuAlloc(void **virtualAddress, XN_APU_ADDRESS *apuAddress, uint32_t sizeInBytes, uint32_t alignmentInBytes, uint32_t flags);
 HRESULT ApuFree(void *virtualAddress);
@@ -199,22 +197,8 @@ int32_t ApuIsVirtualAddressValid(const void *virtualAddress, uint32_t physicalAl
 XN_APU_ADDRESS ApuMapVirtualAddress(const void *virtualAddress);
 void *ApuMapApuAddress(XN_APU_ADDRESS apuAddress);
 HRESULT AcpHalCreate(void **hal);
-HRESULT AcpHalAllocateShapeContexts(void *contextCounts);
-HRESULT AcpHalReleaseShapeContexts(void);
-
-// xapu.dll (5 imports)
 HRESULT XApuConnect(void *params, void **session);
-HRESULT XApuDisconnect(void *session);
-HRESULT XApuEnqueueCommand(void *session, const void *cmd, uint32_t cmd_bytes);
-HRESULT XApuGetResultCount(void *session, uint32_t *out_count);
-HRESULT XApuDequeueResult(void *session, void *result_out, uint32_t result_bytes);
-
-// chad.dll (5 imports)
 HRESULT XDspConnectWithMaximumStreamLimit(uint32_t max_streams, void **dsp);
-HRESULT XDspDisconnect(void *dsp);
-HRESULT XDspActivate(void *dsp);
-HRESULT XDspDeactivate(void *dsp);
-HRESULT XDspSubmitCommand(void *dsp, const void *cmd, uint32_t cmd_bytes);
 
 #ifdef __cplusplus
 }

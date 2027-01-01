@@ -1,4 +1,4 @@
-// exec's own kernels. Limits of `over` [A]: 65,535 groups a dimension and 2^22 in all, 2^26 vertices or indices times instances.
+// The dispatch guard limits each dimension to 2^24 groups and the grid to 2^28 groups.
 static const char exec_kernels[] = R"(
 #include <metal_stdlib>
 using namespace metal;

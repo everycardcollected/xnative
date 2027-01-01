@@ -49,20 +49,18 @@ static inline uint32_t xn_p2_pair_fast_tg(uint32_t max_threads) {
 // Skip the fg_guard dispatch, the guarded texture and its barrier when fg_guard changes nothing:
 // - the 3x3 clamp is off ((ga.flags & 2u) == 0u, the default), so fg_guard only repairs non-finite values;
 // - fg_out is UNORM8 (BGRA8Unorm / RGBA8Unorm), so every texel is finite;
-// - scene_fmt == fg_fmt, and no title isolation / spatial scaler / check / dump reads guarded.
+// - scene_fmt == fg_fmt, and no title isolation / spatial scaler reads guarded.
 // The consumers (comp2d / comp2d_pair / comp2d_pair_fast) read only .rgb of t0, so binding fg_out directly gives the same bits.
 typedef struct {
   int is_unorm8;    // fg_fmt == BGRA8Unorm || fg_fmt == RGBA8Unorm
   int same_fmt;     // scene_fmt == fg_fmt
   int title;        // title-card isolation pass consumes guarded
   int spatial;      // spatial scaler consumes guarded
-  int check;        // a check reads guarded: always 0 in exec_metal.m
-  int dump;         // a dump reads guarded: always 0 in exec_metal.m
 } XnP2SkipGuardIn;
 
 static inline int xn_p2_skip_guard_ok(const XnP2SkipGuardIn *in) {
   return in && in->is_unorm8 && in->same_fmt &&
-         !in->title && !in->spatial && !in->check && !in->dump;
+         !in->title && !in->spatial;
 }
 
 // May the fused Catmull-Rom + RCAS upscale of plane 0 run? It does not depend on t1.width >= dw, so a 1080p UI plane (t1 < dw) or a

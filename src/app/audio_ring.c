@@ -647,7 +647,6 @@ typedef struct XnApuSlot {
 } XnApuSlot;
 
 static pthread_mutex_t g_apu_mu = PTHREAD_MUTEX_INITIALIZER;
-static int g_apu_heap_ready = 0;
 static uint32_t g_apu_next_addr = 0x10000000u;
 static XnApuSlot g_apu_slots[XN_APU_MAX_ALLOCS];
 
@@ -655,7 +654,6 @@ HRESULT ApuCreateHeap(uint32_t cachedSizeInBytes, uint32_t nonCachedSizeInBytes)
   (void)cachedSizeInBytes;
   (void)nonCachedSizeInBytes;
   pthread_mutex_lock(&g_apu_mu);
-  g_apu_heap_ready = 1;
   pthread_mutex_unlock(&g_apu_mu);
   return S_OK;
 }
@@ -774,42 +772,13 @@ HRESULT AcpHalCreate(void **hal) {
   return E_NOTIMPL; // the title falls back to CPU / XAudio2 when SHAPE hardware offload returns E_NOTIMPL
 }
 
-HRESULT AcpHalAllocateShapeContexts(void *contextCounts) {
-  (void)contextCounts;
-  return E_NOTIMPL;
-}
-
-HRESULT AcpHalReleaseShapeContexts(void) {
-  return S_OK;
-}
-
 HRESULT XApuConnect(void *params, void **session) {
   (void)params;
   if (session) *session = NULL;
   return E_NOTIMPL;
 }
-HRESULT XApuDisconnect(void *session) { (void)session; return S_OK; }
-HRESULT XApuEnqueueCommand(void *session, const void *cmd, uint32_t cmd_bytes) {
-  (void)session; (void)cmd; (void)cmd_bytes; return E_NOTIMPL;
-}
-HRESULT XApuGetResultCount(void *session, uint32_t *out_count) {
-  (void)session;
-  if (!out_count) return E_POINTER;
-  *out_count = 0;
-  return S_OK;
-}
-HRESULT XApuDequeueResult(void *session, void *result_out, uint32_t result_bytes) {
-  (void)session; (void)result_out; (void)result_bytes; return E_NOTIMPL;
-}
-
 HRESULT XDspConnectWithMaximumStreamLimit(uint32_t max_streams, void **dsp) {
   (void)max_streams;
   if (dsp) *dsp = NULL;
   return E_NOTIMPL;
-}
-HRESULT XDspDisconnect(void *dsp) { (void)dsp; return S_OK; }
-HRESULT XDspActivate(void *dsp) { (void)dsp; return E_NOTIMPL; }
-HRESULT XDspDeactivate(void *dsp) { (void)dsp; return S_OK; }
-HRESULT XDspSubmitCommand(void *dsp, const void *cmd, uint32_t cmd_bytes) {
-  (void)dsp; (void)cmd; (void)cmd_bytes; return E_NOTIMPL;
 }

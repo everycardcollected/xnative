@@ -5,17 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-// FssmBindMap and GfxBindMap have the same layout and values.
-_Static_assert(FSSM_GFX_SRC_ZERO       == GFX_SRC_ZERO,       "SRC_ZERO mismatch");
-_Static_assert(FSSM_GFX_SRC_CONST      == GFX_SRC_CONST,      "SRC_CONST mismatch");
-_Static_assert(FSSM_GFX_SRC_VA_LO      == GFX_SRC_VA_LO,      "SRC_VA_LO mismatch");
-_Static_assert(FSSM_GFX_SRC_VA_HI      == GFX_SRC_VA_HI,      "SRC_VA_HI mismatch");
-_Static_assert(FSSM_GFX_SRC_TABLE      == GFX_SRC_TABLE,      "SRC_TABLE mismatch");
-_Static_assert(FSSM_GFX_SRC_VIEW_HI    == GFX_SRC_VIEW_LO,    "SRC_VIEW_LO mismatch");
-_Static_assert(FSSM_GFX_SRC_SAMPLER_HI == GFX_SRC_SAMPLER_LO, "SRC_SAMPLER_LO mismatch");
-_Static_assert(FSSM_GFX_SRC_VB_LO      == GFX_SRC_VB_LO,      "SRC_VB_LO mismatch");
-_Static_assert(FSSM_GFX_SRC_VB_HI      == GFX_SRC_VB_HI,      "SRC_VB_HI mismatch");
-
 int gfxFssmReflectAdapter(void *ctx, const void *guest, size_t bytes,
                           const ShaderReflect *refl, GfxBindMap *map) {
   GfxFssmAdapterCtx *st = (GfxFssmAdapterCtx *)ctx;
@@ -53,7 +42,7 @@ int gfxFssmReflectAdapter(void *ctx, const void *guest, size_t bytes,
     }
   }
 
-  FssmBindMap fm;
+  GfxBindMap fm;
   err = fssm_build_bind_map(&fr, want, &fm);
   if (err != FSSM_OK) {
     if (st) {
@@ -64,13 +53,7 @@ int gfxFssmReflectAdapter(void *ctx, const void *guest, size_t bytes,
     return (err == FSSM_ERR_SPILLED_ROOT) ? -1 : 0;
   }
 
-  memset(map, 0, sizeof *map);
-  map->n = fm.n;
-  for (uint32_t i = 0; i < fm.n; i++) {
-    map->w[i].src   = fm.w[i].src;
-    map->w[i].param = fm.w[i].param;
-    map->w[i].index = fm.w[i].index;
-  }
+  *map = fm;
 
   if (st) {
     st->parsed_ok++;

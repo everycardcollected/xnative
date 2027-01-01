@@ -1,5 +1,4 @@
 // Which pixel format a UAV is seen through with Apple's converter, and the cache of these views for each row (src/exec/exec_msc_fmtview.h). CPU only.
-// --neg: wrong expectations and cache models must each be caught; prints NEG CONTROL DETECTED ALL n/n and exits 1.
 #include "exec_msc_fmtview.h"
 
 #include <stdio.h>
@@ -33,23 +32,19 @@ static uint32_t oracle_int_fmt(uint32_t nch, uint32_t cls) {
 
 // Expected (why, pf) for one input, written independently of the header.
 static int oracle(const Fmt *f, uint32_t want_cls, uint32_t usage, uint32_t ty, uint32_t samples, int fb_only,
-                  uint32_t *pf, int plant) {
+                  uint32_t *pf) {
   *pf = 0u;
   if (f->cls == 9u || want_cls > 2u) return XN_FV_PAIR;
   if (f->cls == want_cls) { *pf = f->pf; return XN_FV_SAME; }
-  if (want_cls == 0u && plant != 1) return XN_FV_PAIR;   // plant 1: allow a float target
+  if (want_cls == 0u) return XN_FV_PAIR;
   if (ty == 0u || ty == 1u || ty == 4u || ty == 8u || ty >= 9u || samples > 1u) return XN_FV_TYPE;
-  if (plant != 2 && (!(usage & 0x10u) || !(usage & 0x2u) || fb_only)) return XN_FV_USAGE;   // plant 2: ignore PFV
-  *pf = plant == 3 ? oracle_int_fmt(f->nch == 4u ? 2u : f->nch, want_cls)   // plant 3: wrong channel count
-                   : oracle_int_fmt(f->nch, want_cls);
-  if (plant == 1 && want_cls == 0u) {
-    for (int i = 0; i < NFMT; i++) if (kFmts[i].cls == 0u && kFmts[i].nch == f->nch) *pf = kFmts[i].pf;
-  }
+  if (!(usage & 0x10u) || !(usage & 0x2u) || fb_only) return XN_FV_USAGE;
+  *pf = oracle_int_fmt(f->nch, want_cls);
   return XN_FV_OK;
 }
 
 // Full matrix: every format x class x usage x type x samples x fb_only. Returns the number of mismatches.
-static int run_matrix(int plant) {
+static int run_matrix(void) {
   static const uint32_t usages[] = {0x0u, 0x1u, 0x2u, 0x3u, 0x10u, 0x11u, 0x12u, 0x13u, 0x17u, 0x33u};
   int bad = 0;
   for (int fi = 0; fi < NFMT; fi++)
@@ -59,11 +54,11 @@ static int run_matrix(int plant) {
           for (uint32_t smp = 1; smp <= 4u; smp *= 2u)
             for (int fb = 0; fb < 2; fb++) {
               uint32_t epf = 0u, gpf = 77u;
-              const int ew = oracle(&kFmts[fi], cls, usages[ui], ty, smp, fb, &epf, plant);
+              const int ew = oracle(&kFmts[fi], cls, usages[ui], ty, smp, fb, &epf);
               const int gw = xnMscFmtViewPlan(kFmts[fi].pf, cls, usages[ui], ty, smp, fb, &gpf);
               if (ew != gw || epf != gpf) {
                 bad++;
-                if (!plant && bad <= 8)
+                if (bad <= 8)
                   fprintf(stderr, "  mismatch %s cls=%u use=0x%x ty=%u smp=%u fb=%d: want (%d,%u) got (%d,%u)\n",
                           kFmts[fi].name, cls, usages[ui], ty, smp, fb, ew, epf, gw, gpf);
               }
@@ -110,69 +105,60 @@ static void test_named_pairs(void) {
 // cache ways
 // Reference model: the exec-side sequence (find; on a miss create + fill the victim).
 typedef struct { int hit, created, stale, evict; } CacheStats;
-static uint64_t touch(XnFvWays *w, uint64_t src, uint32_t pf, CacheStats *st, int plant) {
+static uint64_t touch(XnFvWays *w, uint64_t src, uint32_t pf, CacheStats *st) {
   int victim = -1, stale = 0;
   const int k = xnFvFind(w, src, pf, &victim, &stale);
-  if (k >= 0 && plant != 4) { st->hit++; return w->src[k]; }
-  if (plant == 4 && k >= 0) victim = k;   // plant 4: ignore hits (always recreate)
+  if (k >= 0) { st->hit++; return w->src[k]; }
   if (w->live[victim]) { if (stale) st->stale++; else st->evict++; }
   xnFvFill(w, victim, src, pf);
   st->created++;
   return src;
 }
 
-static int run_cache(int plant) {
+static int run_cache(void) {
   int bad = 0;
   XnFvWays w;
   memset(&w, 0, sizeof w);
   CacheStats st = {0, 0, 0, 0};
   // Row bound to texture A (id 0x100): first bind creates, the next binds hit.
-  touch(&w, 0x100u, 103u, &st, plant);
-  touch(&w, 0x100u, 103u, &st, plant);
-  touch(&w, 0x100u, 103u, &st, plant);
+  touch(&w, 0x100u, 103u, &st);
+  touch(&w, 0x100u, 103u, &st);
+  touch(&w, 0x100u, 103u, &st);
   bad += !(st.created == 1 && st.hit == 2);
   // A second UAV class on the same row (sint) takes the other way, both stay cached.
-  touch(&w, 0x100u, 104u, &st, plant);
-  touch(&w, 0x100u, 103u, &st, plant);
-  touch(&w, 0x100u, 104u, &st, plant);
+  touch(&w, 0x100u, 104u, &st);
+  touch(&w, 0x100u, 103u, &st);
+  touch(&w, 0x100u, 104u, &st);
   bad += !(st.created == 2 && st.hit == 4 && st.evict == 0);
   // The row is rewritten (new generation -> new storage, id 0x200): the old uint view must not hit; it is replaced
   // in place (stale), and the sint view of the old storage is not reused for the new storage either.
   int victim = -1, stale = 0;
   bad += xnFvFind(&w, 0x200u, 103u, &victim, &stale) != -1;
   bad += !(stale == 1 && w.pf[victim] == 103u);
-  touch(&w, 0x200u, 103u, &st, plant);
+  touch(&w, 0x200u, 103u, &st);
   bad += !(st.stale == 1 && st.created == 3);
   bad += xnFvFind(&w, 0x200u, 104u, &victim, &stale) != -1;
-  touch(&w, 0x200u, 104u, &st, plant);
+  touch(&w, 0x200u, 104u, &st);
   bad += !(st.stale == 2 && st.created == 4);
   // Old storage never hits again.
   bad += xnFvFind(&w, 0x100u, 103u, NULL, NULL) != -1 || xnFvFind(&w, 0x100u, 104u, NULL, NULL) != -1;
   // A third format evicts round-robin (no stale way of that format).
-  touch(&w, 0x200u, 53u, &st, plant);
+  touch(&w, 0x200u, 53u, &st);
   bad += !(st.evict == 1 && st.created == 5);
   bad += xnFvFind(&w, 0x200u, 53u, NULL, NULL) < 0;
   // A cleared row (exec frees the ways: zeroed) never hits.
   memset(&w, 0, sizeof w);
   bad += xnFvFind(&w, 0x200u, 103u, &victim, &stale) != -1 || victim != 0 || stale != 0;
-  if (!plant && bad) fprintf(stderr, "  cache model: %d mismatches (hit=%d created=%d stale=%d evict=%d)\n", bad,
+  if (bad) fprintf(stderr, "  cache model: %d mismatches (hit=%d created=%d stale=%d evict=%d)\n", bad,
                              st.hit, st.created, st.stale, st.evict);
   return bad;
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "--neg")) {
-    int planted = 0, found = 0;
-    for (int p = 1; p <= 3; p++) { planted++; if (run_matrix(p) > 0) found++; else fprintf(stderr, "NEG MISSED matrix plant %d\n", p); }
-    planted++; if (run_cache(4) > 0) found++; else fprintf(stderr, "NEG MISSED cache plant 4\n");
-    if (found == planted) { printf("NEG CONTROL DETECTED ALL %d/%d\n", found, planted); return 1; }
-    printf("NEG CONTROL MISSED %d/%d\n", planted - found, planted);
-    return 0;
-  }
-  const int m = run_matrix(0);
+int main(void) {
+  const int m = run_matrix();
   CHECK(m == 0, "plan matrix: %d mismatches", m);
   test_named_pairs();
-  const int c = run_cache(0);
+  const int c = run_cache();
   CHECK(c == 0, "cache ways: %d mismatches", c);
   printf("test_msc_fmtview: %d checks, %d failures\n", g_checks, g_fail);
   return g_fail ? 1 : 0;

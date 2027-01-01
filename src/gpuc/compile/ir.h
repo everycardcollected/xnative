@@ -1,5 +1,4 @@
-// L3b-0 minimal typed SSA IR scaffold over gpuc's decoded RDNA2 CFG (Op[] + Block[]).
-// Pure C23, arena-backed, deterministic IDs, self-verifying SSA dominance & CFG invariants.
+// The verifier checks scalar definitions and control flow against the decoded shader.
 #ifndef XNATIVE_GPUC_IR_H
 #define XNATIVE_GPUC_IR_H
 

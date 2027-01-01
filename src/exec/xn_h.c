@@ -12,7 +12,7 @@
 #include <string.h>
 
 enum { MAX_CAND = 1024, MAX_PARTS = 4096, MAX_JOBS = 256, MAX_DETAIL = 48, HIST_BITS = 16, MAX_SEEDED = 4096 };
-enum { CLS_RECHECK = 0, CLS_SETTLED = 1, CLS_WRITTEN = 2, CLS_ROUND = 3, NCAND = 3 };
+enum { CLS_RECHECK = 0, CLS_SETTLED = 1, CLS_ROUND = 3, NCAND = 2 };
 enum { V_H1 = 0, V_H2 = 1, V_H3 = 2, V_H0 = 3 };
 static const char *const kClass[4] = {"H1 stale guest after a GPU write", "H2 missed import", "H3 mismatch right after a copy",
                                       "H0 unattributed"};
@@ -62,7 +62,7 @@ struct XnH {
   Probe *q_head, *q_tail;                  // FIFO of submitted probes
   uint32_t nqueued;
   CandEnt cand[NCAND][MAX_CAND];
-  uint32_t ncand[NCAND];   // candidates by class (recheck, settled, written), deduped
+  uint32_t ncand[NCAND];
   uint32_t rr_after;                       // round robin position
   uint64_t rng;                            // run start inside a twin's claimed parts
   uint64_t frame_bytes;                    // span bytes queued in the current frame (Present)
@@ -128,8 +128,8 @@ int xnHSeedDrop(int kind, uint32_t handle, uint64_t va, uint64_t bytes) {
     g_nseeded++;
     if (kind == XN_H_SEED_WB && g_seed_drop_logs < 24) {
       g_seed_drop_logs++;
-      fprintf(stderr, "H SEED-DROP kind=wb tag=%u fno=%llu handle=%u va=0x%llx (+%llu)\n",
-              0u, (unsigned long long)fno, handle, (unsigned long long)va, (unsigned long long)bytes);
+      fprintf(stderr, "H SEED-DROP kind=wb fno=%llu handle=%u va=0x%llx (+%llu)\n",
+              (unsigned long long)fno, handle, (unsigned long long)va, (unsigned long long)bytes);
     }
   }
   pthread_mutex_unlock(&g_seed_mu);
@@ -738,7 +738,7 @@ void xnHProbeInLane(XnH *h, uint32_t queue, uint32_t handle, uint32_t cls, uint6
 }
 
 static void sample(XnH *h) {
-  // Classes in priority order: rechecks of suspects, settled (a), written (b), then the round robin (c).
+  // Give rechecks priority over newly settled textures.
   for (int cls = 0; cls < NCAND; cls++) {
     CandEnt ents[MAX_CAND];
     uint32_t n;
@@ -756,12 +756,13 @@ static void sample(XnH *h) {
         note_ex(h, CLS_SETTLED, ents[k].handle, ents[k].lo, ents[k].hi, (uint8_t)(ents[k].retries - 1));
       }
     }
-    if (cls == CLS_RECHECK || cls == CLS_SETTLED) {
-      for (; k < n; k++)
-        if (cls == CLS_RECHECK || ents[k].retries > 0)
-          note_ex(h, cls, ents[k].handle, ents[k].lo, ents[k].hi, ents[k].retries);
-    }
+    for (; k < n; k++)
+      if (cls == CLS_RECHECK || ents[k].retries > 0)
+        note_ex(h, cls, ents[k].handle, ents[k].lo, ents[k].hi, ents[k].retries);
   }
+  // Synchronize with candidate writers before starting the round robin.
+  pthread_mutex_lock(&h->mu);
+  pthread_mutex_unlock(&h->mu);
   // The round robin: from where it stopped, at most once around.
   const uint32_t start = h->rr_after;
   int wrapped = 0;

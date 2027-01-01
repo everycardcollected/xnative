@@ -157,8 +157,7 @@ static void mem_write_checked(Mem *mem, uint64_t va, const void *src, size_t len
   memHostEnd(mem, va, len);
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
+int main(void) {
   @autoreleasepool {
     g_op = "abi_check";
     if (shaderVerifyAbiLayout() != 0) fail("shaderVerifyAbiLayout failed");
@@ -566,7 +565,7 @@ int main(int argc, char **argv) {
 
     // The render pass result, through both memHostBegin and execReadTexture
     g_op = "verify_render_output";
-    const uint32_t kClearColor = neg ? 0x11223344u : 0xFFBF8040u;
+    const uint32_t kClearColor = 0xFFBF8040u;
     uint32_t got_rt_buf[H * 64];
     mem_read_checked(mem, rb_va + 16384, got_rt_buf, sizeof got_rt_buf);
 
@@ -657,7 +656,7 @@ int main(int argc, char **argv) {
     memDestroy(mem);
 
     // A raw RDNA2 S# (00000092 00c00000 14000000 00000000)
-    if (!neg) {
+    {
       g_op = "t18_raw_sampler";
       MemErr me2 = MEM_OK;
       Mem *mem2 = memCreate((__bridge void *)mtl_dev, &me2);

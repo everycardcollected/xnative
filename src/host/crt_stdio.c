@@ -19,7 +19,7 @@ HostFile *hostFileOf(HostCall *c, uint64_t va) {
 uint64_t hostFileAdd(HostCall *c, FILE *h, int text, int owned) {
   char z[64] = {0}; uint64_t va = gdup(c, z, 64); int i = 0; pthread_mutex_lock(&c->rt->mu);
   while (i < HOST_FILES && c->rt->file[i].used) i++;
-  if (i < HOST_FILES && va) { HostFile *f = &c->rt->file[i]; f->va = va; f->f = h; f->used = 1; f->text = text; f->owned = owned; f->cr = -1; } else va = 0;
+  if (i < HOST_FILES && va) { HostFile *f = &c->rt->file[i]; f->va = va; f->f = h; f->used = 1; f->text = text; f->owned = owned; } else va = 0;
   pthread_mutex_unlock(&c->rt->mu); if (!va) setErrno(c, 24); return va;
 }
 int hostFputc(HostFile *f, int ch) { if (f->text && ch == '\n' && putc('\r', f->f) == EOF) return EOF; return putc((uint8_t)ch, f->f); }
@@ -73,7 +73,7 @@ static void f_setvbuf(HostCall *c) { F(0, EOF64) int m = argI(c, 2); if ((m != 0
 static void f_ptrs(HostCall *c) { F(0, 22) if (A(1)) p64(c, A(1), f->va); if (A(2)) p64(c, A(2), f->va + 8); if (A(3)) p64(c, A(3), f->va + 16); ret32(c, 0); }
 static void f_iob(HostCall *c) {
   uint32_t i = argU(c, 0); if (i > 2) { hostTrap(c, "stream %u", i); return; } HostRt *rt = c->rt; pthread_mutex_lock(&rt->mu);
-  if (!rt->fds_init) { char z[192] = {0}; uint64_t v = gdup(c, z, 192); FILE *h[3] = {stdin, stdout, stderr}; for (int k = 0; k < 3; k++) { HostFile *f = &rt->file[k]; f->va = v + 64 * (uint64_t)k; f->f = h[k]; f->used = 1; f->text = 0; f->owned = 0; f->cr = -1; } rt->fds_init = v; }
+  if (!rt->fds_init) { char z[192] = {0}; uint64_t v = gdup(c, z, 192); FILE *h[3] = {stdin, stdout, stderr}; for (int k = 0; k < 3; k++) { HostFile *f = &rt->file[k]; f->va = v + 64 * (uint64_t)k; f->f = h[k]; f->used = 1; f->text = 0; f->owned = 0; } rt->fds_init = v; }
   pthread_mutex_unlock(&rt->mu); ret(c, rt->fds_init + 64ull * i);
 }
 static void f_commode(HostCall *c) { HostRt *rt = c->rt; pthread_mutex_lock(&rt->mu); if (!rt->commode_va) rt->commode_va = gdup(c, "\0\0\0", 4); pthread_mutex_unlock(&rt->mu); ret(c, rt->commode_va); }

@@ -1693,8 +1693,7 @@ mod tests {
         }
     }
 
-    /// Decode throughput on synthetic streams (no game data):
-    /// `cargo test --release -p victory-formats bcpack_throughput -- --ignored --nocapture`.
+    /// Measures decode throughput on synthetic streams.
     #[test]
     #[ignore = "benchmark"]
     fn bcpack_throughput() {

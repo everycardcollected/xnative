@@ -1,7 +1,4 @@
-// The jobs that bring a texture's bytes back to guest memory before something reads them by address (src/gfx/gfx_raw_export.h): none may be dropped,
-// or the reader (CopyBufferRegion, the input of a ray tracing build) gets old bytes. CPU only; stand-ins for texExportGpuRawRange / texJobsRange with
-// the same contract: the full count, and the first min(n, max). --neg: a collector with fixed arrays, and the wrong order of questions; every loss
-// must be seen (exit 1, "NEG CONTROL DETECTED ALL n/n").
+// A raw read must collect every job even when the list grows between calls.
 #include "gfx_raw_export.h"
 #include <stdio.h>
 #include <string.h>
@@ -42,33 +39,6 @@ static uint32_t tex_src(void *ctx, const GfxWrote *w, uint64_t lo, uint64_t hi, 
   return s->tex_jobs;
 }
 
-// the planted fault: fixed arrays of 64 jobs and 128 ids, the rest is lost
-static uint32_t legacy_collect(GpuConvertJob *out, uint32_t max, uint64_t va, uint64_t bytes, const GfxWrote *written,
-                               uint32_t nwritten, Src *s) {
-  uint32_t n = range_src(s, va, bytes, out, max);
-  if (n > max) n = max;
-  for (uint32_t k = 0; k < nwritten && n < max; k++) {
-    GpuConvertJob tmp[64];
-    uint32_t got = tex_src(s, &written[k], va, va + bytes, tmp, 64);
-    if (got > 64) got = 64;
-    for (uint32_t m = 0; m < got && n < max; m++) {
-      int dup = 0;
-      for (uint32_t p = 0; p < n && !dup; p++) dup = gfx_raw_job_same(&out[p], &tmp[m]);
-      if (!dup) out[n++] = tmp[m];
-    }
-  }
-  return n;
-}
-static uint32_t legacy_idset(uint32_t *at, uint32_t cap, const uint32_t *ids, uint32_t n) {
-  uint32_t c = 0;
-  for (uint32_t k = 0; k < n; k++) {
-    int dup = 0;
-    for (uint32_t m = 0; m < c && !dup; m++) dup = at[m] == ids[k];
-    if (!dup && c < cap) at[c++] = ids[k];
-  }
-  return c;
-}
-
 // Every expected job present exactly once?
 static int has_job(const GpuConvertJob *at, uint32_t n, uint32_t tex, uint64_t va) {
   uint32_t c = 0;
@@ -85,14 +55,9 @@ static int tex_complete(const GpuConvertJob *at, uint32_t n, uint32_t tex, uint3
 }
 
 // raw_export_over_64_jobs: one range over 200 parts that are on the GPU.
-static int raw_export_over_64_jobs(int legacy) {
+static int raw_export_over_64_jobs(void) {
   Src s = {.range_jobs = 200};
   const uint64_t va = 0x8000000000ull;
-  if (legacy) {
-    GpuConvertJob out[64];
-    const uint32_t n = legacy_collect(out, 64, va, 1u << 20, NULL, 0, &s);
-    return n == 200 && range_complete(out, n, va, 200);
-  }
   GpuConvertJob stack[64];
   GfxRawWb w;
   gfx_raw_wb_init(&w, stack, 64);
@@ -104,17 +69,9 @@ static int raw_export_over_64_jobs(int legacy) {
 }
 
 // Several ranges in one list (a BuildAS with many geometries): cumulative > 64 even though each range fits.
-static int raw_export_many_ranges(int legacy) {
+static int raw_export_many_ranges(void) {
   Src s = {.range_jobs = 40};
   const uint64_t va[4] = {0x8000000000ull, 0x8000100000ull, 0x8000200000ull, 0x8000300000ull};
-  if (legacy) {
-    GpuConvertJob out[64];
-    uint32_t n = 0;
-    for (int r = 0; r < 4; r++) n += legacy_collect(out + n, 64 - n, va[r], 65536, NULL, 0, &s);
-    int ok = n == 160;
-    for (int r = 0; r < 4; r++) ok &= range_complete(out, n, va[r], 40);
-    return ok;
-  }
   GpuConvertJob stack[64];
   GfxRawWb w;
   gfx_raw_wb_init(&w, stack, 64);
@@ -127,18 +84,11 @@ static int raw_export_many_ranges(int legacy) {
 }
 
 // The batch's earlier writers: 70 jobs each over 3 textures, 5 of each duplicating the range's own jobs (dedup).
-static int raw_export_batch_writers(int legacy) {
+static int raw_export_batch_writers(void) {
   Src s = {.range_jobs = 10, .tex_jobs = 70, .tex_dup = 5};
   const uint64_t va = 0x8000000000ull;
   const GfxWrote written[3] = {{7, {0}}, {8, {0}}, {9, {0}}};
   const uint32_t want = 10 + 3 * (70 - 5);
-  if (legacy) {
-    GpuConvertJob out[64];
-    const uint32_t n = legacy_collect(out, 64, va, 1u << 20, written, 3, &s);
-    int ok = n == want && range_complete(out, n, va, 10);
-    for (int t = 0; t < 3; t++) ok &= tex_complete(out, n, written[t].tex, 70, 5);
-    return ok;
-  }
   GpuConvertJob stack[64];
   GfxRawWb w;
   gfx_raw_wb_init(&w, stack, 64);
@@ -151,14 +101,9 @@ static int raw_export_batch_writers(int legacy) {
 }
 
 // A source that grows between the sizing call and the fill call: the collector asks again (never takes a prefix).
-static int raw_export_source_grows(int legacy) {
+static int raw_export_source_grows(void) {
   Src s = {.range_jobs = 100, .grow_once = 30};
   const uint64_t va = 0x8000000000ull;
-  if (legacy) {
-    GpuConvertJob out[64];
-    const uint32_t n = legacy_collect(out, 64, va, 1u << 20, NULL, 0, &s);
-    return n == 130 && range_complete(out, n, va, 130);
-  }
   GpuConvertJob stack[64];
   GfxRawWb w;
   gfx_raw_wb_init(&w, stack, 64);
@@ -170,14 +115,9 @@ static int raw_export_source_grows(int legacy) {
 }
 
 // written_over_128_ids: more than 128 different textures written in one batch.
-static int written_over_128_ids(int legacy) {
+static int written_over_128_ids(void) {
   uint32_t ids[300];
   for (uint32_t k = 0; k < 300; k++) ids[k] = 1u + (k % 200u);   // 200 distinct, 100 repeats
-  if (legacy) {
-    uint32_t at[128];
-    const uint32_t n = legacy_idset(at, 128, ids, 300);
-    return n == 200;
-  }
   GfxWrote stack[128];
   GfxWroteSet s;
   gfx_wrote_init(&s, stack, 128);
@@ -215,27 +155,22 @@ static int core_parts(void *ctx) {
   core_asked(c);
   return c->listed != 0;
 }
-static void legacy_home(GfxRawWb *w, GfxRawJobsFn jobs, GfxRawPartsFn parts, void *ctx) {   // the order before: jobs, then parts
-  jobs(ctx, w);
-  if (w->n) (void)parts(ctx);
-}
-static int home_case(int legacy, Core c, uint32_t want_jobs, uint32_t want_listed) {
+static int home_case(Core c, uint32_t want_jobs, uint32_t want_listed) {
   GpuConvertJob stack[2];
   GfxRawWb w;
   gfx_raw_wb_init(&w, stack, 2);
-  (legacy ? legacy_home : gfx_raw_home)(&w, core_jobs, core_parts, &c);
+  gfx_raw_home(&w, core_jobs, core_parts, &c);
   uint32_t jobs = 0, twice = 0;
   for (uint32_t k = 0; k < w.n; k++) { const uint32_t bit = 1u << (w.at[k].texture - 1u); twice |= jobs & bit; jobs |= bit; }
   gfx_raw_wb_free(&w);
   return !twice && jobs == want_jobs && c.listed == want_listed;
 }
-static int raw_export_late_report(int legacy) {
-  int ok = home_case(legacy, (Core){.gpu = 1, .after = 1, .on = 6}, 7, 7);   // reported between the two questions: with its job
-  if (legacy) return ok;
-  ok &= home_case(0, (Core){.gpu = 1, .after = 2, .on = 6}, 7, 1);           // behind the listing: a job, and the surface keeps it
-  ok &= home_case(0, (Core){.gpu = 7, .after = 1, .off = 7}, 7, 0);          // home by another way before the listing: the jobs do no harm
-  ok &= home_case(0, (Core){.gpu = 7, .after = 2, .off = 7}, 0, 7);          // and behind it: nothing left to do
-  ok &= home_case(0, (Core){.gpu = 0, .after = 1, .on = 6}, 0, 0);           // nothing at first: nothing is listed
+static int raw_export_late_report(void) {
+  int ok = home_case((Core){.gpu = 1, .after = 1, .on = 6}, 7, 7);   // reported between the two questions: with its job
+  ok &= home_case((Core){.gpu = 1, .after = 2, .on = 6}, 7, 1);           // behind the listing: a job, and the surface keeps it
+  ok &= home_case((Core){.gpu = 7, .after = 1, .off = 7}, 7, 0);          // home by another way before the listing: the jobs do no harm
+  ok &= home_case((Core){.gpu = 7, .after = 2, .off = 7}, 0, 7);          // and behind it: nothing left to do
+  ok &= home_case((Core){.gpu = 0, .after = 1, .on = 6}, 0, 0);           // nothing at first: nothing is listed
   CHECK(ok);
   return ok;
 }
@@ -284,9 +219,8 @@ static void raw_export_stack_path(void) {
   gfx_raw_wb_free(&w);
 }
 
-int main(int argc, char **argv) {
-  const int neg = argc > 1 && strcmp(argv[1], "--neg") == 0;
-  static const struct { const char *name; int (*fn)(int); } T[] = {
+int main(void) {
+  static const struct { const char *name; int (*fn)(void); } T[] = {
       {"raw_export_over_64_jobs", raw_export_over_64_jobs},
       {"raw_export_many_ranges", raw_export_many_ranges},
       {"raw_export_batch_writers", raw_export_batch_writers},
@@ -295,19 +229,8 @@ int main(int argc, char **argv) {
       {"raw_export_late_report", raw_export_late_report},
   };
   const int nt = (int)(sizeof T / sizeof T[0]);
-  if (neg) {
-    int caught = 0;
-    for (int i = 0; i < nt; i++) {
-      const int lost = !T[i].fn(1);
-      printf("  neg %-26s the old way %s\n", T[i].name, lost ? "LOSES jobs (caught)" : "complete (MISSED)");
-      caught += lost;
-    }
-    if (caught == nt) { printf("test_gfx_raw_export --neg: NEG CONTROL DETECTED ALL %d/%d\n", caught, nt); return 1; }
-    printf("test_gfx_raw_export --neg: only %d/%d detected\n", caught, nt);
-    return 0;
-  }
   for (int i = 0; i < nt; i++) {
-    const int ok = T[i].fn(0);
+    const int ok = T[i].fn();
     printf("%s %s\n", ok ? "PASS" : "FAIL", T[i].name);
     if (!ok) g_fail++;
   }

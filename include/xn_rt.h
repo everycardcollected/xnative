@@ -1,10 +1,4 @@
-// xn_rt.h: MC2-RT-GPU read-through of deferred twins (xn/mcore2/10_RT_GPU.md, contract 09_READTHROUGH.md).
-//
-// With XNATIVE_READTHROUGH=1 every raw guest READ of a translated shader checks a GPU bitmap of 4 KiB guest pages
-// (src/gpuc/compile/readthrough.c). On a hit, a non-inlined slow path finds the deferred twin whose byte range holds the
-// address (a sorted table of entries), decodes the address to (level, x, y, z, byte) with the inverse of the twin's
-// swizzle equation, reads the texel(s) through the entry's resource ID and assembles the guest-layout bytes: exactly what
-// the twin's export would store (the export is a bit copy plus the bits-only scatter of tex_layout.c).
+// Read-through checks a page bitmap, finds the deferred texture in a radix tree and reconstructs the bytes an export would write.
 //
 // The entry struct and the decode below are written ONCE, in the common subset of C and the Metal shading language
 // (types uint/ulong, explicit casts, no C++), inside the macro XN_RT_SRC: C translation units that define
@@ -16,7 +10,7 @@
 //   [64, 64 + XN_RT_SUM_WORDS)    summary: bit s set iff L1 word s is non-zero (one bit per 32 pages = 128 KiB)
 //   then XN_RT_L1_WORDS           L1: one bit per aperture page p = (VA - 0x80_0000_0000) >> 12
 //   at XN_RT_SAMPLE_OFF (bytes)   mismatch samples: XN_RT_SAMPLES of XnRtSample
-//   at XN_RT_ENT_OFF (bytes)      entries: a pool of XN_RT_SLOTS XnRtTwin (MC2-RTTAB; was a ring of sorted slices)
+// The entry pool starts at XN_RT_ENT_OFF and holds XN_RT_SLOTS entries.
 //   at XN_RT_NODE_OFF, _LEAF_OFF, _SUB_OFF   the radix tree's pools (see XN_RT_NODES below)
 #ifndef XN_RT_H
 #define XN_RT_H
@@ -42,9 +36,7 @@ typedef unsigned short ushort;
 #define XN_RT_SAMPLE_OFF ((unsigned long long)XN_RT_SAMPLE_OFF_N)
 #define XN_RT_ENT_OFF ((unsigned long long)XN_RT_ENT_OFF_N)
 #define XN_RT_ENTRY_BYTES 704u
-// MC2-RTTAB (Structure 1, D-LEAD-RTTAB-R2, consult_rttab/neon_xhigh.md): the entries are a fixed pool of XN_RT_SLOTS
-// immutable XnRtTwin at XN_RT_ENT_OFF (slot 0: the empty entry, va = end = 0), indexed by a persistent
-// (path-copying) radix tree over the aperture's 4 KiB pages, 512 x 512 x 512, whose root a ticket latches at encode:
+// Each ticket keeps the root of a three-level radix tree that maps 4 KiB pages to immutable texture entries.
 //   nodes  (XN_RT_NODES x 512 uint): L0 roots (index pg >> 18) and L1 nodes (index (pg >> 9) & 511). An L0 word is an
 //          L1 node; an L1 word is a leaf, or bit 31 | slot: one twin covers the whole 2 MiB.
 //   leaves (XN_RT_LEAVES x 512 ushort, index pg & 511): a slot (bits 0..13; the only twin on the page), or bit 15 | sub:
@@ -52,7 +44,7 @@ typedef unsigned short ushort;
 //   subs   (XN_RT_SUBS x 16 ushort, index (va >> 8) & 15): the slot of each 256 B block of a shared page.
 // Index 0 of each pool is all 0 and never allocated, so the lookup (xn_rt_slot) is loop- and branch-free: an empty
 // word leads to index 0 and slot 0. A version is never written once published; an apply copies the path it changes.
-#ifndef XN_RT_NODES  // overridable only for CPU sizing experiments (rt_actreplay_x)
+#ifndef XN_RT_NODES
 #define XN_RT_NODES 4096u
 #endif
 #ifndef XN_RT_LEAVES
@@ -78,9 +70,7 @@ typedef unsigned short ushort;
 
 // Header words. MODE: 0 SHADOW (test mode: the slow path runs in full, compares and counts, and returns the MEMORY bytes),
 // 1 LIVE (returns the twin bytes; only the live core enables it, xnRtSetMode). Counters are simd-reduced atomics.
-// MC2-RTTAB (iv): the CPU-written MODE sits on the header's second 128 B line (words 32..63), off the check forms' GPU
-// atomics (words 0..31). Words 16..47 are the counting form's (XNATIVE_READTHROUGH=count, a measurement mode that never
-// reads MODE): MODE is word 48, past them. Word 0 (the old slice version) is unused: the root comes with the env.
+// Mode occupies word 48 on a separate cache line from the GPU counters and past the counting bins.
 enum {
   XN_RT_H_MODE = 48,
   XN_RT_H_SLOW = 2,      // slow-path accesses (lanes)
@@ -89,15 +79,14 @@ enum {
   XN_RT_H_MISMATCH = 5,  // accesses whose twin bytes differ from the memory bytes the site loaded
   XN_RT_H_RETRY = 6,     // multi-texel accesses that saw a change between two reads and read again
   XN_RT_H_TORN = 7,      // multi-texel accesses still changing after XN_RT_ROUNDS reads (last read kept)
-  XN_RT_H_BVH = 8,       // BVH/HW-RT reads whose bytes lie inside an entry (A-BVH-NOT-TWIN violated: fail loud)
+  XN_RT_H_BVH = 8,       // Count ray traversal reads that overlap deferred texture data.
   XN_RT_H_NSAMPLE = 9,   // mismatch samples taken (the first XN_RT_SAMPLES are stored)
   XN_RT_H_BYTES = 10,    // bytes compared (accesses that found a twin)
-  XN_RT_H_PCLUSTER = 11, // POISON-COMPARE: cold cluster entries (a lane whose cluster had a poison-rule hit)
+  XN_RT_H_PCLUSTER = 11, // Count groups of reads in which this lane found a sentinel.
   XN_RT_H_PSLOT = 12,    //   ... slots of those clusters whose own rule hit (each runs the full check)
   XN_RT_H_PFMT8 = 13,    //   (retired: 8-bit elements now compare their byte; stays 0)
 };
-// POISON-COMPARE (XNATIVE_READTHROUGH=poison, neon Layer A): while a twin is deferred its guest bytes hold this sentinel
-// (a quiet NaN in both f16 halves and as f32). A raw read compares the bits it loaded; only a hit runs the full check.
+// Check for this sentinel before looking up a deferred texture, since it represents a quiet NaN at both precisions.
 #define XN_RT_POISON 0x7fd37fd3u
 #define XN_RT_ROUNDS 4u
 
@@ -194,9 +183,7 @@ static inline uint xn_rt_gather(XN_RT_DEV XnRtTwin *t, ulong o, uint n, XN_RT_TH
   for (uint k = 0u; k < 5u; k++) out[k] = a[k]; \
   return texels == 0u ? 0u : rounds; \
 } \
-/* (v-c) descriptor-level check: 1 iff no 4 KiB page of [e0, e0 + n) (aperture VA, n >= 1) has its bit. R: the buffer's \
-   words. The summary bit of an L1 word is set whenever the word is non-zero (xnRtApply), so a clear summary bit proves \
-   the word's 32 pages clear. The caller bounds n (the loop visits one L1 word per 128 KiB). */ \
+/* A clear summary bit rules out all 32 pages it covers, so only marked groups need a closer check. */ \
 static inline uint xn_rt_range_clean(XN_RT_DEV uint *R, ulong e0, ulong n) { \
   uint p0 = (uint)((e0 - 0x8000000000ul) >> 12), p1 = (uint)((e0 + n - 1ul - 0x8000000000ul) >> 12); \
   for (uint wd = p0 >> 5; wd <= (p1 >> 5); wd++) { \
@@ -207,14 +194,7 @@ static inline uint xn_rt_range_clean(XN_RT_DEV uint *R, ulong e0, ulong n) { \
   } \
   return 1u; \
 } \
-/* POISON-COMPARE: 1 iff a read must run the full check. kind 0: n (1..4) dwords loaded 4-aligned, r0..r3 as loaded (words \
-   the site did not load are 0); contig: the n words are contiguous and all loaded (a global load) -> its first and last \
-   word; else (a buffer load: strided, or cut by the descriptor's range) every word. kind 1: a 2-aligned 16-bit load r0 -> \
-   its half. Sound when every deferred footprint is >= 16 B with 4-aligned ends (the executor poisons 256 B-aligned \
-   subresources): a contiguous load of <= 16 B overlapping one overlaps its first or last word. 8-bit, formatted and \
-   unaligned 16-bit reads keep the bitmap check. An 8-bit load (kind 3; r1 = its address's low bit) compares its byte \
-   exactly: the sentinel's bytes are 0xd3 at even and 0x7f at odd addresses (little-endian 0x7fd37fd3, 4-aligned \
-   footprints). */ \
+/* If a contiguous read of at most 16 bytes overlaps an aligned 256-byte region, its first or last word must overlap. */ \
 static inline uint xn_rt_pslot(uint kind, uint n, uint contig, uint r0, uint r1, uint r2, uint r3) { \
   if (kind == 1u) return (r0 & 0xffffu) == (XN_RT_POISON & 0xffffu) ? 1u : 0u; \
   if (kind == 3u) return (r0 & 0xffu) == ((r1 & 1u) != 0u ? (XN_RT_POISON >> 8 & 0xffu) : (XN_RT_POISON & 0xffu)) ? 1u : 0u; \
@@ -223,9 +203,7 @@ static inline uint xn_rt_pslot(uint kind, uint n, uint contig, uint r0, uint r1,
   return (r0 == XN_RT_POISON || (n > 1u && r1 == XN_RT_POISON) || (n > 2u && r2 == XN_RT_POISON) || (n > 3u && r3 == XN_RT_POISON)) ? 1u : 0u; \
 }
 #define XN_RT_SRC XN_RT_TYPES XN_RT_FUNCS XN_RT_TREE_FUNCS
-// MC2-RTTAB: the radix lookup (written once for C and MSL: readthrough.c embeds it after XN_RT_FUNCS). va must be inside
-// the aperture. Returns the slot the tree holds for
-// va's page (or 256 B block); the caller compares va with the slot's [va, end) (slot 0 never contains va).
+// For an address in the aperture, the caller checks the returned slot's byte range before reading it.
 #define XN_RT_TREE_FUNCS \
 static inline uint xn_rt_slot(XN_RT_DEV uint *nodes, XN_RT_DEV ushort *leaves, XN_RT_DEV ushort *subs, uint root, ulong va) { \
   uint pg = (uint)((va - 0x8000000000ul) >> 12); \
@@ -296,19 +274,11 @@ int xnRtBuildEntry(const XnRtPlane *p, uint32_t fmt_class, XnRtTwin *out, char w
 // exists (family 0), XN_RT_F_D16 / XN_RT_F_D32F for one-plane depth; -1 otherwise (not eligible).
 int xnRtFormatClass(uint32_t metal, uint32_t metal_uint, uint32_t bytes, uint32_t planes, uint32_t compressed);
 
-// XNATIVE_READTHROUGH=1 (the gpuc variant + the executor buffer) and XNATIVE_RT_TEST_TWINS=N (test mode: gfx publishes the
-// N largest eligible live writable twins, SHADOW). Strong in src/app/xn_config.c (gfx_device.c has a weak 0 for binaries without it).
+// The compiler supplies a weak default of zero for xnReadthroughFlag, while xnRtTestTwins is only declared here.
 int xnReadthroughFlag(void);
 int xnRtTestTwins(void);
 
-// ---- CPU side of the buffer (src/exec/xn_rt.c; no Metal). The executor owns the memory; these keep the bitmap, the
-// pool and the tree. All calls are serialised by the caller (one lock), except xnRtRoot (any thread).
-// MC2-RTTAB GPU-ordered retire: an apply builds a new version by copying the tree path it changes and publishes its root
-// (xnRtRoot; the executor latches it into each draw's / dispatch's env at encode). Every item the new version stopped
-// using (a copied or emptied node / leaf / sub, a dropped or replaced twin's slot) retires: the caller stamps it
-// (xnRtStamp) with C = the newest ticket that may have latched an older root, read after the publish: the open (still
-// encoding) ticket if there is one, else the last committed. An item is reused only once `ended` (xnRtSetEnded) >= its
-// stamp. The entries an apply dropped (gone[]) retire with the same stamp: the caller frees their views then.
+// The caller serializes updates and stamps retired entries with the last ticket that could have used the previous root.
 #define XN_RT_UNSTAMPED UINT64_MAX
 enum { XN_RT_P_NODE = 0, XN_RT_P_LEAF = 1, XN_RT_P_SUB = 2, XN_RT_P_SLOT = 3, XN_RT_P_KINDS = 4 };
 typedef struct { uint32_t kind, idx; uint64_t ticket; } XnRtRetired;
@@ -317,8 +287,7 @@ typedef struct XnRtState {
   uint32_t *words;          // the mapped buffer (XN_RT_BUF_BYTES), zero-filled
   uint32_t root;            // the published root node (0: empty); xnRtRoot reads it
   uint64_t versions;        // successful applies; version v is the tree the v-th published
-  // gpu_order 1: retired items wait for their stamp; 0 (the RT-GPU test rule, a --neg): free once the apply published.
-  // neg_nodes: (test --neg) tree items (not slots) free once published: a node a latched root reaches is reused.
+  // Normally retired entries wait for their ticket to finish, but tests can force early reuse of entries or tree nodes.
   int gpu_order, neg_nodes;
   uint64_t ended;           // the last ended ticket the caller reported
   // pools: free stacks (index 0 never), and per item the versions [born, dead) whose tree reaches it
@@ -355,15 +324,10 @@ int xnRtFind(const XnRtState *s, uint32_t root, uint64_t va);
 // The entry flags word (XnRtTwin.pad0 keeps its name in the shared MSL text, so flag-on MSL bytes do not change).
 #define XN_RT_FLAGS(t) ((t)->pad0)
 #define XN_RT_FL_FLUSHED 1u
-// MC2-WP9 flushed state (13 §2 WT): set bit XN_RT_FL_FLUSHED on the live entries of ids[0..n) (release stores);
-// the entry keeps it in later versions, a new execRtSet of the id clears it (a fresh entry). Returns the entries marked.
+// Mark live entries as flushed until replaced and return the number marked.
 uint32_t xnRtFlushed(XnRtState *s, const uint32_t *ids, uint32_t n);
 
-// ---- MC2-WP9 poison fill footprint (15 width rules, 13 §2 SetReadThrough ordering) ----
-// The footprint is the twin's own bytes: the guest ranges of its export jobs (texJobsRange(.., to_title = 1) over the
-// twin). xnRtPoisonRanges merges them (sorted, touching ranges joined) and refuses (0 and why) unless every merged
-// range is 256-byte aligned and sized: such a twin must not be deferred (D-NODEFER). Never rounds a range outward
-// (stride padding and packed mip tails it does not own stay untouched).
+// Reject merged ranges unless both ends are aligned to 256 bytes so the fill cannot overwrite neighboring data.
 typedef struct { uint64_t va, end; } XnRtRange;
 uint32_t xnRtPoisonRanges(const uint64_t *va, const uint64_t *bytes, uint32_t n, XnRtRange *out, uint32_t max, char why[96]);
 // One convert job per range: kernel XN_RT_CONV_POISON, texture = the twin's exec handle (checked live), to_title 1,
@@ -373,7 +337,6 @@ uint32_t xnRtPoisonRanges(const uint64_t *va, const uint64_t *bytes, uint32_t n,
 // Writes min(n, max) jobs (GpuConvertJob, gpu_abi.h; void * keeps this header free of it); returns n.
 uint32_t xnRtPoisonJobs(const XnRtRange *r, uint32_t n, uint32_t handle, void *out_jobs, uint32_t max);
 
-// ---- MC2-WP9 PX4 check (fail loud; the rule itself is the core's: l4_pump, rt_reconcile) ----
 // A fill of twin T (SetReadThrough's MAINT fill or a Fill lane job) and a flush of T are never in flight together.
 // Issue at the action's issue, done at the TICKET_END of the item carrying it. Returns violations found by this call.
 enum { XN_RT_PX4_FILL = 0, XN_RT_PX4_FLUSH = 1 };

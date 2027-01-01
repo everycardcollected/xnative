@@ -71,10 +71,8 @@ static int neg(const char *dir, const char *compile) {
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (argc == 4 && !strcmp(argv[1], "--neg")) return neg(argv[2], argv[3]);
-  const EnvPin p[] = {env_pin("XNATIVE_UPLOAD_BATCH", "1"), env_pin("XNATIVE_UP_HW2", "0"), env_pin("XNATIVE_UP_VIS_SCOPE", "0")};
   int bad = run(0);
   bad |= run(1);
-  for (uint32_t k = 0; k < sizeof p / sizeof *p; k++) env_unpin(p[k]);
   printf("test_exec_carried: %s\n", bad ? "FAILED" : "ok");
   return bad;
 }

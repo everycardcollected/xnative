@@ -43,7 +43,7 @@ BOOL xlSave(NSDictionary *s, NSString *path, NSString **error);
 uint32_t xlResWidth(NSString *res);
 uint32_t xlResHeight(NSString *res);
 uint32_t xlRenderHeight(NSString *res, NSString *scale);   // the runtime's own rounding
-NSString *xlEffectiveUpscaler(NSDictionary *s);            // FSR 4 needs Series X
+NSString *xlEffectiveUpscaler(NSDictionary *s);
 NSString *xlDefaultGameDir(void);
 NSString *xlDefaultCacheDir(void);
 NSString *xlCacheDir(NSDictionary *s);
@@ -63,6 +63,7 @@ NSString *xlPackSha(NSString *dir);
 typedef enum { XL_CACHE_FRESH, XL_CACHE_STALE, XL_CACHE_NO_STAMP, XL_CACHE_NO_WORKLIST, XL_CACHE_PACK_STALE } XlCacheState;
 XlCacheState xlCacheState(NSString *dir, NSString *packDir);
 // The folder the game really runs from (<cache>-number, <cache>-fixed or the cache itself), and the list file of a pack, nil without a readable one.
+NSDictionary *xlStamp(NSString *cacheDir);
 NSString *xlCacheInUse(NSString *cacheDir, NSString *packDir);
 NSString *xlPackList(NSString *packDir);
 

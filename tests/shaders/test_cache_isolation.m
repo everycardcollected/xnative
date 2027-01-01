@@ -451,7 +451,7 @@ static int testShaderPack(NSString *root, MockDevice *dev, CacheDesc compute, Ca
 
 static int runTests(int negMode) {
   @autoreleasepool {
-    char tmpl[] = "/tmp/xn_t4_1_cache_XXXXXX";
+    char tmpl[] = XN_TEST_TMP "/xn_t4_1_cache_XXXXXX";
     if (!mkdtemp(tmpl)) FAIL_HARNESS("mkdtemp failed: %s", strerror(errno));
     NSString *root = @(tmpl);
     NSString *prodDir = [root stringByAppendingPathComponent:@"prod"];

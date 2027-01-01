@@ -20,8 +20,6 @@
 enum { JOIN_EXEC = 126, JOIN_MAX_ASKS = 8, JOIN_ROOM = 4 + 10 * JOIN_MAX_ASKS };
 typedef struct { uint32_t gate, first, els, second, end, asks, ask[JOIN_MAX_ASKS], added, regs; } JoinPlan;   // in words: the gate, the first copy, the else, the second copy, behind it; the questions; what was written
 
-static uint32_t joinS1(uint32_t op, uint32_t d, uint32_t a) { return 0xbe800000u | d << 16 | op << 8 | a; }
-static uint32_t joinS2(uint32_t op, uint32_t d, uint32_t a, uint32_t b) { return 0x80000000u | op << 23 | d << 16 | b << 8 | a; }
 static uint32_t joinTo(uint32_t op, uint32_t from, uint32_t to) { return 0xbf800000u | op << 16 | ((to - from - 1u) & 0xffffu); }
 enum { JOIN_MOV = 4, JOIN_BCNT = 16, JOIN_CSEL = 11, JOIN_AND = 15, JOIN_OR = 17, JOIN_ANDN2 = 21, JOIN_BRANCH = 2, JOIN_SCC0 = 4, JOIN_EXECZ = 8 };
 static int joinIsS1(uint32_t w, uint32_t op, uint32_t *d, uint32_t *a) { if ((w & 0xff80ff00u) != (0xbe800000u | op << 8)) return 0; *d = w >> 16 & 0x7fu; *a = w & 0xffu; return 1; }
@@ -31,8 +29,6 @@ static int joinJump(uint32_t w, uint32_t at, uint32_t *op, uint32_t *to) {   // 
   *op = w >> 16 & 0x7fu; *to = at + 1u + (uint32_t)(int32_t)(int16_t)(w & 0xffffu);
   return *op == JOIN_BRANCH || (*op >= JOIN_SCC0 && *op <= 9u);
 }
-static int joinNo(char why[160], const char *t, uint32_t at) { snprintf(why, 160, "%s, 0x%x", t, at * 4u); return 0; }
-
 // Does the instruction write scalar register r or r + 1 as a pair? Only as far as it is asked here: SOP1, SOP2, SOPK and scalar loads; a compare that names a pair writes it too.
 static int joinWrites(const Inst *i, uint32_t w0, uint32_t r) {
   uint32_t d = 0, n = 0;

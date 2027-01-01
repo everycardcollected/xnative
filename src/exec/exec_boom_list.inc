@@ -42,7 +42,6 @@ static void bl_read(__unsafe_unretained ExecMetal *d) {
       for (uint32_t k = 0; k < BL_CNT / 4u; k++) if (g_bl.chk[i].one[k] != g_bl.chk[i].two[k]) { if (!bad++) at = k; }
       const uint32_t *was = g_bl.chk[i].two + BL_CNT / 4u;
       for (uint32_t k = 0; k < BL_CNT / 4u; k++) g_bl.hit[md] += g_bl.chk[i].two[k] != was[k];
-      if (bad && g_xn_boom_jobs == 99u) { __atomic_store_n(&g_xn_boom_jobs, 10u, __ATOMIC_RELAXED); fprintf(stderr, "[BOOM_JOBS] starts at a miss, ticket %llu\n", (unsigned long long)d->f->ticket); }
       if (bad && (md == 7u || md == 3u) && g_bl.chk[i].kind == 1u) bm_miss(d, g_bl.chk[i].ticket, at, g_bl.chk[i].one[at], g_bl.chk[i].two[at], md);
       if (!bad) g_bl.ok[md]++;
       else if (g_bl.bad[md]++ < 400u) fprintf(stderr, "[BOOM_LIST] WRONG: mode %u, ticket %llu, %s row, %u emitters, the first %u: %u from the list, %u one by one\n", md, (unsigned long long)g_bl.chk[i].ticket, g_bl.chk[i].kind == 1u ? "counting" : "emitting", bad, at, g_bl.chk[i].one[at], g_bl.chk[i].two[at]);
@@ -82,7 +81,6 @@ static __attribute__((noinline)) int bl_row(__unsafe_unretained ExecMetal *d, co
     const uint16_t *run = NULL; int near = -1; uint64_t c = 0;
     const int empty = bs_job(d, s, y, o, b, mode == 4u || mode == 5u ? NULL : &run, &near, &c);   // 4: by the test BOOM_SKIP makes
     if (c) cnt = c;
-    if (g_bj.f && o->boom == 1u) bj_put(d->mem, 16u, u[6], u[7], d->f->ticket, near > 0 ? (uint64_t)near * 2u : 0u, near > 0 ? (const void *)run : (const void *)"");   // no bytes: near groups 0 or all
     if (bm_on() && o->boom == 1u) bm_job(d, 1u, u[6], u[7], g, empty ? 0 : near, run);
     out[jobs++] = (uint8_t)empty; all += g;
     if (empty) continue;

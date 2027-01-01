@@ -1,8 +1,4 @@
-// XNATIVE_CULL_OVERLAP (src/exec/exec_cull_ovl.h) in a model: what is kept and what dropped, guest barriers in modes 1 / 2 / 3, labels with and
-// without a clock, the cap of 16 passes in U and its merge that stays an exact superset, too many texture reads, jobs, the listed reads of an ICB /
-// indirect P against W(C), the fold / op_end bookkeeping, and random cases against a brute-force check on the ranges before merging. --neg takes out
-// one check at a time (WAR, RAW, WAW, the label's destination, the merge); the brute-force check must catch each. Exits 1 printing "NEG CONTROL
-// DETECTED ALL 5/5".
+// Compare the overlap checks with a scan of the original ranges.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -835,12 +831,12 @@ static void t_sl_and_p_alias(void) {
 static void t_pack_global_ro(void) {
   const uint64_t RT = 0x1000, DS = 0x2000, ARGS = 0x900000, OUT = 0x500000;
   // 1. Predicate truth table: fail-closed unless (pack_ro_proven && !abi_may_write && split_on).
-  CHECK(xn_co_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
-  CHECK(xn_co_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
-  CHECK(xn_co_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
-  CHECK(xn_co_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
-  CHECK(xn_co_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
-  CHECK(xn_co_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
+  CHECK(xn_access_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
+  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
+  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
+  CHECK(xn_access_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
+  CHECK(xn_access_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
+  CHECK(xn_access_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
 
   // 2. Attachment-only render pass P (open window) vs packed GLOBAL_HEAP CS writing disjoint OUT buffer.
   XnCoPass p = pass_rt(RT, DS, ARGS, ARGS + 0x100);
@@ -849,13 +845,13 @@ static void t_pack_global_ro(void) {
   // (a) global_ro_proven=0 -> all classes unbounded -> KEEP (XN_CO_F_INEXACT_C).
   XnAcc c_unv;
   xn_acc_clear(&c_unv);
-  CHECK(xn_co_global_may_write(1, 0, 1, 0, 1) == 1, "unverified pack fails closed");
+  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "unverified pack fails closed");
   xn_acc_set_all(&c_unv);
   KEEP(xn_co_prove(&u, &c_unv), XN_CO_F_INEXACT_C, "global_ro_proven=0 blocks CULL_OVERLAP");
 
   // (b) global_ro_proven=1, no global tex read -> buf_r_all=1, exact buf_w=OUT -> PROVES (DROP).
   XnAcc c_ro = cull(0, 0, OUT, OUT + 0x1000);
-  CHECK(xn_co_global_may_write(1, 0, 1, 1, 1) == 0, "proven RO pack preserves exact writes");
+  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "proven RO pack preserves exact writes");
   c_ro.buf_r_all = 1u;
   DROP(xn_co_prove(&u, &c_ro), "global_ro_proven=1 enables CULL_OVERLAP vs attachment-only P");
 

@@ -9,14 +9,13 @@
 // set TWICE_ARM 4      masked draws that write memory in two steps, depth first (needs MASK_FIRST 2 for a few frames before: both forms
 // are then in the lists); 5: the same without its depth step, a planted fault
 // set TWICE_ARM 6      hidden parts of damaged cars left out (xn_live_parts.inc)
-// set TWICE_ARM 7      every pass, the changed run with tiles of the size TWICE_TILES (1 32x32, 2 32x16, 3 16x16, 5 16x16 for decals
-// only)
+// TWICE_ARM 7 repeats each pass with 16 by 16 tiles.
 // set TWICE_KIND 0..2  every pass that has a changed draw, 1 only those with colours, 2 only those without
 // set TWICE_EVERY <n>  one of n such passes, the next one with each request
 // set TWICE <n>        asks for it; the log has one line [TWICE] a target and a line of sums
 // Not covered, and said so in the log: targets with several samples or in three dimensions, passes that find no room; and what a pixel
 // shader writes into memory (it writes it three times).
-uint32_t g_xn_twice_arm, g_xn_twice_kind, g_xn_twice_every = 1, g_xn_twice_auto, g_xn_twice_turns;
+uint32_t g_xn_twice_arm, g_xn_twice_kind, g_xn_twice_every = 1;
 enum { kTwMax = 40, kTwLayers = 8, kTwKeep = 250, kTwBytes = 1600 };   // MiB of one request
 typedef struct { void *buf; ExecHandle tex; uint32_t level, slice, plane; Region r; int slot; } TwPart;
 static struct {   // the encoding thread's
@@ -101,7 +100,7 @@ static BOOL tw_begin(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4R
     for (uint32_t k = p->first_draw; k < p->first_draw + p->draws; k++) marked += tw_changes(&s->draws[k], arm);
   }
   for (int k = 0; k < 10; k++) if (target(a, k)->texture) { targets++; colours += k < 8; }
-  if (arm == 7u && !tile_size([q copy], __atomic_load_n(&g_xn_twice_tiles, __ATOMIC_RELAXED))) return NO;
+  if (arm == 7u && !tile_size([q copy], 3u)) return NO;
   if (!marked || !targets || (kind == 1u && !colours) || (kind == 2u && colours)) return NO;
   const uint32_t seen = atomic_fetch_add(&g_tw_seen, 1) + 1u;
   if ((seen + atomic_load(&g_tw_ask)) % every) return NO;
@@ -167,7 +166,7 @@ static void tw_runs(ExecMetal *d, const ExecStream *s, const ExecPass *a, MTL4Re
     shut(d);
     d->pendingForGeom |= kAll; d->pendingForFrag |= kAll;
     q2.tileWidth = q2.tileHeight = 0;
-    if (run == 1u && g_tw.arm == 7u) (void)tile_size(q2, __atomic_load_n(&g_xn_twice_tiles, __ATOMIC_RELAXED));
+    if (run == 1u && g_tw.arm == 7u) (void)tile_size(q2, 3u);
     id<MTL4RenderCommandEncoder> r = (d->f && !d->f->encodeFailed) ? [d->f->commands renderCommandEncoderWithDescriptor:q2] : nil;
     if (!r) { note_encoder_fail(d, "render encoder, drawn again"); return; }
     (void)first_render(d, r, YES);

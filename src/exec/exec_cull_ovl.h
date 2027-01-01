@@ -41,7 +41,8 @@ enum {
 #define XN_CO_NRANGE 8u
 #define XN_CO_NTEX 16u
 
-typedef struct { uint64_t lo, hi; } XnCoRange; // [lo, hi)
+#include "exec_access.h"
+typedef XnAccessRange XnCoRange;
 
 typedef struct {
   uint8_t buf_r_all, buf_w_all, tex_r_all, tex_w_all; // unbounded classes
@@ -61,13 +62,6 @@ enum {
 
 static inline void xn_acc_clear(XnAcc *a) { memset(a, 0, sizeof *a); }
 static inline void xn_acc_set_all(XnAcc *a) { a->buf_r_all = a->buf_w_all = a->tex_r_all = a->tex_w_all = 1u; }
-// A packed GLOBAL_HEAP dispatch counts as writing memory unless its global read-only proof holds.
-static inline int xn_co_global_may_write(int is_global, int abi_may_write,
-                                         int pack_runs, int pack_ro_proven, int split_on) {
-  if (!is_global) return 0;
-  if (pack_runs && !pack_ro_proven) return 1;
-  return split_on ? abi_may_write : 1;
-}
 
 // Resolve a raw/structured/typed buffer V# into a bounded guest-VA range [va, va + bytes). Returns 1 on null descriptor (*bytes = 0) or
 // provably bounded range; 0 on unbounded / invalid V# (caller must fail closed to buf_r_all / buf_w_all). Matches bd_coll_nb: rejects oob
@@ -95,43 +89,9 @@ static inline int xn_co_vsharp_range(const uint32_t w[4], uint64_t *va, uint64_t
 // Insert [lo, hi) into a sorted, disjoint list of at most cap ranges. Touching or overlapping ranges coalesce; when
 // the list would exceed cap, the two closest neighbours merge (a superset). Never loses coverage.
 static inline void xn_co_range_add(XnCoRange *v, uint8_t *n, uint32_t cap, uint64_t lo, uint64_t hi) {
-  if (lo >= hi || cap == 0u) return;
-  XnCoRange t[XN_CO_NRANGE + 1u];
-  uint32_t k = 0u, m = *n;
-  if (m > cap) m = cap;
-  uint32_t i = 0u;
-  while (i < m && v[i].lo < lo) t[k++] = v[i++];
-  t[k++] = (XnCoRange){lo, hi};
-  while (i < m) t[k++] = v[i++];
-  // coalesce
-  uint32_t w = 0u;
-  for (uint32_t j = 0; j < k; j++) {
-    if (w > 0u && t[j].lo <= t[w - 1u].hi) {
-      if (t[j].hi > t[w - 1u].hi) t[w - 1u].hi = t[j].hi;
-    } else {
-      t[w++] = t[j];
-    }
-  }
-  if (w > cap) {
-    if (XN_CO_NEG & XN_CO_NEG_MERGE) {
-      uint32_t d = 0u;
-      for (uint32_t j = 0; j < w; j++) if (t[j].lo == lo && t[j].hi == hi) { d = j; break; }
-      for (uint32_t j = d; j + 1u < w; j++) t[j] = t[j + 1u];
-      w--;
-    } else {
-      uint32_t best = 0u;
-      uint64_t gap = UINT64_MAX;
-      for (uint32_t j = 0; j + 1u < w; j++) {
-        uint64_t g = t[j + 1u].lo - t[j].hi;
-        if (g < gap) { gap = g; best = j; }
-      }
-      t[best].hi = t[best + 1u].hi;
-      for (uint32_t j = best + 1u; j + 1u < w; j++) t[j] = t[j + 1u];
-      w--;
-    }
-  }
-  memcpy(v, t, (size_t)w * sizeof *t);
-  *n = (uint8_t)w;
+  if (cap > XN_CO_NRANGE) return;
+  XnAccessRange t[XN_CO_NRANGE + 1u];
+  xn_access_add(t, v, n, cap, lo, hi, XN_CO_NEG & XN_CO_NEG_MERGE);
 }
 static inline void xn_acc_buf_r(XnAcc *a, uint64_t lo, uint64_t hi) { xn_co_range_add(a->br, &a->nbr, XN_CO_NRANGE, lo, hi); }
 static inline void xn_acc_buf_w(XnAcc *a, uint64_t lo, uint64_t hi) { xn_co_range_add(a->bw, &a->nbw, XN_CO_NRANGE, lo, hi); }
@@ -157,12 +117,6 @@ static inline int xn_co_ranges_hit(const XnCoRange *a, uint32_t na, const XnCoRa
       if (a[i].lo < b[j].hi && b[j].lo < a[i].hi) return 1;
   return 0;
 }
-static inline int xn_co_keys_hit(const uint64_t *a, uint32_t na, const uint64_t *b, uint32_t nb) {
-  for (uint32_t i = 0; i < na; i++)
-    for (uint32_t j = 0; j < nb; j++)
-      if (a[i] == b[j]) return 1;
-  return 0;
-}
 // One class against another: 0 disjoint, 1 exact overlap, 2 the producer side is unbounded, 3 the consumer side is.
 static inline int xn_co_cls_buf(const XnCoRange *p, uint32_t np, uint32_t pall, const XnCoRange *c, uint32_t nc, uint32_t call) {
   if (!(np || pall) || !(nc || call)) return 0;
@@ -175,7 +129,7 @@ static inline int xn_co_cls_tex(const uint64_t *p, uint32_t np, uint32_t pall, c
   if (!(np || pall) || !(nc || call)) return 0;
   if (pall) return 2;
   if (call) return 3;
-  return xn_co_keys_hit(p, np, c, nc);
+  return xn_access_keys_hit(p, np, c, nc);
 }
 static inline uint32_t xn_co_cls_reason(int k, uint32_t exact_reason) {
   return k == 1 ? exact_reason : k == 2 ? XN_CO_F_INEXACT_P : XN_CO_F_INEXACT_C;
@@ -280,17 +234,17 @@ static inline uint32_t xn_co_diag_pass(const XnCoPass *p, const XnAcc *c) {
   const XnAcc *a = &p->a;
   m |= xn_co_diag_cls(a->nbw, a->buf_w_all, c->nbr, c->buf_r_all, xn_co_ranges_hit(a->bw, a->nbw, c->br, c->nbr),
                       XN_CO_D_RAW_B, XN_CO_D_P_BUFW, XN_CO_D_C_BUFR);
-  m |= xn_co_diag_cls(a->ntw, a->tex_w_all, c->ntr, c->tex_r_all, xn_co_keys_hit(a->tw, a->ntw, c->tr, c->ntr),
+  m |= xn_co_diag_cls(a->ntw, a->tex_w_all, c->ntr, c->tex_r_all, xn_access_keys_hit(a->tw, a->ntw, c->tr, c->ntr),
                       XN_CO_D_RAW_T, XN_CO_D_P_TEXW, XN_CO_D_C_TEXR);
   m |= xn_co_diag_cls(a->nbw, a->buf_w_all, c->nbw, c->buf_w_all, xn_co_ranges_hit(a->bw, a->nbw, c->bw, c->nbw),
                       XN_CO_D_WAW_B, XN_CO_D_P_BUFW, XN_CO_D_C_BUFW);
-  m |= xn_co_diag_cls(a->ntw, a->tex_w_all, c->ntw, c->tex_w_all, xn_co_keys_hit(a->tw, a->ntw, c->tw, c->ntw),
+  m |= xn_co_diag_cls(a->ntw, a->tex_w_all, c->ntw, c->tex_w_all, xn_access_keys_hit(a->tw, a->ntw, c->tw, c->ntw),
                       XN_CO_D_WAW_T, XN_CO_D_P_TEXW, XN_CO_D_C_TEXW);
   const int rc = xn_co_pass_reads_count(p);
   const uint32_t rb = rc ? a->buf_r_all : 0u, rt = rc ? a->tex_r_all : 0u;
   m |= xn_co_diag_cls(a->nbr, rb, c->nbw, c->buf_w_all, xn_co_ranges_hit(a->br, a->nbr, c->bw, c->nbw),
                       XN_CO_D_WAR_B, XN_CO_D_P_RALL, XN_CO_D_C_BUFW);
-  m |= xn_co_diag_cls(a->ntr, rt, c->ntw, c->tex_w_all, xn_co_keys_hit(a->tr, a->ntr, c->tw, c->ntw),
+  m |= xn_co_diag_cls(a->ntr, rt, c->ntw, c->tex_w_all, xn_access_keys_hit(a->tr, a->ntr, c->tw, c->ntw),
                       XN_CO_D_WAR_T, XN_CO_D_P_RALL, XN_CO_D_C_TEXW);
   return m;
 }
@@ -613,8 +567,8 @@ static inline void xn_co_count_chain(XnCo *co, const XnCoPass *x) {
     for (uint32_t i = 0; i < co->u.n; i++) {
       const XnCoPass *p = &co->u.p[i];
       if (!(p->skip[0] | p->skip[1])) continue;
-      if (xn_co_ranges_hit(p->a.bw, p->a.nbw, a.br, a.nbr) || xn_co_keys_hit(p->a.tw, p->a.ntw, a.tr, a.ntr) ||
-          xn_co_ranges_hit(p->a.bw, p->a.nbw, a.bw, a.nbw) || xn_co_keys_hit(p->a.tw, p->a.ntw, a.tw, a.ntw)) { co->st->chain_real++; return; }
+      if (xn_co_ranges_hit(p->a.bw, p->a.nbw, a.br, a.nbr) || xn_access_keys_hit(p->a.tw, p->a.ntw, a.tr, a.ntr) ||
+          xn_co_ranges_hit(p->a.bw, p->a.nbw, a.bw, a.nbw) || xn_access_keys_hit(p->a.tw, p->a.ntw, a.tw, a.ntw)) { co->st->chain_real++; return; }
     }
   }
   co->st->chain_unknown++;

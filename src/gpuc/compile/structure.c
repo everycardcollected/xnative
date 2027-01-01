@@ -1,5 +1,4 @@
-// Blocks to nested Metal text: Ramsey's algorithm over the dominator tree ("Beyond Relooper", 2022). Metal has no goto and no labelled break: an exit
-// over more than one construct sets `go` to the number of the construct it wants and leaves them one by one. No block is written twice, no loop is bounded.
+// Walk the dominator tree once and use go to carry an exit across nested Metal control structures.
 #include "gpuc.h"
 typedef struct { int loop, block, id, noDo, escaped, hitParent, escapedFurther; } Frame; // a loop with its header, or the place before a block
 typedef struct {

@@ -76,7 +76,7 @@ int lowerVertexStage(C *c) {
       emitLane(c, "{ Buf b_ = g_buf(%s, %s, 0u, 0u, LANE, WINDOW);", dname, idx);
       rpMark(c, 1, "b_.room != 0u", "b_.at", "16u", 'r');
       emitLane(c, "uint4 r_ = g_fetchD(%s.w >> 12 & 0x7fu, %s.w & 0xfffu, b_, %uu, WINDOW);", dname, dname, want);
-      c->rxDesc = dname;  // MC2-RT-GPU counting form
+      c->rxDesc = dname;
       rxF(c, 4, tmp(c, "(%s.w >> 12 & 0x7fu)", dname), tmp(c, "(%s.w & 0xfffu)", dname), "b_", want, "r_");
       for (unsigned ch = 0; ch < 4; ch++)
         if ((mask >> ch & 1) && vgpr + ch < 256) emitLane(c, "%s = r_[%u];", vop(c, vgpr + ch), ch);
@@ -257,9 +257,7 @@ void outputParams(C *c, Text *t, const char *to, const char *from) {
 // matrix of the camera and before the projection, so the square is parallel to the picture and depth, w and colour are the same at all of its corners (read in its code).
 int conservativeSquare(const gpuProgram *p) {
   if (!p->code || p->stage != GPU_VERTEX || p->words != 416u) return 0;
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
-  return h == 0xe2e904af423696afull;
+  return gpuCodeHash(p) == 0xe2e904af423696afull;
 }
 // Half of such a square, a triangle with two sides along the pixels, as one triangle without clip distances that holds the centres of exactly the pixels it touches.
 // Counted in pixels from the one that has the right angle, away from it along both sides: the touched pixels are those from 0 to n and 0 to m whose centre is

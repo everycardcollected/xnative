@@ -23,10 +23,7 @@ typedef struct {
   V2Val was[256], is[256]; uint32_t n;   // copies made for `at`
 } R;
 
-static V2Inst *def(const V2Func *fn, V2Val v) { return v < fn->nval && fn->def_inst[v] < fn->ninst ? &fn->insts[fn->def_inst[v]] : NULL; }
-static V2Val arg(const V2Func *fn, const V2Inst *in, uint32_t k) { return in && k < in->nargs ? fn->args[in->arg_off + k] : NONE; }
-static V2Inst *is(const V2Func *fn, V2Val v, V2Kind kind, int row) { V2Inst *in = def(fn, v); return in && in->kind == (uint8_t)kind && (row < 0 || in->aux0 == (uint32_t)row) ? in : NULL; }
-static int number(const V2Func *fn, V2Val v, uint32_t bits) { const V2Inst *in = is(fn, v, V2_OP_CONST, -1); return in && (uint32_t)in->imm64 == bits; }
+static int number(const V2Func *fn, V2Val v, uint32_t bits) { const V2Inst *in = v2MatchOp(fn, v, V2_OP_CONST, -1); return in && (uint32_t)in->imm64 == bits; }
 static int alive(const V2Func *fn, const V2Inst *in) { return !(in->flags & V2_F_DEAD) && in->block < fn->nblock && fn->blocks[in->block].reachable; }
 static int row(R *r, const char *nm) { for (uint32_t k = 0; k < (uint32_t)V2_NVECTOR_ROWS; k++) if (!strcmp(v2VectorRows[k].name, nm)) return (int)k; r->bad = 1; return -1; }
 // An image read of a flat picture: its channels, 0 for anything else.
@@ -63,7 +60,7 @@ static V2Val lerp(R *r, V2Val from, V2Val to, V2Val w) { return fma3(r, sub(r, t
 
 // `v` for block r->blk: itself where its block is on every way there, else a copy of what makes it, as long as that only computes or reads constants.
 static V2Val here(R *r, V2Val v, unsigned depth) {
-  V2Func *fn = r->fn; const V2Inst *in = def(fn, v);
+  V2Func *fn = r->fn; const V2Inst *in = v2Def(fn, v);
   if (r->bad || !in || !depth) { r->bad = 1; return NONE; }
   if (in->block != r->blk && v2Dominates(fn, in->block, r->blk)) return v;
   for (uint32_t k = 0; k < r->n; k++) if (r->was[k] == v) return r->is[k];
@@ -88,7 +85,7 @@ static V2Val here(R *r, V2Val v, unsigned depth) {
 // The read `like` once more, from `view` at (x, y); its first channel, the others through part().
 static V2Val texel(R *r, V2Val like, V2Val view, V2Val x, V2Val y, V2Val on) {
   if (r->bad) return NONE;
-  const V2Inst was = *def(r->fn, like); const V2Val a[4] = {view, x, y, on};
+  const V2Inst was = *v2Def(r->fn, like); const V2Val a[4] = {view, x, y, on};
   const V2Val v = put(r, V2_OP_IMG_OP, (V2Type)was.type, was.aux0, was.aux1, was.flags, a, 4u);
   if (v != NONE) r->fn->insts[r->fn->def_inst[v]].src_op = was.src_op;
   return v;
@@ -101,7 +98,7 @@ static V2Val phi(R *r, uint32_t blk, V2Val a, uint32_t from_a, V2Val b, uint32_t
   if (id == UINT32_MAX) { r->bad = 1; return NONE; }
   return r->fn->insts[id].dst;
 }
-static void feed(R *r, V2Val ph, V2Val v) { if (r->bad || v == NONE) { r->bad = 1; return; } r->fn->args[def(r->fn, ph)->arg_off + 1u] = v; }   // the value a loop's phi takes from its own round
+static void feed(R *r, V2Val ph, V2Val v) { if (r->bad || v == NONE) { r->bad = 1; return; } r->fn->args[v2Def(r->fn, ph)->arg_off + 1u] = v; }   // the value a loop's phi takes from its own round
 static void end(R *r, V2Kind kind, V2Val on) { (void)put(r, kind, V2_T_VOID, 0, 0, 0, &on, on == NONE ? 0u : 1u); }
 static int link_(V2Func *fn, uint32_t from, uint32_t to) {
   V2Block *b = &fn->blocks[to];
@@ -117,7 +114,7 @@ static V2Val joined(const V2Func *fn, V2Val v) {
     V2Val next = NONE;
     for (uint32_t i = 0; i < fn->ninst; i++) {
       const V2Inst *in = &fn->insts[i];
-      if (in->kind == V2_OP_PHI && alive(fn, in)) for (uint32_t k = 0; k < in->nargs; k++) if (arg(fn, in, k) == v) { if (next != NONE && next != in->dst) return NONE; next = in->dst; }
+      if (in->kind == V2_OP_PHI && alive(fn, in)) for (uint32_t k = 0; k < in->nargs; k++) if (v2Arg(fn, in, k) == v) { if (next != NONE && next != in->dst) return NONE; next = in->dst; }
     }
     if (next == NONE) return v;
     v = next;
@@ -129,7 +126,7 @@ static V2Val along(R *r, V2Val like, V2Val v, V2Val zero) {
   V2Func *fn = r->fn;
   for (unsigned guard = 0; guard < 8u; guard++) {
     const V2Inst *ph = NULL; uint32_t at = 0;
-    for (uint32_t i = 0; i < fn->ninst && !ph; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_PHI && alive(fn, in)) for (uint32_t k = 0; k < in->nargs; k++) if (arg(fn, in, k) == like) { ph = in; at = k; break; } }
+    for (uint32_t i = 0; i < fn->ninst && !ph; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_PHI && alive(fn, in)) for (uint32_t k = 0; k < in->nargs; k++) if (v2Arg(fn, in, k) == like) { ph = in; at = k; break; } }
     if (!ph) return v;
     if (ph->nargs > 8u) break;
     V2Val a[8]; uint32_t p[8]; const uint32_t n = ph->nargs, blk = ph->block, off = ph->arg_off; like = ph->dst;
@@ -150,8 +147,8 @@ typedef struct {
 
 // sqrt(v) where v > 1, else v: gives v.
 static V2Val unroot(const V2Func *fn, const R *r, V2Val v) {
-  const V2Inst *s = is(fn, v, V2_OP_VALU, r->sel), *q = s ? is(fn, arg(fn, s, 1), V2_OP_VALU, r->sqrt) : NULL;
-  return q && arg(fn, q, 0) == arg(fn, s, 0) ? arg(fn, s, 0) : NONE;
+  const V2Inst *s = v2MatchOp(fn, v, V2_OP_VALU, r->sel), *q = s ? v2MatchOp(fn, v2Arg(fn, s, 1), V2_OP_VALU, r->sqrt) : NULL;
+  return q && v2Arg(fn, q, 0) == v2Arg(fn, s, 0) ? v2Arg(fn, s, 0) : NONE;
 }
 static int find(R *r, Road *p, char why[160]) {
   V2Func *fn = r->fn;
@@ -161,77 +158,77 @@ static int find(R *r, Road *p, char why[160]) {
   const V2Inst *q = NULL, *one = NULL;
   for (uint32_t i = 0; i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_VALU && in->aux0 == (uint32_t)inv && alive(fn, in)) { if (q) NO("two counts of pictures"); q = in; } }
   if (!q) NO("no count of pictures");
-  for (uint32_t i = 0; i < fn->ninst && !one; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_VALU && in->aux0 == (uint32_t)r->sub && alive(fn, in) && number(fn, arg(fn, in, 0), 0x3f800000u) && arg(fn, in, 1) == q->dst) one = in; }
-  for (uint32_t i = 0; one && i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_PSEL && alive(fn, in) && arg(fn, in, 1) == one->dst) p->share = in->dst; }
+  for (uint32_t i = 0; i < fn->ninst && !one; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_VALU && in->aux0 == (uint32_t)r->sub && alive(fn, in) && number(fn, v2Arg(fn, in, 0), 0x3f800000u) && v2Arg(fn, in, 1) == q->dst) one = in; }
+  for (uint32_t i = 0; one && i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->kind == V2_OP_PSEL && alive(fn, in) && v2Arg(fn, in, 1) == one->dst) p->share = in->dst; }
   if (p->share == NONE) NO("no share of older light");
   // the three blends: base + (root(old) - root(new)) * share
   unsigned got = 0;
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (in->kind != V2_OP_VALU || in->aux0 != (uint32_t)fmac || !alive(fn, in) || arg(fn, in, 1) != p->share) continue;
-    const V2Inst *d = is(fn, arg(fn, in, 0), V2_OP_VALU, r->sub);
-    if (!d || arg(fn, d, 1) != arg(fn, in, 2)) continue;
-    const V2Val old = unroot(fn, r, arg(fn, d, 0)), now = unroot(fn, r, arg(fn, d, 1));
-    const V2Inst *m = is(fn, now, V2_OP_MUL_LEGACY, -1), *t = m ? def(fn, arg(fn, m, 1)) : NULL;
+    if (in->kind != V2_OP_VALU || in->aux0 != (uint32_t)fmac || !alive(fn, in) || v2Arg(fn, in, 1) != p->share) continue;
+    const V2Inst *d = v2MatchOp(fn, v2Arg(fn, in, 0), V2_OP_VALU, r->sub);
+    if (!d || v2Arg(fn, d, 1) != v2Arg(fn, in, 2)) continue;
+    const V2Val old = unroot(fn, r, v2Arg(fn, d, 0)), now = unroot(fn, r, v2Arg(fn, d, 1));
+    const V2Inst *m = v2MatchOp(fn, now, V2_OP_MUL_LEGACY, -1), *t = m ? v2Def(fn, v2Arg(fn, m, 1)) : NULL;
     if (!t || old == NONE) continue;
     const unsigned c = t->kind == V2_OP_RESULT_PART ? t->aux0 : 0u;
-    const V2Inst *read = c ? def(fn, arg(fn, t, 0)) : t;
+    const V2Inst *read = c ? v2Def(fn, v2Arg(fn, t, 0)) : t;
     if (c > 2u || (got & 1u << c) || !read || reads(fn, read, "image_load") != 7u) NO("a blend of something else");
     V2Val res = NONE;
     for (uint32_t k = 0; k < fn->ninst; k++) {
-      const V2Inst *o = &fn->insts[k], *s = o->kind == V2_OP_PSEL && alive(fn, o) && arg(fn, o, 2) == now ? is(fn, arg(fn, o, 1), V2_OP_VALU, r->sel) : NULL;
-      if (s && arg(fn, s, 0) == in->dst) res = o->dst;
+      const V2Inst *o = &fn->insts[k], *s = o->kind == V2_OP_PSEL && alive(fn, o) && v2Arg(fn, o, 2) == now ? v2MatchOp(fn, v2Arg(fn, o, 1), V2_OP_VALU, r->sel) : NULL;
+      if (s && v2Arg(fn, s, 0) == in->dst) res = o->dst;
     }
-    if (res == NONE || (got && (arg(fn, m, 0) != p->light || arg(fn, read, 1) != p->x || arg(fn, read, 2) != p->y))) NO("a blend without its end");
-    p->light = arg(fn, m, 0); p->x = arg(fn, read, 1); p->y = arg(fn, read, 2);
+    if (res == NONE || (got && (v2Arg(fn, m, 0) != p->light || v2Arg(fn, read, 1) != p->x || v2Arg(fn, read, 2) != p->y))) NO("a blend without its end");
+    p->light = v2Arg(fn, m, 0); p->x = v2Arg(fn, read, 1); p->y = v2Arg(fn, read, 2);
     p->now[c] = now; p->raw[c] = t->dst; p->old[c] = old; p->out[c] = joined(fn, res); got |= 1u << c;
     if (p->out[c] == NONE) NO("the blend goes several ways");
   }
   if (got != 7u) NO("not three blends");
-  p->at = def(fn, p->out[0])->block;
-  for (unsigned c = 0; c < 3; c++) { const V2Inst *e = def(fn, p->out[c]); if (e->kind != V2_OP_PHI || e->block != p->at) NO("the blends end in different blocks"); }
+  p->at = v2Def(fn, p->out[0])->block;
+  for (unsigned c = 0; c < 3; c++) { const V2Inst *e = v2Def(fn, p->out[c]); if (e->kind != V2_OP_PHI || e->block != p->at) NO("the blends end in different blocks"); }
   // the older light: gathers of one view, with the exposure's ratio in front
-  const uint32_t ob = def(fn, p->old[0])->block, nb = def(fn, p->raw[0])->block;
-  for (unsigned c = 0; c < 3; c++) { const V2Inst *m = is(fn, p->old[c], V2_OP_MUL_LEGACY, -1); if (!m || m->block != ob || (c && arg(fn, m, 0) != p->ratio)) NO("no older light"); p->ratio = arg(fn, m, 0); }
+  const uint32_t ob = v2Def(fn, p->old[0])->block, nb = v2Def(fn, p->raw[0])->block;
+  for (unsigned c = 0; c < 3; c++) { const V2Inst *m = v2MatchOp(fn, p->old[c], V2_OP_MUL_LEGACY, -1); if (!m || m->block != ob || (c && v2Arg(fn, m, 0) != p->ratio)) NO("no older light"); p->ratio = v2Arg(fn, m, 0); }
   const V2Inst *g = NULL;
   for (uint32_t i = 0; i < fn->ninst; i++) { const V2Inst *in = &fn->insts[i]; if (in->block == ob && alive(fn, in) && reads(fn, in, "image_gather4_lz") == 4u) { if (g) NO("two older pictures"); g = in; } }
   if (!g) NO("no read of the older light");
-  p->hist = arg(fn, g, 0);
+  p->hist = v2Arg(fn, g, 0);
   for (unsigned k = 0; k < 2; k++) {   // its place: (floor(p) + 1) / size
-    const V2Inst *m = is(fn, arg(fn, g, 2u + k), V2_OP_MUL_LEGACY, -1), *a = m ? is(fn, arg(fn, m, 1), V2_OP_VALU, r->add) : NULL, *f = a && number(fn, arg(fn, a, 0), 0x3f800000u) ? is(fn, arg(fn, a, 1), V2_OP_VALU, r->floor) : NULL;
+    const V2Inst *m = v2MatchOp(fn, v2Arg(fn, g, 2u + k), V2_OP_MUL_LEGACY, -1), *a = m ? v2MatchOp(fn, v2Arg(fn, m, 1), V2_OP_VALU, r->add) : NULL, *f = a && number(fn, v2Arg(fn, a, 0), 0x3f800000u) ? v2MatchOp(fn, v2Arg(fn, a, 1), V2_OP_VALU, r->floor) : NULL;
     if (!f) NO("the older light is read elsewhere");
-    p->prev[k] = arg(fn, f, 0);
+    p->prev[k] = v2Arg(fn, f, 0);
   }
   // the reads at the pixel itself: depth first of all, the stencil beside the new light, the other stencil behind the join, the reflected light after that
   uint32_t depth_at = UINT32_MAX;
   const V2Inst *refl = NULL;
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (!alive(fn, in) || in->kind != V2_OP_IMG_OP || arg(fn, in, 1) != p->x || arg(fn, in, 2) != p->y) continue;
+    if (!alive(fn, in) || in->kind != V2_OP_IMG_OP || v2Arg(fn, in, 1) != p->x || v2Arg(fn, in, 2) != p->y) continue;
     const unsigned ch = reads(fn, in, "image_load"); const uint32_t o = (uint32_t)fn->blocks[in->block].rpo;
     if (ch == 1u && o < depth_at) { p->depth = in->dst; depth_at = o; }
     if (ch == 2u && in->block == nb) { if (p->stencil != NONE) NO("two stencils"); p->stencil = in->dst; }
-    if (ch == 2u && in->block == p->at) { if (p->was_st != NONE) NO("two other stencils"); p->was_st = arg(fn, in, 0); }
+    if (ch == 2u && in->block == p->at) { if (p->was_st != NONE) NO("two other stencils"); p->was_st = v2Arg(fn, in, 0); }
     if (ch == 7u && o > (uint32_t)fn->blocks[p->at].rpo && (!refl || o < (uint32_t)fn->blocks[refl->block].rpo)) refl = in;
   }
   if (p->depth == NONE || p->stencil == NONE || p->was_st == NONE || !refl) NO("a read at the pixel is missing");
   p->rblk = refl->block;
-  if (!v2Dominates(fn, p->at, p->rblk) || !v2Dominates(fn, def(fn, p->depth)->block, p->at) || !v2Dominates(fn, nb, p->at)) NO("a read is on another way");
+  if (!v2Dominates(fn, p->at, p->rblk) || !v2Dominates(fn, v2Def(fn, p->depth)->block, p->at) || !v2Dominates(fn, nb, p->at)) NO("a read is on another way");
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
-    if (!alive(fn, in) || in->block != p->rblk || in->kind != V2_OP_MUL_LEGACY || arg(fn, in, 0) != p->light) continue;
-    const V2Inst *t = def(fn, arg(fn, in, 1)); const unsigned c = t->kind == V2_OP_RESULT_PART ? t->aux0 : 0u;
-    if (c < 3u && (c ? arg(fn, t, 0) : t->dst) == refl->dst) p->refl[c] = t->dst;
+    if (!alive(fn, in) || in->block != p->rblk || in->kind != V2_OP_MUL_LEGACY || v2Arg(fn, in, 0) != p->light) continue;
+    const V2Inst *t = v2Def(fn, v2Arg(fn, in, 1)); const unsigned c = t->kind == V2_OP_RESULT_PART ? t->aux0 : 0u;
+    if (c < 3u && (c ? v2Arg(fn, t, 0) : t->dst) == refl->dst) p->refl[c] = t->dst;
   }
   if (p->refl[0] == NONE || p->refl[1] == NONE || p->refl[2] == NONE) NO("the reflected light is used otherwise");
   // its share: share * a * b, in the block behind it
   const V2Val sh = joined(fn, p->share);
-  if (sh == NONE || def(fn, sh)->block != p->at) NO("the share ends elsewhere");
+  if (sh == NONE || v2Def(fn, sh)->block != p->at) NO("the share ends elsewhere");
   for (uint32_t i = 0; i < fn->ninst; i++) {
-    const V2Inst *in = &fn->insts[i], *m = alive(fn, in) && in->kind == V2_OP_MUL_LEGACY ? is(fn, arg(fn, in, 0), V2_OP_MUL_LEGACY, -1) : NULL;
-    if (!m || arg(fn, m, 0) != sh || fn->blocks[in->block].idom != (int32_t)p->rblk) continue;
+    const V2Inst *in = &fn->insts[i], *m = alive(fn, in) && in->kind == V2_OP_MUL_LEGACY ? v2MatchOp(fn, v2Arg(fn, in, 0), V2_OP_MUL_LEGACY, -1) : NULL;
+    if (!m || v2Arg(fn, m, 0) != sh || fn->blocks[in->block].idom != (int32_t)p->rblk) continue;
     if (p->bright != NONE) NO("two shares of older reflected light");
-    p->bright = arg(fn, m, 1); p->keep = arg(fn, in, 1);
+    p->bright = v2Arg(fn, m, 1); p->keep = v2Arg(fn, in, 1);
   }
   if (p->bright == NONE) NO("no share of older reflected light");
   return 1;
@@ -264,7 +261,7 @@ int v2RoadForm(V2Func *fn, char why[160]) {
   const V2Val none = v2ConstU32(fn, fn->rpo[0], 0u);   // zero for every join, at the end of the first block
   if (none == NONE) NO("no memory");
   V2Val old[3];
-  for (unsigned c = 0; c < 3; c++) if ((old[c] = along(r, p.share, p.old[c], none)) == NONE || def(fn, old[c])->block != at) NO("the older light does not reach the join");
+  for (unsigned c = 0; c < 3; c++) if ((old[c] = along(r, p.share, p.old[c], none)) == NONE || v2Def(fn, old[c])->block != at) NO("the older light does not reach the join");
   const V2Val share = joined(fn, p.share);
   if (!moreBlocks(fn, 4u)) NO("no memory");
   const uint32_t S = fn->nblock - 4u, G = S + 1u, L = S + 2u, E = S + 3u;
@@ -289,8 +286,8 @@ int v2RoadForm(V2Func *fn, char why[160]) {
   fn->blocks[S].idom = fn->blocks[G].idom = (int32_t)at; fn->blocks[L].idom = (int32_t)G; fn->blocks[E].idom = (int32_t)L; fn->blocks[L].header = 1;
   if (!link_(fn, at, G) || !link_(fn, at, S) || !link_(fn, G, L) || !link_(fn, L, E) || !link_(fn, L, L) || !link_(fn, E, S)) NO("no memory");
 
-  const V2Inst *read = def(fn, p.raw[0]);
-  const V2Val like1 = p.depth, like3 = read->dst, on = arg(fn, read, read->nargs - 1u), views[3] = {arg(fn, def(fn, p.depth), 0), arg(fn, read, 0), arg(fn, def(fn, p.refl[0]), 0)};
+  const V2Inst *read = v2Def(fn, p.raw[0]);
+  const V2Val like1 = p.depth, like3 = read->dst, on = v2Arg(fn, read, read->nargs - 1u), views[3] = {v2Arg(fn, v2Def(fn, p.depth), 0), v2Arg(fn, read, 0), v2Arg(fn, v2Def(fn, p.refl[0]), 0)};
 
   // at: is there anything to do? Full weight up to half older light, none from 7/8 on. Not within the first few thousandths of depth's start (the hands, the car's own cabin and the sky).
   r->blk = at;
@@ -368,7 +365,7 @@ int v2RoadForm(V2Func *fn, char why[160]) {
   for (uint32_t i = 0; i < was_uses; i++) {   // the program's own instructions
     const V2Inst *u = &fn->insts[i];
     if (!alive(fn, u) || (u->kind == V2_OP_PHI && u->block == at)) continue;
-    for (uint32_t k = 0; k < u->nargs; k++) for (unsigned c = 0; c < 3; c++) if (arg(fn, u, k) == p.out[c]) fn->args[u->arg_off + k] = end_[c];
+    for (uint32_t k = 0; k < u->nargs; k++) for (unsigned c = 0; c < 3; c++) if (v2Arg(fn, u, k) == p.out[c]) fn->args[u->arg_off + k] = end_[c];
   }
   r->blk = p.rblk == at ? S : p.rblk; r->n = 0;
   V2Block *Q = &fn->blocks[r->blk];
@@ -390,7 +387,7 @@ int v2RoadForm(V2Func *fn, char why[160]) {
   for (uint32_t i = 0; i < was_uses; i++) {
     const V2Inst *u = &fn->insts[i];
     if (!alive(fn, u) || u->kind == V2_OP_RESULT_PART) continue;
-    for (uint32_t k = 0; k < u->nargs; k++) for (unsigned c = 0; c < 3; c++) if (arg(fn, u, k) == p.refl[c]) fn->args[u->arg_off + k] = mixed[c];
+    for (uint32_t k = 0; k < u->nargs; k++) for (unsigned c = 0; c < 3; c++) if (v2Arg(fn, u, k) == p.refl[c]) fn->args[u->arg_off + k] = mixed[c];
   }
   return fn->oom ? 0 : 1;
 }

@@ -30,7 +30,7 @@ impl Ra {
                                 mips: 1, dim: 3, samples: 1, has_stencil: 0, _pad: [0; 5] };
         let mut out = XnRaOut::default();
         let mut fx = [XnRaEffect::default(); 2];
-        assert_eq!(unsafe { xn_ra_create_texture(self.0, &k, 0, 0, 0, fx.as_mut_ptr(), 2, &mut out) }, XN_RA_OK);
+        assert_eq!(unsafe { xn_ra_create_texture(self.0, &k, 0, fx.as_mut_ptr(), 2, &mut out) }, XN_RA_OK);
         let id = out.tex_id;
         unsafe { xn_ra_out_free(&mut out) };
         id

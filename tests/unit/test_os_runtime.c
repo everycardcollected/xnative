@@ -605,7 +605,7 @@ static void test_cxx_eh_fh4_fh3_and_rtl(void) {
   wr32(fi3 + 8, 0x2740u); // dispUnwindMap
   wr32(fi3 + 12, 1u);     // nTryBlocks
   wr32(fi3 + 16, 0x2760u);// dispTryBlockMap
-  wr32(fi3 + 20, 1u);     // nIPMapEntries
+  wr32(fi3 + 20, 2u);     // nIPMapEntries
   wr32(fi3 + 24, 0x2790u);// dispIPtoStateMap
   // UnwindMap3 at 0x2740
   wr32(pe.buf + 0x2740 + 0, (uint32_t)-1); wr32(pe.buf + 0x2740 + 4, 0x1704u);
@@ -617,6 +617,7 @@ static void test_cxx_eh_fh4_fh3_and_rtl(void) {
   wr32(pe.buf + 0x2778 + 8, 0x48u); wr32(pe.buf + 0x2778 + 12, 0x1802u);
   // IPtoStateMap3 at 0x2790
   wr32(pe.buf + 0x2790 + 0, 0x1310u); wr32(pe.buf + 0x2790 + 4, 0u);
+  wr32(pe.buf + 0x2798, 0x1380u); wr32(pe.buf + 0x279c, (uint32_t)-1); // The catch lies outside the try block.
 
   OsLoadOpts lopts = { .name = "cxx_eh.exe", .base = base };
   OsModule *mod = NULL;
@@ -697,6 +698,9 @@ static void test_cxx_eh_fh4_fh3_and_rtl(void) {
   st = osEhRaiseException(eh, OS_EH_EXCEPTION_NUMBER, OS_EXCEPTION_NONCONTINUABLE,
                           4, (uint64_t[]){OS_EH_MAGIC_NUMBER1, exc_obj_va, base + 0x2840u, base}, &ctx, &diag);
   CHECK(st == OS_EH_DISPATCH_HANDLED, "FH3 _CxxThrowException failed");
+  int destroyed = 0;
+  for (int i = 0; i < trace.nevents; i++) destroyed += trace.events[i] == 304;
+  CHECK(destroyed == 1, "FH3 ran the destructor %d times", destroyed);
   CHECK(trace.nevents == 2 && trace.events[0] == 304 && trace.events[1] == 402,
         "FH3 expected dtor 304 -> catch 402, got n=%d [%d,%d]", trace.nevents, trace.events[0], trace.events[1]);
 
@@ -836,6 +840,15 @@ static void test_win32_file_io(void) {
 
   OsWin32Runtime *rt = osWin32Create(&cfg);
   CHECK(rt != NULL, "osWin32Create failed");
+
+  char link_path[256], resolved[OS_WIN32_PATH_MAX];
+  snprintf(link_path, sizeof(link_path), "%s/Link", root_g);
+  CHECK(mkdir("build/test_os_vfs_g_other", 0755) == 0, "create sibling");
+  CHECK(symlink("../test_os_vfs_g_other", link_path) == 0, "create link");
+  CHECK(!osVfsResolveA(rt, "G:\\Link", 1, resolved, sizeof(resolved)) && osGetLastError() == OS_ERROR_ACCESS_DENIED, "link to sibling");
+  CHECK(!osVfsResolveA(rt, "G:\\link", 1, resolved, sizeof(resolved)) && osGetLastError() == OS_ERROR_ACCESS_DENIED, "case folded link to sibling");
+  unlink(link_path);
+  rmdir("build/test_os_vfs_g_other");
 
   // Create directory via UTF-16 G:\ path
   OS_WCHAR wdir[128], wfile[128], wfile_ci[128], wfile_ext[128];
@@ -1043,7 +1056,7 @@ static void tp_timer_cb(OsTpCallbackInstance *inst, void *ctx, OsTpTimer *timer)
 static void test_win32_threading_waits_and_threadpool(void) {
   printf("[test] Threading (with TEB/TLS), mixed WaitForMultipleObjects, Threadpool stress\n");
 
-  // Attach Task G OsSpace + OsTlsRegistry to verify CreateThread initializes guest TEB/TLS + osTlsGrowThread.
+  // Check that CreateThread sets up guest TLS.
   TestMem tm;
   tmem_init(&tm);
   OsSpace space;
@@ -1164,7 +1177,23 @@ static void test_win32_threading_waits_and_threadpool(void) {
   for (int i = 0; i < 200 && atomic_load(&wait_cb_res) == 0; i++) usleep(2000);
   osWaitForThreadpoolWaitCallbacks(tpw, 0);
   CHECK(atomic_load(&wait_cb_res) == OS_WAIT_OBJECT_0 + 1u, "ThreadpoolWait result mismatch");
+  osResetEvent(rt, wev);
+  atomic_store(&wait_cb_res, 0);
+  osSetThreadpoolWait(tpw, wev, NULL);
+  OsKernelObj *obj = osHandleAcquire(rt, wev, OS_HT_EVENT);
+  int blocked = 0;
+  for (int i = 0; obj && !blocked && i < 200; i++) {
+    usleep(1000);
+    pthread_mutex_lock(&rt->wait_lock);
+    blocked = obj->waiters != NULL;
+    pthread_mutex_unlock(&rt->wait_lock);
+  }
+  CHECK(blocked, "watcher did not block");
+  if (obj) osObjRelease(rt, obj);
+  alarm(3);
   osCloseThreadpoolWait(tpw);
+  alarm(0);
+  CHECK(!atomic_load(&wait_cb_res), "closing an unsignaled wait ran the callback");
   osCloseHandle(rt, wev);
 
   _Atomic int timer_ticks = 0;

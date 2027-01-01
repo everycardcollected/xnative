@@ -2,6 +2,7 @@
 
 #define _DARWIN_C_SOURCE 1
 #include "m30_glue.h"
+#include "../../src/host/host_int.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -454,7 +455,6 @@ static void test_real_5pe_bind(void) {
   CHECK(tbl.unresolved == 0, "expected 0 unresolved imports, got %u", tbl.unresolved);
   CHECK(tbl.n == 924, "expected 924 import slots, got %u", tbl.n);
 
-  // Verify every single IAT slot reread + count Task L vs G+L+M+O slot coverage
   uint32_t dll_slots = 0, host_slots = 0;
   uint32_t l_impl_slots = 0, m30_impl_slots = 0, m30_trap_slots = 0;
   uint32_t per_mod[5] = {0};
@@ -554,7 +554,6 @@ static void test_real_5pe_bind(void) {
         "expected real corpus FF 25 personality stubs (funcs=%u, ff25=%u)",
         real_eh_funcs, real_ff25_personality);
 
-  // Also test Task G PEB + TLS assign + Task M dynamic TLS growth on real corpus modules.
   CHECK(osProcessInit(&space, mods[0], &diag) == OS_OK, "osProcessInit: %s", diag.text);
   CHECK(osTlsAssign(&space, &diag) == OS_OK, "osTlsAssign: %s", diag.text);
   CHECK(space.ntls == 3, "expected 3 corpus TLS modules, got %u", space.ntls);
@@ -900,7 +899,6 @@ static void test_live_throw_catch(void) {
   }
   hostFree(hrt, msg_va);
 
-  // (2b) Invoke Task L's _Xbad_alloc() -> caught by base class catch(const std::exception&) in Func 3.
   memset(&trace, 0, sizeof(trace));
   trace.image_base = pe_base;
   memset(sp, 0, OS_MEM_PAGE);
@@ -1032,7 +1030,6 @@ static void tp_stress_work_cb(OsTpCallbackInstance *inst, void *ctx, OsTpWork *w
     }
   }
 
-  // 2) Invoke Task L ucrt math (`pow`) & string (`strlen`, `strcmp`) thunks concurrently.
   HostRt *hrt = m30GlueHostRt(sc->g);
   uint64_t pow_va = 0, strlen_va = 0, strcmp_va = 0;
   m30GlueLookup(sc->g, "api-ms-win-crt-math-l1-1-0.dll", "pow", 0, &pow_va, NULL, NULL);
@@ -1123,6 +1120,9 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
   CHECK(g != NULL && err == OS_OK, "m30GlueCreate failed");
   if (!g) { free(pe.buf); osSpaceDestroy(&space); tmem_destroy(&tm); return; }
   HostRt *hrt = m30GlueHostRt(g);
+  uint64_t released = hostMalloc(hrt, 16);
+  hostFree(hrt, released);
+  CHECK(released && !hostRealloc(hrt, released, 32), "realloc accepted a freed block");
 
   // (4a) Win32 OVERLAPPED Async ReadFile + CreateThread + Mixed WaitForMultipleObjects
   uint64_t wpath = guest_wstr(hrt, "G:\\data\\async_payload.bin");
@@ -1154,7 +1154,6 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
           gle == OS_ERROR_IO_PENDING, "expected ERROR_IO_PENDING, got %llu", (unsigned long long)gle);
   }
 
-  // Spawn a Win32 thread via CreateThread thunk (auto-creates Task G TEB/TLS + runs osTlsGrowThread)
   ThreadTestCtx ttc = { .g = g, .tls_ok = 0 };
   uint64_t tid_va = hostMalloc(hrt, 4);
   uint64_t ct_args[6] = { 0, 0, (uint64_t)(uintptr_t)test_create_thread_fn, (uint64_t)(uintptr_t)&ttc, 0, tid_va };
@@ -1230,7 +1229,6 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
   hostFree(hrt, w1);
   hostFree(hrt, w2);
 
-  // (4b) Live DirectStorage -> Task G Guest Memory + Task M G:\ VFS + Event + Fence
   uint64_t iid_va = hostMalloc(hrt, sizeof(GUID));
   uint64_t ppv_va = hostMalloc(hrt, 8);
   (void)hostWrite(hrt, iid_va, &IID_IDStorageFactory, sizeof(GUID));
@@ -1246,7 +1244,6 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
   hostFree(hrt, ppv_va);
 
   if (factory) {
-    // Open G:\assets\mesh.bin (resolved via Task M VFS)
     OS_WCHAR ds_path[64];
     const char *pstr = "G:\\assets\\mesh.bin";
     for (size_t i = 0; i <= strlen(pstr); i++) ds_path[i] = (uint8_t)pstr[i];
@@ -1282,7 +1279,7 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
     req.Source.File.Source = ds_file;
     req.Source.File.Offset = 0;
     req.Source.File.Size = sizeof(payload_ds);
-    req.Destination.Memory.Buffer = (void *)(uintptr_t)guest_target_va; // Task G Guest VA.
+    req.Destination.Memory.Buffer = (void *)(uintptr_t)guest_target_va;
     req.Destination.Memory.Size = sizeof(payload_ds);
     req.UncompressedSize = sizeof(payload_ds);
 
@@ -1451,6 +1448,15 @@ static void test_vfs_overlapped_dstorage_input_audio_tp(void) {
         atomic_load(&tr.count), tr.last_dll, tr.last_sym, tr.last_detail);
 
   m30GlueDestroy(g);
+  factory = NULL;
+  CHECK(DStorageGetFactory(&IID_IDStorageFactory, (void **)&factory) == S_OK, "default factory after teardown");
+  if (factory) {
+    IDStorageFile *file = NULL;
+    CHECK(factory->v->OpenFile(factory, (const WCHAR *)u"build/test_vfs_g/assets/mesh.bin", &IID_IDStorageFile,
+                               (void **)&file) == S_OK, "default factory still uses the guest drive");
+    if (file) file->v->Release(file);
+    factory->v->Release(factory);
+  }
   osSpaceDestroy(&space);
   free(pe.buf);
   tmem_destroy(&tm);

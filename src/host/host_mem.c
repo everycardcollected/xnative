@@ -135,7 +135,7 @@ static HostSpan *spanAdd(HostRt *rt, uint64_t base, uint64_t bytes, uint32_t cls
     }
     i = rt->nspan++; rt->nmap++; *k = (HostKV){base / SPAN, i};
   }
-  rt->span[i] = (HostSpan){base, bytes, cls, 0, slots, calloc(1, slots ? (slots + 7) / 8 : 1)};
+  rt->span[i] = (HostSpan){base, bytes, cls, slots, calloc(1, slots ? (slots + 7) / 8 : 1)};
   return &rt->span[i];
 }
 int hostHeapInit(HostRt *rt) { rt->cmap = 1024; rt->spanmap = calloc(rt->cmap, sizeof *rt->spanmap); return 0; }
@@ -177,7 +177,7 @@ uint64_t hostMalloc(HostRt *rt, uint64_t n) {
     for (uint32_t i = c; i-- > 0;) pushFree(rt, k, b + (uint64_t)i * z);
   }
   va = rt->freelist[k][--rt->nfree[k]];
-  { HostSpan *s = spanAt(rt, va); uint32_t i = (uint32_t)((va - s->base) / classSize(k)); s->live[i / 8] |= (uint8_t)(1 << i % 8); s->used++; }
+  { HostSpan *s = spanAt(rt, va); uint32_t i = (uint32_t)((va - s->base) / classSize(k)); s->live[i / 8] |= (uint8_t)(1 << i % 8); }
 out:
   pthread_mutex_unlock(&rt->heap_mu);
   return va;
@@ -201,12 +201,13 @@ void hostFree(HostRt *rt, uint64_t va) { // a block that is not live is left alo
   uint32_t i; pthread_mutex_lock(&rt->heap_mu);
   HostSpan *s = liveBlock(rt, va, &i);
   if (s && s->cls == HOST_CLASSES) { rt->o.mem.release(rt->o.mem.ctx, va, s->bytes); s->bytes = 0; free(s->live); s->live = NULL; }
-  else if (s) { s->live[i / 8] &= (uint8_t)~(1 << i % 8); s->used--; pushFree(rt, s->cls, va); }
+  else if (s) { s->live[i / 8] &= (uint8_t)~(1 << i % 8); pushFree(rt, s->cls, va); }
   pthread_mutex_unlock(&rt->heap_mu);
 }
 uint64_t hostRealloc(HostRt *rt, uint64_t va, uint64_t n) {
   int64_t old = hostSize(rt, va);
-  if (old >= 0 && n <= (uint64_t)old && n * 2 >= (uint64_t)old) return va;
+  if (old < 0) return 0;
+  if (n <= (uint64_t)old && n * 2 >= (uint64_t)old) return va;
   uint64_t to = hostMalloc(rt, n), k = n < (uint64_t)old ? n : (uint64_t)old;
   if (!to) return 0;
   char b[16384];

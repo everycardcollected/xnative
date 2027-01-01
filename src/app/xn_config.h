@@ -1,4 +1,4 @@
-// Environment configuration in one struct. xn_config.c is the only file allowed to call getenv for it.
+// Settings loaded by xn_config_load.
 #ifndef XN_CONFIG_H
 #define XN_CONFIG_H
 
@@ -26,9 +26,6 @@ typedef struct XnConfig {
                                // [0, 1500]; 0: no delay (live ducking only); unset or empty: 400
   uint32_t kid_audio_pre_ms;   // XNATIVE_KID_AUDIO_PRE_MS = <ms>: retroactive part of a mix window, clamped to
                                // [0, delay]; unset or empty: 350
-  int texmem;                // XNATIVE_TEXMEM = shared-all (default): 3, the read-only textures lie in shared heaps (include/xn_tm.h);
-                             // the large ones have only the levels from the first needed one on;
-                             // more words switch single parts on or off (include/xn_texmem_parts.h)
   int tm_direct;             // XNATIVE_TM_DIRECT = 0|1 (default 1): conversions are written straight into the shared heaps
                              // (xn_tm_direct.h). Does nothing without shared heaps.
   int pool_on_demand;        // 1 on Series X, 0 on Series S: the unused part of the game's streaming pool

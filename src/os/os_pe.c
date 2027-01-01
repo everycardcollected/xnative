@@ -116,13 +116,19 @@ OsErr osGuestRead(const OsMemOps *o, uint64_t va, void *to, uint64_t n, OsDiag *
   memcpy(to, p, n); o->hostEnd(o->ctx, va, n);
   return OS_OK;
 }
+OsErr osGuestWriteSpan(const OsMemOps *o, uint64_t va, const void *from, uint64_t n, OsDiag *d) {
+  uint64_t bad = va;
+  void *p = o->hostBegin(o->ctx, va, n, OS_W, &bad);
+  if (!p) return osFail(d, OS_E_MEM, bad, 0, "cannot write %llu bytes at 0x%llx (bad 0x%llx)", LL(n), LL(va), LL(bad));
+  if (from) memcpy(p, from, n); else memset(p, 0, n);
+  o->hostEnd(o->ctx, va, n);
+  return OS_OK;
+}
 OsErr osGuestWrite(const OsMemOps *o, uint64_t va, const void *from, uint64_t n, OsDiag *d) {
   for (uint64_t k = 0; k < n; k += CHUNK) { // short brackets
-    uint64_t m = n - k < CHUNK ? n - k : CHUNK, bad = va + k;
-    void *p = o->hostBegin(o->ctx, va + k, m, OS_W, &bad);
-    if (!p) return osFail(d, OS_E_MEM, bad, 0, "cannot write %llu bytes at 0x%llx (bad 0x%llx)", LL(m), LL(va + k), LL(bad));
-    if (from) memcpy(p, (const uint8_t *)from + k, m); else memset(p, 0, m);
-    o->hostEnd(o->ctx, va + k, m);
+    uint64_t m = n - k < CHUNK ? n - k : CHUNK;
+    OsErr e = osGuestWriteSpan(o, va + k, from ? (const uint8_t *)from + k : NULL, m, d);
+    if (e) return e;
   }
   return OS_OK;
 }

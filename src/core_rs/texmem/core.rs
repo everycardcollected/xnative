@@ -90,8 +90,6 @@ impl Shape {
 pub enum Writer {
     /// The CPU, after which the part is writable without a fault: it is no longer armed.
     Cpu,
-    /// One store carried out on the CPU's behalf; the part stays protected.
-    ByHand,
     /// A GPU write by address.
     Raw,
     /// A GPU write into a surface the old code owns. The newest bytes are in that surface, not in guest memory.
@@ -245,12 +243,6 @@ impl<K> Rec<K> {
         if mips != 0 { self.idle.push((mips, at)); }
     }
     fn not_idle(&mut self, mips: u16) { self.idle.retain_mut(|x| { x.0 &= !mips; x.0 != 0 }); }
-    /// The queue position after the last work that may use the part; u64::MAX while it is in use.
-    fn last_use(&self, part: usize) -> u64 {
-        let mips = self.shape.part_mips[part];
-        if mips & self.hold_mips != 0 || self.live() && mips & self.want != 0 { return u64::MAX; }
-        [(self.want, self.gone_at), (self.old_want, self.old_at)].iter().chain(&self.idle).filter(|x| mips & x.0 != 0).map(|x| x.1).max().unwrap_or(0)
-    }
     /// `mips` come into use behind `edits` page edits. 0: nobody knows.
     fn used_since(&mut self, mips: u16, edits: u64) {
         self.since.retain_mut(|x| { x.0 &= !mips; x.0 != 0 });
@@ -1338,12 +1330,13 @@ impl<K: PartialEq> TexMem<K> {
     /// has said so before. A part of a `by_level` copy that nothing else was ever planned for is one that lacks everything again (`due`); the rest is
     /// counted, for other copies only with `count_levels`. (texture, whether it is named and wants them, whether they pass for converted here, whether nothing was ever converted there).
     pub fn left_out(&mut self, handle: u32, va: u64, bytes: u64) -> Option<(u32, bool, bool, bool)> {
+        if bytes == 0 { return None; }
         let id = self.by_handle(handle)?;
         let r = self.recs[*self.slot_of.get(&id)? as usize].as_mut()?;
         if self.levels.is_none() && !r.by_level { return None; }
         let base = r.shape.va / GRANULE * GRANULE;
         let (mut named, mut wrong, mut never) = (false, false, false);
-        for i in (va.max(base) - base) / PART..=(va + bytes - 1).checked_sub(base)? / PART {
+        for i in (va.max(base) - base) / PART..=va.checked_add(bytes - 1)?.checked_sub(base)? / PART {
             let i = i as usize;
             if i >= r.made.len() { break; }
             let wants = r.live() && r.shape.part_mips[i] & r.want != 0;
@@ -1393,7 +1386,6 @@ impl<K: PartialEq> TexMem<K> {
     }
     pub fn queue_len(&self) -> usize { self.dirty.len() }
     pub fn holds(&self, id: u32) -> bool { self.rec(id).is_some_and(|r| r.held == Held::Storage) }
-    pub fn named(&self, id: u32) -> bool { self.rec(id).is_some_and(|r| r.live()) }
     pub fn place(&self, id: u32) -> Option<(u64, u64)> { self.rec(id).map(|r| (r.shape.va, r.shape.bytes)) }
     pub fn handle(&self, id: u32) -> Option<u32> { self.rec(id).map(|r| r.handle) }
     /// (id, handle, holds storage, named, bytes) of every record.
@@ -1409,8 +1401,6 @@ impl<K: PartialEq> TexMem<K> {
             f(Claim { va: r.shape.va, lo, hi, page: r.maps[i / PARTS], part: (i % PARTS) as u32, index: i as u32, ver });
         }
     }
-    /// A stamp, never 0, of what part `index` of `id` was made from, if the copy is up to date there: the page's version, and
-    /// how often the address got another page. (A page can go and come back at the same version.)
     /// The part at byte `lo` has nothing now. Asked when a drop that was queued earlier runs: a page edit that ran before it
     /// may have made the part again, and then its storage stays.
     pub fn given_back(&self, id: u32, lo: u64) -> bool {
@@ -1418,11 +1408,7 @@ impl<K: PartialEq> TexMem<K> {
         let i = ((r.shape.va % GRANULE + lo) / PART) as usize;
         r.made.get(i).is_some_and(|m| !m.held())
     }
-    /// See `Rec::last_use`; `lo` as in `given_back`. A host may ask it for a part that just lost its page, to give the tile
-    /// back before all queued work has ended.
-    pub fn last_use(&self, id: u32, lo: u64) -> u64 {
-        self.rec(id).map_or(0, |r| r.last_use(((r.shape.va % GRANULE + lo) / PART) as usize))
-    }
+    /// A current copy has a nonzero stamp combining the page version and the number of mapping changes.
     pub fn claim_ver(&self, id: u32, index: u32) -> Option<u64> {
         let (r, i) = (self.rec(id)?, index as usize);
         let page = *r.maps.get(i / PARTS)?;

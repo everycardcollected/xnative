@@ -378,7 +378,7 @@ static const struct { const char *in, *name, *from, *to; } mutants[] = {
   {"mem", "nullhook", ".ok = !o->hook ? 1 : o->touch", ".ok = o->touch"},
   {"mem", "bracket", "inUse(m, p, parts, 1, t0, &until, &ns) : 0;", "0 * inUse(m, p, parts, 1, t0, &until, &ns) : 0;"},
   {"guard", "ownbracket", "abort();", ""},
-  {"mem", "manyarms", "(void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT); gn = 0;\n      waitHoldFor", "gn = 0;\n      waitHoldFor"},
+  {"mem", "manyarms", "(void)memRunsFlush(gb, gn, applyOut, m); gn = 0;\n      waitHoldFor", "gn = 0;\n      waitHoldFor"},
   {"mem", "duringhook", "m->rev[p * 4ull + k]++; // an answer", "{} // an answer"},
   {"mem", "duringhook", "m->rev[p * 4ull + k] == revs[k]) __atomic_and_fetch(&m->guard", "revs) __atomic_and_fetch(&m->guard"},
   {"mem", "both", ".ok = !o->hook ? 1 : o->touch", ".ok = !o->touch ? 1 : o->touch"},                                                // the old hook hears what is not its own

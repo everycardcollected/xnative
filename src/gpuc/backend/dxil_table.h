@@ -206,13 +206,13 @@ static int dxTableLeaks(const DxTables *t, uint32_t join) {
   return 0;
 }
 
-static int dxTableTake(DxTables *t, uint32_t head, uint32_t join, uint32_t gone, char no[96]) {
+static void dxTableTake(DxTables *t, uint32_t head, uint32_t join, uint32_t gone) {
   V2Func *fn = &t->fn; V2Block *jb = &fn->blocks[join], *hb = &fn->blocks[head];
   uint32_t row = t->nval, live = 0, lo = 0, hi = 0;
   for (uint32_t k = 0; k < jb->nphi; k++) live += !(fn->insts[jb->phis[k]].flags & V2_F_DEAD) && fn->use_cnt[fn->insts[jb->phis[k]].dst];
-  if (!live) { snprintf(no, 96, "nothing comes out"); return 0; }
+  if (!live) return;
   void *more = realloc(t->val, (size_t)(row + live) * sizeof *t->val);
-  if (!more) return 0;
+  if (!more) return;
   t->val = more;
   V2Val x = V2_VAL_NONE;
   for (unsigned c = 0; c < 4u && x == V2_VAL_NONE; c++) {
@@ -221,22 +221,22 @@ static int dxTableTake(DxTables *t, uint32_t head, uint32_t join, uint32_t gone,
     if (v == V2_VAL_NONE) break;
     const uint8_t ty = fn->insts[fn->def_inst[v]].type;
     const DxRange r = dxRange(fn, v);
-    if (r.hi >= (uint32_t)DX_TABLE_X || (ty != V2_T_U32 && ty != V2_T_I32)) { snprintf(no, 96, "number up to %u", r.hi); continue; }
+    if (r.hi >= (uint32_t)DX_TABLE_X || (ty != V2_T_U32 && ty != V2_T_I32)) continue;
     t->x = v; lo = r.lo; hi = r.hi; x = v;
     for (uint32_t n = lo; n <= hi && x != V2_VAL_NONE; n++) {
       t->now++; t->xv = n;
       const uint32_t from = dxTableWalk(t, head, join);
-      if (from == UINT32_MAX) { snprintf(no, 96, "way not known for %u", n); x = V2_VAL_NONE; break; }
+      if (from == UINT32_MAX) { x = V2_VAL_NONE; break; }
       for (uint32_t k = 0, q = 0; k < jb->nphi; k++) {
         const V2Inst *ph = &fn->insts[jb->phis[k]]; uint32_t out = 0; int ok = 0;
         if ((ph->flags & V2_F_DEAD) || !fn->use_cnt[ph->dst]) continue;
         for (uint32_t j = 0; j < ph->nargs; j++) if (fn->phi_blks[ph->arg_off + j] == from) ok = dxTableVal(t, fn->args[ph->arg_off + j], 0, &out);
-        if (!ok) { snprintf(no, 96, "value %u not known for %u", ph->dst, n); x = V2_VAL_NONE; break; }
+        if (!ok) { x = V2_VAL_NONE; break; }
         t->val[row + q++][n] = out;
       }
     }
   }
-  if (x == V2_VAL_NONE) return 0;
+  if (x == V2_VAL_NONE) return;
   for (uint32_t q = 0; q < live; q++) for (uint32_t n = 0; n < (uint32_t)DX_TABLE_X; n++) if (n < lo || n > hi) t->val[row + q][n] = t->val[row + q][lo];   // never asked for
 
   // The join's values are now instructions of its own that read x; `args` has room for one operand each, the block's list is written anew.
@@ -263,7 +263,6 @@ static int dxTableTake(DxTables *t, uint32_t head, uint32_t join, uint32_t gone,
   }
   fn->nrpo = w; t->taken++; t->blocks += gone;
   v2ComputeUseCounts(fn);
-  return 1;
 }
 
 static void *dxTableMem(DxTables *t, size_t size) {   // lives as long as the copy
@@ -538,20 +537,16 @@ static DxTables *dxTables(const V2Func *was, const uint8_t *keep) {
   if (fn->val_bdd) memcpy(fn->val_bdd, was->val_bdd, (size_t)was->nval * sizeof *fn->val_bdd);
   if (fn->val_prov) memcpy(fn->val_prov, was->val_prov, (size_t)was->nval * sizeof *fn->val_prov);
   v2ComputeUseCounts(fn);
-  const int tell = getenv("XNATIVE_TABLE_TELL") != NULL;
   for (uint32_t r = 0; r < fn->nrpo; r++) {   // outer stretches come before those inside them
     const uint32_t head = fn->rpo[r]; const V2Block *bk = &fn->blocks[head];
     if (bk->nsucc != 2u || bk->ipdom < 0 || (uint32_t)bk->ipdom >= fn->nblock || !bk->ninst || !fn->blocks[bk->ipdom].reachable || fn->blocks[bk->ipdom].header || fn->blocks[bk->ipdom].rpo <= bk->rpo) continue;
     const V2Inst *br = &fn->insts[bk->insts[bk->ninst - 1u]];
     const uint32_t join = (uint32_t)bk->ipdom, n = br->kind == V2_OP_BRANCH && br->nargs ? dxTableStretch(t, head, join) : 0;
     if (n < (uint32_t)DX_TABLE_STEPS) continue;
-    char no[96] = "read from behind";
-    const int took = !dxTableLeaks(t, join) && dxTableTake(t, head, join, n, no);
-    if (tell) fprintf(stderr, "[TABLE] blocks %u to %u, %u between: %s\n", head, join, n, took ? "a table" : no);
+    if (!dxTableLeaks(t, join)) dxTableTake(t, head, join, n);
   }
   if (!t->taken) return NULL;
   if (!dxTableStraight(t)) return NULL;
-  if (tell) fprintf(stderr, "[TABLE] past %u joins\n", t->past);
   DxTables *out = t; t = NULL;
   return out;
 }

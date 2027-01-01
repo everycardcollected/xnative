@@ -53,7 +53,7 @@ pub enum PartState { None = 0, Both = 1, Cpu = 2, Gpu = 3, Stale = 4, Meta = 5 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum SettleWhen { Sync = 0, End = 1, Map = 2 }
+pub enum SettleWhen { Sync = 0, Map = 2 }
 
 /// How a storage's texture relates to guest memory.
 /// - `PrivateTwin`: a separate Metal texture. The part states say which side is newer, conversion jobs move the bytes.
@@ -592,7 +592,7 @@ pub struct Coherence {
 /// How many removed layouts `readd_recent` remembers.
 pub const READD_RECENT_CAP: usize = 65536;
 
-/// Key of a layout for `readd_recent`: every field `CohLayout::same` compares, mixed.
+/// The reuse key also distinguishes formats and plane and metadata ranges.
 fn readd_key(l: &CohLayout) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for v in [
@@ -671,10 +671,6 @@ impl Coherence {
         }
     }
 
-    /// Explicit GPU write tracking is always on; the setter remains for the C interface and the tests.
-    #[inline]
-    pub fn set_explicit_write(&mut self, _enable: bool) {}
-
     #[inline] pub fn set_outside_data(&mut self, on: bool) { self.outside_data = on; }
     /// Whether any storage is retired; the C interface then passes its filter for rowless storages to `sync_begin`.
     #[inline] pub fn has_cpu_taken(&self) -> bool { !self.cpu_taken_stors.is_empty() }
@@ -708,7 +704,6 @@ impl Coherence {
     #[inline] pub fn stor_handles(&self, sid: StorId) -> Option<(u32, u32)> { self.stor(sid).map(|s| (s.handle, s.stencil)) }
     #[inline] pub fn stor_va(&self, sid: StorId) -> u64 { self.stor(sid).map(|s| s.layout.va).unwrap_or(0) }
     #[inline] pub fn stor_tex_ids(&self, sid: StorId) -> Option<&[u32]> { self.stor(sid).map(|s| s.tex_ids.as_slice()) }
-    #[inline] pub fn stor_is_writable(&self, sid: StorId) -> bool { self.stor(sid).map(|s| s.writable).unwrap_or(false) }
 
     fn alloc_stor_id(&mut self) -> StorId {
         if let Some(i) = self.free_stors.pop() {
@@ -1039,7 +1034,6 @@ impl Coherence {
         changes: &mut Vec<CohChange>,
         marks: &mut Vec<CohMark>,
     ) {
-        if when == SettleWhen::End { return; }
         let (page, handle, stencil, span_lo, span_hi) = match self.stor(sid) {
             Some(st) if (si as usize) < st.slots.len() => {
                 let sl = &st.slots[si as usize];
@@ -1152,7 +1146,6 @@ impl Coherence {
                 SettleWhen::Sync if stamp == 0 => 4,
                 SettleWhen::Sync => 2,
                 SettleWhen::Map => 11,
-                SettleWhen::End => 6,
             };
             self.set_part_state_why(sid, si as usize, p, PartState::Both, why);
             self.want_mark(Some(pg), p, marks);
@@ -1466,12 +1459,10 @@ impl Coherence {
         self.update_sync_dirty();
     }
 
-    /// Exec retired every ticket <= `ticket`; tickets end in order. Err: an old or repeated report.
-    pub fn ended_check(&mut self, ticket: u64, has_rest: bool) -> Result<bool, ()> {
-        let rest = ticket == self.ended && has_rest;
-        if ticket <= self.ended && !rest { return Err(()); }
+    pub fn ended_check(&mut self, ticket: u64) -> Result<(), ()> {
+        if ticket <= self.ended { return Err(()); }
         self.ended = ticket;
-        Ok(rest)
+        Ok(())
     }
 
     pub fn take_ready_gone(&mut self) -> Vec<CohGone> {
@@ -1486,8 +1477,6 @@ impl Coherence {
         }
         out
     }
-
-    pub fn has_dead(&self) -> bool { !self.dead.is_empty() }
 
     pub fn reap_dead(&mut self) -> Vec<StorId> {
         if !self.dead.iter().any(|&sid| self.stor(sid).is_some_and(|st| st.told && st.pins == 0 && st.queued == 0)) {
@@ -1529,7 +1518,7 @@ impl Coherence {
     #[allow(clippy::too_many_arguments)]
     pub fn touch_begin_page_ex(
         &mut self, page: u32, part: usize, is_write: bool, first_iter: bool, by_hand_skip: bool,
-        fva: u64, fbytes: u32, allow_by_hand: bool, _has_wait_ticket: bool, coalesce: bool,
+        fva: u64, fbytes: u32, allow_by_hand: bool, coalesce: bool,
         part_bytes: Option<&[u8; 16384]>, page_bytes: Option<&[u8; 65536]>,
     ) -> TouchBeginResult {
         let eff_part_bytes = part_bytes.or_else(|| {
@@ -3415,13 +3404,7 @@ impl Coherence {
     /// A writer of texture `id` has completed (tag 3, from the ticket's own dirty UAV rows), so all it wrote is in
     /// memory. A SharedLinear storage then needs no export and no protection: only the write generation moves, the
     /// producer stamp stays, and aliases become `Stale`. False, and nothing done, for any other storage.
-    pub fn gpu_wrote_done_sl(&mut self, id: u32, epoch: u64) -> bool {
-        self.gpu_wrote_done_sl_ex(id, epoch, false, &mut Vec::new())
-    }
-
-    /// As `gpu_wrote_done_sl`. `failed`: the writing ticket failed or was recovered, so its bytes are uncertain. The storage is marked
-    /// `sl_failed`, which the next fault reports, and poisoned, so its next readback waits for everything.
-    ///
+    /// A failed writer poisons the next readback and the next fault reports the failure.
     /// Without `sl_direct_read` the writer also settles the storage's `Gpu` parts back to `Both` (MEM_R marks in `marks`) if no newer write
     /// is pending (not poisoned, `rb_epoch <= epoch`). Otherwise only a fault would settle them, and every read would fault and wait. No
     /// bytes can be lost: completed writes of a SharedLinear storage are guest memory.
@@ -3494,7 +3477,7 @@ impl Coherence {
             if sl { st.sl_failed = true; } else { flipped += 1; }
             n += 1;
         }
-        if n != 0 { self.sl_stats[SL_FAILED] += 1; }
+        if n > flipped { self.sl_stats[SL_FAILED] += 1; }
         if flipped != 0 { self.sl_stats[SL_FAILED] += u64::from(flipped); }
         n
     }

@@ -73,7 +73,7 @@ static int log_count(const LogCap *c, const char *needle) {
 
 static char g_tmp[256];
 static void tmp_init(void) {
-  snprintf(g_tmp, sizeof g_tmp, "/tmp/kidmode_test.XXXXXX");
+  snprintf(g_tmp, sizeof g_tmp, XN_TEST_TMP "/kidmode_test.XXXXXX");
   if (!mkdtemp(g_tmp)) {
     perror("mkdtemp");
     exit(2);
@@ -237,8 +237,6 @@ static void t1_vectors(const char *path) {
   CHECKF(pass == n, "%d/%d vectors pass", pass, n);
   printf("T1  vectors: %d/%d pass\n", pass, n);
 }
-
-// T2-T7 text
 
 static void t2_markup(void) {
   KidConfig c = base_cfg(NULL);
@@ -586,8 +584,6 @@ static void t8_loader(void) {
   }
   printf("T8  .bin loader (%zu-byte fuzz)\n", n);
 }
-
-// T9-T12 audio
 
 enum { RATE = 48000 };
 
@@ -1066,8 +1062,6 @@ static void t17_a2_crowd(void) {
            nsp, sfx_hits, sp_hits, sp_second, st.a2, st.a2_skipped);
   }
 }
-
-// T18-T22 the filter over the final mix
 
 // Drives kid_mode_mix_process over in[0..n) (ch interleaved) in blocks of `blk` frames, 1 block = blk/RATE s of clock
 // from T0, firing subtitle events at the given input frames (before the block containing them). out[j] is what was

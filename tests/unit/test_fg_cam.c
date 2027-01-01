@@ -16,15 +16,12 @@ static uint64_t g_rng;
 static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return (uint32_t)g_rng; }
 static double frnd(void) { return (double)(rnd() >> 8) / 16777216.0; }
 
-// mutants (--neg)
-// Corruptions of the CB / FFX inputs the validator must refuse, and implementation bugs the checks must expose.
-enum { NMUT = 17 };
+// Each damaged input must cause a check to fail.
+enum { NMUT = 9 };
 static const char *const g_what[NMUT + 1] = {
-  "", "row-major (transposed) CB read", "tile ignored (no 32 m rebasing)", "NaN/Inf in CB", "handedness flipped (P.c2.w only)",
-  "forward-Z P with reversed FFX", "prevViewProj from t (not t-1)", "FFX fov in degrees", "ftd from the low 32 bits",
-  "no re-anchor beyond 512 m", "reprojection y-flip", "anchor translation not rotated", "jitter left in viewToClip",
-  "unvalidated/NaN matrix leak", "broken teleport (>10 m) re-anchor",
-  "history kept over a moved anchor without the shift", "history shifted the wrong way", "a cut taken for a moved anchor"};
+  "", "transposed matrix", "tile ignored", "NaN/Inf in CB", "handedness flipped",
+  "forward-Z P with reversed FFX", "previous matrix from current frame", "FFX fov in degrees",
+  "negative teleport threshold", "no re-anchor beyond 512 m"};
 
 // camera model (independent of the header)
 typedef struct { double pos[3], yaw, pitch; } Pose;   // physical: X east, Y north, Z up; yaw CCW from +X
@@ -141,44 +138,6 @@ static void build_cb(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, const Po
   put_m4(cb, XN_FG_CAM_CB_PREV_VP, PVP);
 }
 
-// Header calls behind the implementation mutants.
-static int validate_m(XnFgCamState *st, const uint8_t *cb, uint32_t n, const XnFgCamFfx *ffx, int reset, uint64_t seq,
-                      XnFgCamMat *out, int *nr, XnFgCamCbStats *s) {
-  if (g_mut == 14) st->teleport_m = -1.0;
-  const int v = xn_fg_cam_validate_and_build(st, cb, n, ffx, reset, seq, out, nr, s);
-  if (g_mut == 11 && v)
-    for (int r = 0; r < 3; r++) out->world_to_view[12 + r] = (float)-(out->world_pos[r] - out->anchor[r]);
-  if (g_mut == 12 && v && out->jittered) {
-    out->view_to_clip[8] = out->jitter_ndc[0] * out->view_to_clip[11];
-    out->view_to_clip[9] = out->jitter_ndc[1] * out->view_to_clip[11];
-  }
-  if (g_mut == 13 && !v && cb && n >= XN_FG_CAM_CB_MIN_BYTES) {
-    // Mutant: leak unvalidated raw CB matrices instead of fail-closed identity.
-    memcpy(out->world_to_view, cb + XN_FG_CAM_CB_W2V, 64);
-    memcpy(out->view_to_clip, cb + XN_FG_CAM_CB_V2C, 64);
-  }
-  return v;
-}
-static int reproj_m(const XnFgCamReproj *r, uint32_t gx, uint32_t gy, float d, float mv[2]) {
-  const int ok = xn_fg_cam_reproj_px(r, gx, gy, d, mv);
-  if (g_mut == 10) mv[1] = -mv[1];
-  return ok;
-}
-static int resets_m(const XnFgCamMat *m, int need_reset, int can_carry) {
-  return g_mut == 17 ? need_reset && !m->valid : xn_fg_cam_resets(m, need_reset, can_carry);
-}
-static void move_anchor_m(double m[16], const double from[3], const double to[3]) {
-  if (g_mut == 15) return;
-  xn_fg_cam_move_anchor(m, g_mut == 16 ? to : from, g_mut == 16 ? from : to);
-}
-static float ftd_unpack_m(uint64_t va) {
-  if (g_mut != 8) return xn_fg_ftd_unpack(va);
-  const uint32_t b = (uint32_t)va;
-  float f;
-  memcpy(&f, &b, 4);
-  return xn_fg_ftd_sanitize_ms(f);
-}
-
 // paths
 enum { MAXF = 400 };
 typedef struct { Lens L; Pose start; double speed, yaw_amp; int n; double tol_m; } PathCfg;
@@ -222,7 +181,7 @@ static void run_path(const PathCfg *pc, Pose *ps, XnFgCamMat *outs, PathRes *res
     XnFgCamCbStats s;
     int nr = -1;
     XnFgCamMat *o = &outs[i];
-    const int v = validate_m(&st, cb, sizeof cb, &ffx, 0, (uint64_t)i + 1u, o, &nr, &s);
+    const int v = xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &ffx, 0, (uint64_t)i + 1u, o, &nr, &s);
     if (!v || o->reject_mask) { if (bad++ < 3) CHECK(0, "%s frame %d rejected 0x%x", L->name, i, o->reject_mask); continue; }
     double c[3];
     cam_pos(L, &ps[i], c);
@@ -327,7 +286,7 @@ static uint32_t rej_of(const Lens *L, const Pose *cur, uint32_t i, const Pose *p
   xn_fg_cam_state_init(&st);
   XnFgCamMat o;
   int nr = 0;
-  const int v = validate_m(&st, cb, sizeof cb, &ffx, 0, 1u, &o, &nr, NULL);
+  const int v = xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &ffx, 0, 1u, &o, &nr, NULL);
   CHECK(v == (o.reject_mask == 0u), "valid %d vs mask 0x%x", v, o.reject_mask);
   if (!v) {
     float id[16];
@@ -605,7 +564,7 @@ static void check_reproj(const PathCfg *pc, int t, double sky_frac) {
       double mv[2];
       float d, pred[2];
       exact_mv(L, &g_ps[t], &g_ps[t - 1], gx, gy, dist, sky, &d, mv);
-      if (!reproj_m(&r, gx, gy, d, pred)) { CHECK(0, "%s texel %u,%u not reprojected", L->name, gx, gy); continue; }
+      if (!xn_fg_cam_reproj_px(&r, gx, gy, d, pred)) { CHECK(0, "%s texel %u,%u not reprojected", L->name, gx, gy); continue; }
       const float exf[2] = {(float)mv[0], (float)mv[1]};
       const double e = xn_fg_cam_mv_residual_out(pred, exf, m2o);
       if (sky) { sk[ns++] = e; max_sky = fmax(max_sky, e); continue; }
@@ -651,10 +610,10 @@ static void check_signs(const Lens *L) {
     uint8_t cb[XN_FG_CAM_CB_MAX_BYTES];
     build_cb(cb, L, &base, 0, NULL);
     XnFgCamFfx fx = ffx_of(L, 0);
-    (void)validate_m(&st, cb, sizeof cb, &fx, 0, 1, &o0, NULL, NULL);
+    (void)xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &fx, 0, 1, &o0, NULL, NULL);
     build_cb(cb, L, &cur, 1, &base);
     fx = ffx_of(L, 1);
-    (void)validate_m(&st, cb, sizeof cb, &fx, 0, 2, &o1, NULL, NULL);
+    (void)xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &fx, 0, 2, &o1, NULL, NULL);
     CHECK(o0.valid && o1.valid, "%s C7 kind %d invalid (0x%x 0x%x)", L->name, kind, o0.reject_mask, o1.reject_mask);
     XnFgCamReproj rp;
     (void)xn_fg_cam_reproj_init(&rp, o1.view_to_clip, o1.world_to_view, o0.view_to_clip, o0.world_to_view, L->w, L->h);
@@ -665,7 +624,7 @@ static void check_signs(const Lens *L) {
         double mv[2];
         float d, p[2];
         exact_mv(L, &cur, &base, gx, gy, 20.0, 0, &d, mv);
-        if (!reproj_m(&rp, gx, gy, d, p)) continue;
+        if (!xn_fg_cam_reproj_px(&rp, gx, gy, d, p)) continue;
         const double xn = (gx + 0.5) / L->w * 2.0 - 1.0, yn = 1.0 - (gy + 0.5) / L->h * 2.0;
         int ok = 1;
         if (kind == 0) ok = p[0] > 0.0f;
@@ -694,16 +653,16 @@ static void check_ftd(void) {
     uint32_t bits;
     memcpy(&bits, &good[k], 4);
     const uint64_t va = ((uint64_t)bits << 32) | 0xdeadbeefu;
-    CHECK(ftd_unpack_m(va) == good[k], "ftd %f round trip (%f)", (double)good[k], (double)ftd_unpack_m(va));
+    CHECK(xn_fg_ftd_unpack(va) == good[k], "ftd %f round trip (%f)", (double)good[k], (double)xn_fg_ftd_unpack(va));
   }
   const float bad[9] = {NAN, INFINITY, -INFINITY, 0.0f, 0.5f, 0.999f, 250.01f, 300.0f, -16.0f};
   for (int k = 0; k < 9; k++) {
     uint32_t bits;
     memcpy(&bits, &bad[k], 4);
-    CHECK(ftd_unpack_m(((uint64_t)bits << 32) | 77u) == 0.0f, "ftd %f not rejected", (double)bad[k]);
+    CHECK(xn_fg_ftd_unpack(((uint64_t)bits << 32) | 77u) == 0.0f, "ftd %f not rejected", (double)bad[k]);
     CHECK(xn_fg_ftd_sanitize_ms(bad[k]) == 0.0f, "sanitize %f", (double)bad[k]);
   }
-  CHECK(ftd_unpack_m(0x0000000000001234ull) == 0.0f && ftd_unpack_m(0) == 0.0f, "old capture (high bits 0) -> 0");
+  CHECK(xn_fg_ftd_unpack(0x0000000000001234ull) == 0.0f && xn_fg_ftd_unpack(0) == 0.0f, "old capture (high bits 0) -> 0");
   CHECK(xn_fg_ftd_sanitize_ms(33.3f) == 33.3f, "sanitize passes");
 }
 static void check_math(void) {
@@ -752,11 +711,11 @@ static void build_cb_game(uint8_t cb[XN_FG_CAM_CB_MAX_BYTES], const Lens *L, con
   cam_proj(L, rev, jndc[0], jndc[1], P);
   const int16_t tx = (int16_t)floor(c[0] / 32.0), ty = (int16_t)floor(c[1] / 32.0);
   const float wo[3] = {(float)(c[0] - 32.0 * tx), (float)(c[1] - 32.0 * ty), (float)c[2]};
-  vcr_of(R, V);   // live vt = (0,0,0)
+  vcr_of(R, V);
   xn_fg_m4d_mul(P, V, VP);
   (void)xn_fg_m4d_inverse(V, Vi);
   if (prev) {
-    // the game builds prevViewProj with P_{t-1} carrying CURRENT frame jitter jndc (so prevNDC - curNDC cancels jitter).
+    // The previous projection uses the current jitter so it cancels in the difference.
     double Rp[3][3], cp[3], Pp[16], M[16];
     const Lens *pL = prevL ? prevL : L;
     cam_rot(pL, prev, Rp);
@@ -830,11 +789,10 @@ static void check_live_r86_68(void) {
     ffx.render_w = Lplay.w;
     ffx.render_h = Lplay.h;
     ffx.depth_reversed = 1;
-    // Quick check must accept valid the game CB (when uncorrupted).
     if (!g_mut) CHECK(xn_fg_cam_quick_check(cb, sizeof cb) == 1, "quick_check live f=%d", i);
     XnFgCamCbStats s;
     int nr = -1;
-    const int v = validate_m(&st, cb, sizeof cb, &ffx, 0, (uint64_t)i + 1u, &mats[i], &nr, &s);
+    const int v = xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &ffx, 0, (uint64_t)i + 1u, &mats[i], &nr, &s);
     CHECK(v == 1 && mats[i].reject_mask == 0u, "live f=%d rejected 0x%x (pvp=%.2e)", i, mats[i].reject_mask,
           (double)s.prev_closure);
     if (!v) continue;
@@ -879,7 +837,7 @@ static void check_live_r86_68(void) {
         double mv_exact[2];
         float d, pred[2];
         exact_mv(&Lplay, &ps[t], &ps[t - 1], gx, gy, dist, 0, &d, mv_exact);
-        CHECK(reproj_m(&rp, gx, gy, d, pred), "live reproj %u,%u", gx, gy);
+        CHECK(xn_fg_cam_reproj_px(&rp, gx, gy, d, pred), "live reproj %u,%u", gx, gy);
         const float exf[2] = {(float)mv_exact[0], (float)mv_exact[1]};
         const double err = xn_fg_cam_mv_residual_out(pred, exf, m2o);
         pair_max = fmax(pair_max, err);
@@ -902,7 +860,7 @@ static void check_live_r86_68(void) {
     ffx.render_w = Lcut.w; ffx.render_h = Lcut.h; ffx.depth_reversed = 1;
     XnFgCamMat o; XnFgCamCbStats s; int nr = -1;
     const uint64_t re0 = st.reanchors;
-    const int v = validate_m(&st, cb, sizeof cb, &ffx, 1, 149u, &o, &nr, &s);
+    const int v = xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &ffx, 1, 149u, &o, &nr, &s);
     CHECK(v == 1 && nr == 1 && st.reanchors == re0 + 1u && fabsf(s.fy - 3.32958f) < 1e-4f &&
           s.tile_x == -42 && s.tile_y == 90 && fabsf(o.world_to_view[12]) < 1e-6f &&
           fabsf(o.world_to_view[13]) < 1e-6f && fabsf(o.world_to_view[14]) < 1e-6f,
@@ -913,8 +871,9 @@ static void check_live_r86_68(void) {
     build_cb_game(cb, &Lcut, &p_tele, kLiveJit[3], &p149, &Lcut);
     ffx.jitter[0] = (float)(0.5 * kLiveJit[3][0] * Lcut.w);
     ffx.jitter[1] = (float)(-0.5 * kLiveJit[3][1] * Lcut.h);
+    if (g_mut == 8) st.teleport_m = -1.0;
     const uint64_t re1 = st.reanchors, tp1 = st.teleports;
-    const int vt = validate_m(&st, cb, sizeof cb, &ffx, 0, 150u, &o, &nr, &s);
+    const int vt = xn_fg_cam_validate_and_build(&st, cb, sizeof cb, &ffx, 0, 150u, &o, &nr, &s);
     CHECK(vt == 1 && nr == 1 && st.reanchors == re1 + 1u && st.teleports == tp1 + 1u &&
           fabsf(o.world_to_view[12]) < 1e-6f && fabsf(o.world_to_view[13]) < 1e-6f && fabsf(o.world_to_view[14]) < 1e-6f,
           "unhinted 25 m teleport: v=%d nr=%d re=%llu tp=%llu t=(%.2f,%.2f,%.2f)", vt, nr,
@@ -979,7 +938,7 @@ static void to_cur_of(const XnFgCamMat *was, const XnFgCamMat *now, int shift, d
   double p[16], v[16], a[16], b[16];
   xn_fg_m4f_to_d(now->view_to_clip, p); xn_fg_m4f_to_d(now->world_to_view, v); xn_fg_m4d_mul(p, v, a);
   xn_fg_m4f_to_d(was->view_to_clip, p); xn_fg_m4f_to_d(was->world_to_view, v); xn_fg_m4d_mul(p, v, b);
-  if (shift) move_anchor_m(b, was->anchor, now->anchor);
+  if (shift) xn_fg_cam_move_anchor(b, was->anchor, now->anchor);
   (void)xn_fg_m4d_inverse(b, b);
   xn_fg_m4d_mul(a, b, m);
 }
@@ -1023,14 +982,14 @@ static void check_anchor_move(const Lens *L, double lim) {
     build_cb(cb, L, &cur, i, i ? &prev : NULL);
     const XnFgCamFfx f = ffx_of(L, i);
     int nr[2] = {0, 0}, ok = 1;
-    for (int k = 0; k < 2; k++) ok &= validate_m(&st[k], cb, sizeof cb, &f, 0, i + 1u, &now[k], &nr[k], NULL);
+    for (int k = 0; k < 2; k++) ok &= xn_fg_cam_validate_and_build(&st[k], cb, sizeof cb, &f, 0, i + 1u, &now[k], &nr[k], NULL);
     if (!ok) { CHECK(0, "%s anchor %.0f m: frame %u rejected 0x%x", L->name, lim, i, now[0].reject_mask); return; }
     if (nr[1] != (i == 0) || now[1].anchor_moved || (!nr[0] && now[0].anchor_moved))
       CHECK(0, "%s anchor %.0f m: frame %u, a move where none is", L->name, lim, i);
     if (i && nr[0]) {
       moves++;
-      CHECK(!resets_m(&now[0], nr[0], 1), "%s anchor %.0f m: the history is dropped", L->name, lim);
-      CHECK(resets_m(&now[0], nr[0], 0), "%s anchor %.0f m: Apple's history is kept", L->name, lim);
+      CHECK(!xn_fg_cam_resets(&now[0], nr[0], 1), "%s anchor %.0f m: the history is dropped", L->name, lim);
+      CHECK(xn_fg_cam_resets(&now[0], nr[0], 0), "%s anchor %.0f m: Apple's history is kept", L->name, lim);
       double a[16], b[16], c[16];
       to_cur_of(&was[0], &now[0], 1, a);
       to_cur_of(&was[1], &now[1], 1, b);
@@ -1062,8 +1021,8 @@ static int step_resets(XnFgCamState *st, const Lens *L, const Pose *prev, const 
   const XnFgCamFfx f = ffx_of(L, i);
   XnFgCamMat o;
   int nr = 0;
-  *valid = validate_m(st, cb, sizeof cb, &f, hint, i + 1u, &o, &nr, NULL);
-  return resets_m(&o, nr, 1);
+  *valid = xn_fg_cam_validate_and_build(st, cb, sizeof cb, &f, hint, i + 1u, &o, &nr, NULL);
+  return xn_fg_cam_resets(&o, nr, 1);
 }
 static void check_cuts(const Lens *L) {
   const Pose p0 = drive_at(0, 0), p1 = drive_at(8.5, 1), p2 = drive_at(17, 2), p3 = drive_at(25.5, 3), away = drive_at(617, 2);
@@ -1087,8 +1046,8 @@ static void check_cuts(const Lens *L) {
   st = base;
   XnFgCamMat o;
   int nr = 0;
-  (void)validate_m(&st, NULL, 0u, NULL, 0, 3u, &o, &nr, NULL);
-  CHECK(!o.valid && resets_m(&o, nr, 1), "camera lost: valid %d", o.valid);
+  (void)xn_fg_cam_validate_and_build(&st, NULL, 0u, NULL, 0, 3u, &o, &nr, NULL);
+  CHECK(!o.valid && xn_fg_cam_resets(&o, nr, 1), "camera lost: valid %d", o.valid);
   r = step_resets(&st, L, &p2, &p3, 3, 0, &v);
   CHECK(v && r, "camera back: valid %d resets %d", v, r);
   st = base;

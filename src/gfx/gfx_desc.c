@@ -148,7 +148,7 @@ enum { ROW_UAV_BIT = 1u, ROW_UAV_ATOMIC = 2u, ROW_UAV_STENCIL = 4u };
 // A UAV requires write access before publication, even in a CPU heap (the
 // guest can memcpy the descriptor). On ordinary 2D color textures let
 // execTextureViewTyped decide whether the actual storage needs a format
-// reinterpretation. Keep PFV for read-through's independent uint views.
+// reinterpretation.
 // XNATIVE_MSC_STATS (any value) enables gfx-side atomic UAV diagnostics.
 static int gfxMscStats(void) {
   static int v = -1;
@@ -158,7 +158,7 @@ static int gfxMscStats(void) {
 
 static uint32_t uavUsage(const GfxDevice *d, const GfxResource *r, int atomic_tex) {
   int color2d = r->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && !r->tf.depth && !r->tf.stencil;
-  int pfv = !color2d || atomic_tex || xnReadthroughFlag();
+  int pfv = !color2d || atomic_tex;
   return 2u | (pfv ? 16u : 0u) | (atomic_tex ? 32u : 0u);
 }
 
@@ -324,7 +324,7 @@ HRESULT gfxCreateDescHeapAtVa(void *dev_ptr, const D3D12_DESCRIPTOR_HEAP_DESC *p
   return gfxObjOut(&h->o, id, out);
 }
 
-HRESULT gfxCreateDescHeap(GfxDevice *d, const D3D12_DESCRIPTOR_HEAP_DESC *p, REFIID id, void **out) {
+HRESULT gfxCreateDescHeap(void *d, const D3D12_DESCRIPTOR_HEAP_DESC *p, REFIID id, void **out) {
   return gfxCreateDescHeapAtVa(d, p, 0, id, out);
 }
 

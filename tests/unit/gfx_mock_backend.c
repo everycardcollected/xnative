@@ -272,9 +272,6 @@ uint32_t texSync(Tex *t, GpuConvertJob *j, uint32_t max) {
 }
 void texHanded(Tex *t) { if (!t->unhanded) bad("texHanded without texSync"); t->unhanded = 0; }
 uint32_t texEnded(Tex *t, uint64_t ticket, GpuConvertJob *j, uint32_t max) { return 0; }
-uint32_t texEndedEmit(Tex *t, uint64_t ticket, void (*emit)(void *, const ExecConvert *, uint32_t), void *ctx) {
-  (void)t; (void)ticket; (void)emit; (void)ctx; return 0;
-}
 MockWrote mock_wrote[64]; uint32_t mock_nwrote;   // the last marks, in order
 void texGpuWroteArea(Tex *t, TexId i, const struct XnCohArea *a, uint8_t tag, uint64_t stamp) {
   (void)stamp;
@@ -288,7 +285,6 @@ void texUndrawnFrame(Tex *t, uint64_t frame, struct XnCohUndrawn *out) { (void)t
 // Conversion coalescing off in the mock.
 void texSetConvCoalesce(Tex *t, uint32_t f) { (void)t; (void)f; }
 void texConvNote(Tex *t, TexConvSrc src, const GpuConvertJob *jobs, uint32_t n) { (void)t; (void)src; (void)jobs; (void)n; }
-void texSetWaitTicket(Tex *t, void (*wait_ticket)(void *ctx, uint64_t ticket), void *ctx) { (void)t; (void)wait_ticket; (void)ctx; }
 void texSetExplicitWrite(Tex *t, int enable) { (void)t; (void)enable; }
 uint32_t execDrainUavDirty(Exec *e, uint32_t *rows, uint32_t max) { (void)e; (void)rows; (void)max; return 0; }
 void texActivate(Tex *t, TexId i) { if (i >= NTEX || !t->t[i].live) bad("texActivate: dead id"); }
@@ -410,10 +406,6 @@ void execTextureTellPlace(Exec *e, ExecHandle h) { (void)e; (void)h; }
 void execTextureFirst(Exec *e, ExecHandle h, uint32_t first, int raise) { (void)e; (void)h; (void)first; (void)raise; }
 void execPlacesLook(Exec *e) { (void)e; }
 int execStorageRelease(Exec *e, ExecHandle h) { (void)e; (void)h; return 0; }
-ExecHandle execTexturePlaced(Exec *e, const ExecTextureDesc *d, uint64_t va, uint64_t guest_bytes, uint32_t d3d_flags) {
-  (void)va; (void)guest_bytes; (void)d3d_flags;
-  return execTexture(e, d);
-}
 int execTextureIsLazy(ExecHandle h) { (void)h; return 0; }
 ExecHandle execTextureViewTyped(Exec *e, ExecHandle of, uint32_t f, uint32_t type, uint32_t l, uint32_t nl, uint32_t s, uint32_t ns) {
   ExecHandle h = execTextureView(e, of, f, l, nl, s, ns);
@@ -1010,9 +1002,6 @@ uint32_t execTextureShows(ExecHandle h, uint32_t level) { (void)h; (void)level; 
 void execLeftBoundAdd(Exec *e, const ExecConvert *j, uint64_t va, uint64_t bytes) { (void)e; (void)j; (void)va; (void)bytes; }
 int execGoneMadeByEdit(const Exec *e) { (void)e; return 0; }
 
-// AS_CHECK (src/exec/exec_as_check.inc) is off here: gfx_queue.c only names these.
-uint32_t g_xn_as_check;
-void execAsHomeNote(const XnAsHomeJob *j, uint32_t n) { (void)j; (void)n; }
 // gfx_pso.c asks these two of the parts these tests leave out. Weak: a test that links the real ones keeps them.
 __attribute__((weak)) uint32_t execNbLearnInto(const char *path) { (void)path; return 0u; }
 __attribute__((weak)) int shaderReadsFormats(const uint8_t *code, size_t len) { (void)code; (void)len; return 0; }

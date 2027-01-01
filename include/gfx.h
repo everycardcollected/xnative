@@ -10,7 +10,7 @@
 
 // ---- root-argument binding map: where each dword of a stage's user words comes from ----
 enum { GFX_SRC_ZERO, GFX_SRC_CONST, GFX_SRC_VA_LO, GFX_SRC_VA_HI, GFX_SRC_TABLE,
-       GFX_SRC_VIEW_HI, GFX_SRC_SAMPLER_HI, GFX_SRC_VB_LO, GFX_SRC_VB_HI };
+       GFX_SRC_VIEW_LO, GFX_SRC_SAMPLER_LO, GFX_SRC_VB_LO, GFX_SRC_VB_HI };
 enum { GFX_MAX_USER = 128, GFX_MAX_PARAMS = 64, GFX_MAX_CONSTS = 64, GFX_MAX_ELEMENTS = 32 };
 typedef struct { uint8_t src, param; uint16_t index; } GfxBindWord;
 typedef struct { uint32_t n; GfxBindWord w[GFX_MAX_USER]; } GfxBindMap;

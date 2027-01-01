@@ -183,7 +183,6 @@ static void perm4(comp *c, int d, int a, int b, const uint8_t ix[4]) {
     int base = ma >= mb ? a : b, off = ma >= mb ? 0 : 4;
     ms = ma >= mb ? ma : mb;
     int t = (d != a && d != b) || (d == base && 4 - ms == 1) ? d : nvt(c);
-    if (d == base) { /* in-place ins only safe if inserted source is not d's overwritten lanes: single ins */ }
     if (ms >= 1) { if (t != base) EM(V_MOV(t, base)); }
     else { off = 100; EM(v_dup(2, t, k[0] >= 4 ? b : a, k[0] & 3)); }
     for (int i = off == 100 ? 1 : 0; i < 4; i++)
@@ -430,7 +429,6 @@ static void shift_imm_lane(comp *c, const x86_insn *in, int d, int s) {
     EM(kind == 0 ? v_shl(es, d, s, n) : kind == 1 ? v_ushr(es, d, s, n) : v_sshr(es, d, s, n));
 }
 static void shift_count_prep(comp *c, const x86_insn *in, int t, int cnt) {
-    int es = in->op == X_PSLLW || in->op == X_PSRLW || in->op == X_PSRAW ? 1 : in->op == X_PSLLQ || in->op == X_PSRLQ ? 3 : 2;
     bool right = !(in->op == X_PSLLW || in->op == X_PSLLD || in->op == X_PSLLQ);
     EM(v2(0x7EA14800u, t, cnt)); EM(v2(0x7E614800u, t, t)); EM(v2(0x7E214800u, t, t)); /* uqxtn s<-d, h<-s, b<-h : saturate to 255 */
     int u = nvt(c);
@@ -438,7 +436,6 @@ static void shift_count_prep(comp *c, const x86_insn *in, int t, int cnt) {
     EM(v3(0x2E206C00u, t, t, u));                /* umin */
     if (right) EM(v2(0x2E20B800u, t, t));        /* neg.8b */
     EM(v_dup(0, t, t, 0));
-    (void)es;
 }
 static bool lower_shift_v(comp *c, const x86_insn *in) {
     int d = in->o[0].reg, a = in->o[1].reg;
@@ -474,7 +471,6 @@ static bool lower_pmov(comp *c, const x86_insn *in) {
     if (!y) done(c, in, d);
     return true;
 }
-static void mov_hi_all(comp *c, int d, int lo) { hi_put(c, d, lo); }
 
 /* convert packed PS/PD <-> DQ */
 static bool lower_cvt_v(comp *c, const x86_insn *in) {
@@ -528,12 +524,11 @@ static uint32_t frint_v(unsigned imm) {
     return e[imm & 3];
 }
 /* one-source scalar op writing lane0 and merging upper from o[1]; enc reads S/D from lane 0 */
-static void scalar1(comp *c, const x86_insn *in, uint32_t enc, int es) {
+static void scalar1(comp *c, const x86_insn *in, uint32_t enc) {
     int d = in->o[0].reg, a = in->vex ? in->o[1].reg : d, b = vs(c, in, 2);
     if (d == a) { EM(v2(enc, d, b)); }           /* NEP: upper bits come from Vd */
     else if (d != b) { EM(V_MOV(d, a)); EM(v2(enc, d, b)); }
     else { int t = nvt(c); EM(V_MOV(t, a)); EM(v2(enc, t, b)); EM(V_MOV(d, t)); }
-    (void)es;
     done(c, in, d);
 }
 
@@ -640,14 +635,14 @@ bool lower_vec(comp *c, const x86_insn *in) {
         if (lanes == 2) a_rrr_sh(A, I_ORR, 0, H(d), 11, 10, SH_LSL, es == 2 ? 4 : 2); else a_mov(A, 0, H(d), 11);
         return !c->bad;
     }
-    case X_SQRTSS: scalar1(c, in, 0x1E21C000u, 2); return !c->bad;
-    case X_SQRTSD: scalar1(c, in, 0x1E61C000u, 3); return !c->bad;
-    case X_RCPSS: scalar1(c, in, 0x5EA1D800u, 2); return !c->bad;
-    case X_RSQRTSS: scalar1(c, in, 0x7EA1D800u, 2); return !c->bad;
-    case X_CVTSS2SD: scalar1(c, in, 0x1E22C000u, 3); return !c->bad;
-    case X_CVTSD2SS: scalar1(c, in, 0x1E624000u, 2); return !c->bad;
-    case X_ROUNDSS: scalar1(c, in, frint_s((unsigned)in->imm), 2); return !c->bad;
-    case X_ROUNDSD: scalar1(c, in, frint_s((unsigned)in->imm) | 1u << 22, 3); return !c->bad;
+    case X_SQRTSS: scalar1(c, in, 0x1E21C000u); return !c->bad;
+    case X_SQRTSD: scalar1(c, in, 0x1E61C000u); return !c->bad;
+    case X_RCPSS: scalar1(c, in, 0x5EA1D800u); return !c->bad;
+    case X_RSQRTSS: scalar1(c, in, 0x7EA1D800u); return !c->bad;
+    case X_CVTSS2SD: scalar1(c, in, 0x1E22C000u); return !c->bad;
+    case X_CVTSD2SS: scalar1(c, in, 0x1E624000u); return !c->bad;
+    case X_ROUNDSS: scalar1(c, in, frint_s((unsigned)in->imm)); return !c->bad;
+    case X_ROUNDSD: scalar1(c, in, frint_s((unsigned)in->imm) | 1u << 22); return !c->bad;
     case X_ROUNDPS: case X_ROUNDPD: {
         vrow rr = { K_2, frint_v((unsigned)in->imm) | (in->op == X_ROUNDPD ? 1u << 22 : 0), 0 };
         return lower_packed(c, in, &rr) && !c->bad;
@@ -786,10 +781,10 @@ bool lower_vec(comp *c, const x86_insn *in) {
             if (mem_ordered(c)) { load_int(c, in, 1 << es, 10); EM(v_dup_g(es, d, 10)); }
             else { int e = addr_ea(c, in); EM(0x4D40C000u | (uint32_t)es << 10 | (uint32_t)(e << 5 | d)); } /* LD1R */
         } else EM(v_dup(es, d, a, 0));
-        if (y) mov_hi_all(c, d, d); else done(c, in, d);
+        if (y) hi_put(c, d, d); else done(c, in, d);
         return !c->bad;
     }
-    case X_VBROADCASTF128: case X_VBROADCASTI128: load_v(c, in, 16, d); mov_hi_all(c, d, d); return !c->bad;
+    case X_VBROADCASTF128: case X_VBROADCASTI128: load_v(c, in, 16, d); hi_put(c, d, d); return !c->bad;
     case X_VINSERTF128: case X_VINSERTI128: {
         int b;
         if (in->o[2].kind == O_MEM) { b = nvt(c); load_v(c, in, 16, b); } else b = in->o[2].reg;
@@ -843,7 +838,6 @@ bool lower_vec(comp *c, const x86_insn *in) {
         if (a >= HI_PINNED) a_ldst_q(A, 16, true, ih, R_CTX, hi_off(a), 17);
         for (int lane = 0; lane < 2; lane++) {
             int ix = lane ? ih : a, o = lane && d >= HI_PINNED ? w : lane ? 16 + d : d;
-            if (!lane && d == ih) return false;
             EM(0x4F0004E0u | (uint32_t)k);                 /* movi k.4s,#7 */
             EM(V_AND(k, k, ix));
             EM(v_shl(2, k, k, 2));                         /* byte offset */

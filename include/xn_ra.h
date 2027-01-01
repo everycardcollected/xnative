@@ -16,20 +16,9 @@ enum {
   XN_RA_OK                  =  0,
   XN_RA_ERR_NULL            = -1,
   XN_RA_ERR_INVALID_TEX     = -2,
-  XN_RA_ERR_INVALID_VIEW    = -3,
   XN_RA_ERR_INVALID_ROW     = -4,
   XN_RA_ERR_RETIRING        = -5,
   XN_RA_ERR_ROW_FULL        = -6,
-  XN_RA_ERR_NON_MONOTONIC   = -7,
-  XN_RA_ERR_INVALID_PART    = -8,
-  XN_RA_ERR_NOT_RESIDENT    = -9,
-  XN_RA_ERR_METADATA_ACCESS = -10,
-};
-
-enum {
-  XN_RA_FAULT_PROCEED       = 0,
-  XN_RA_FAULT_WAIT_TICKET   = 1,
-  XN_RA_FAULT_WAIT_READBACK = 2,
 };
 
 enum {
@@ -43,19 +32,8 @@ enum {
 };
 
 enum {
-  XN_RA_FX_MATERIALIZE_TEX   = 1,
-  XN_RA_FX_CREATE_MTL_VIEW   = 2,
-  XN_RA_FX_COMMIT_RESIDENCY  = 3,
   XN_RA_FX_PUBLISH_ROW       = 4,
   XN_RA_FX_CLEAR_ROW         = 5,
-  XN_RA_FX_TRY_DEMATERIALIZE = 6,
-  XN_RA_FX_RETIRE_MTL_TEX    = 7,
-  XN_RA_FX_RETIRE_MTL_VIEW   = 8,
-  XN_RA_FX_CONVERT_TO_TWIN   = 9,
-  XN_RA_FX_CONVERT_TO_TITLE  = 10,
-  XN_RA_FX_MEM_MARK          = 11,
-  XN_RA_FX_WAIT_TICKET       = 12,
-  XN_RA_FX_WAIT_READBACK     = 13,
 };
 
 typedef struct XnRaPlacedKey {
@@ -88,50 +66,31 @@ typedef struct XnRaViewDesc {
 typedef struct XnRaEffect {
   uint32_t kind;
   uint32_t u32_a;
-  uint64_t op_seq;
-  uint64_t u64_a;
-  uint64_t u64_b;
-  uint64_t u64_c;
+  uint64_t _reserved[4];
   uint32_t u32_b;
-  uint32_t u32_c;
-  uint32_t u32_d;
-  uint32_t u32_e;
-  uint32_t u32_f;
-  uint16_t u16_a;
-  uint16_t u16_b;
-  uint16_t u16_c;
-  uint16_t u16_d;
-  uint8_t  u8_a;
-  uint8_t  u8_b;
-  uint8_t  _pad[2];
+  uint32_t _tail[7];
 } XnRaEffect;
 
 typedef struct XnRaOut {
   uint64_t          tex_id;
-  uint64_t          view_id;
-  uint64_t          wait_ticket;
-  uint64_t          sync_seq;
+  uint64_t          _reserved[3];
   const XnRaEffect *effects;
   void             *overflow;
   uint32_t          row_id;
   uint32_t          row_gen;
-  uint32_t          fault_outcome;
-  uint32_t          count;
+  uint32_t          _pad[2];
   uint32_t          n_effects;
   uint32_t          overflow_len;
 } XnRaOut;
 
 typedef struct XnRaStats {
   uint32_t live_surfaces;
-  uint32_t resident_surfaces;
-  uint32_t absent_surfaces;
-  uint32_t pending_surfaces;
+  uint32_t _reserved[3];
   uint32_t retiring_surfaces;
   uint32_t placed_entries;
   uint32_t live_rows;
   uint32_t _pad;
-  uint64_t committed_ticket;
-  uint64_t ended_ticket;
+  uint64_t _tail[2];
 } XnRaStats;
 
 typedef struct XnRaPtrList {
@@ -139,8 +98,7 @@ typedef struct XnRaPtrList {
   void           *overflow;
   uint32_t        count;
   uint32_t        overflow_len;
-  uint32_t        extra_a;
-  uint32_t        extra_b;
+  uint32_t        _pad[2];
 } XnRaPtrList;
 
 #ifndef __cplusplus
@@ -151,9 +109,7 @@ _Static_assert(sizeof(XnRaOut) == 72, "XnRaOut ABI mismatch");
 _Static_assert(sizeof(XnRaStats) == 48, "XnRaStats ABI mismatch");
 _Static_assert(sizeof(XnRaPtrList) == 32, "XnRaPtrList ABI mismatch");
 _Static_assert(offsetof(XnRaOut, n_effects) == 64, "XnRaOut.n_effects offset mismatch");
-_Static_assert(offsetof(XnRaEffect, op_seq) == 8, "XnRaEffect.op_seq offset mismatch");
-_Static_assert(offsetof(XnRaEffect, u64_a) == 16, "XnRaEffect.u64_a offset mismatch");
-_Static_assert(offsetof(XnRaEffect, u8_a) == 68, "XnRaEffect.u8_a offset mismatch");
+_Static_assert(offsetof(XnRaEffect, u32_b) == 40, "XnRaEffect.u32_b offset mismatch");
 #endif
 
 XnRa    *xn_ra_create(uint32_t view_rows);
@@ -162,8 +118,7 @@ void     xn_ra_out_free(XnRaOut *out);
 void     xn_ra_set_row_capacity(XnRa *ra, uint32_t view_rows);
 void     xn_ra_reset_gfx_domain(XnRa *ra, uint32_t new_view_rows);
 
-int32_t xn_ra_create_texture(XnRa *ra, const XnRaPlacedKey *key, uint8_t writable, uint8_t lazy,
-                             uint8_t undefined_contents,
+int32_t xn_ra_create_texture(XnRa *ra, const XnRaPlacedKey *key, uint8_t writable,
                              XnRaEffect *fx_buf, uint32_t fx_cap, XnRaOut *out);
 
 int32_t xn_ra_bind_view_row(XnRa *ra, uint64_t tex_id, const XnRaViewDesc *view_desc,
@@ -244,7 +199,6 @@ enum {
 
 enum {
   XN_COH_WHEN_SYNC = 0,
-  XN_COH_WHEN_END  = 1,
   XN_COH_WHEN_MAP  = 2,
 };
 
@@ -363,7 +317,6 @@ enum {
   XN_COH_DEMAT_ROWLESS        = 1,
   XN_COH_DEMAT_ALLOW_WRITTEN  = 2,
   XN_COH_DEMAT_REQUIRE_IDLE   = 4,
-  XN_COH_DEMAT_ALLOW_UAV_ROWS = 8,
 };
 
 typedef struct XnCohDematSweepCand {
@@ -480,14 +433,15 @@ void     xn_coh_confirm_marks(XnRa *ra, XnCohChange *changes_in, uint32_t n_chan
                               XnCohChange *new_ch_buf, uint32_t new_ch_cap, XnCohChangeList *out_new_ch,
                               XnCohMark *mk_buf, uint32_t mk_cap, XnCohMarkList *out_mk);
 void     xn_coh_handed_done(XnRa *ra);
-int32_t  xn_coh_ended_check(XnRa *ra, uint64_t ticket, uint8_t has_rest);
+int32_t  xn_coh_ended_check(XnRa *ra, uint64_t ticket);
 
 void     xn_coh_take_ready_gone(XnRa *ra, XnCohGone *buf, uint32_t cap, XnCohGoneList *out);
 void     xn_coh_reap_dead(XnRa *ra);
 
+// BY_HAND uses out_has_dead for stores still owed to stale textures and SHARED_WAIT uses out_ticket for the reader flag.
 int32_t  xn_coh_touch_begin_ex(XnRa *ra, uint32_t page, uint8_t part, uint8_t is_write, uint8_t first_iter,
                                uint8_t by_hand_skip, uint64_t fva, uint32_t fbytes, uint8_t allow_by_hand,
-                               uint8_t has_wait_ticket, uint8_t coalesce, const uint8_t *page_bytes,
+                               uint8_t coalesce, const uint8_t *page_bytes,
                                uint64_t *out_ticket, uint8_t *out_has_dead, uint8_t *out_grant_mask,
                                XnCohTouchItem *item_buf, uint32_t item_cap, XnCohTouchItemList *out_items,
                                uint8_t outside_data);   // 1: another owner has a texture on this part (tex.h: texSetOutside)
@@ -519,8 +473,7 @@ int32_t  xn_coh_is_shared_linear(const XnRa *ra, uint32_t tex_id);
 int32_t  xn_coh_stor_is_shared_linear(const XnRa *ra, uint32_t stor_id);
 uint32_t xn_coh_stor_handle(const XnRa *ra, uint32_t stor_id);
 uint64_t xn_coh_stor_va(const XnRa *ra, uint32_t stor_id);
-// 1 = an exact completed writer mark of a SharedLinear tex handled (no job); 0 = not SharedLinear. In fault-gated mode (XNATIVE_SL_DIRECT_READ=0)
-// `out_mk` = the marks settling its Gpu parts back to Both (memMark them under the tex lock); out_mk may be NULL only when direct reads are on.
+// SharedLinear writes need no job and leave out_mk empty with direct reads enabled (XNATIVE_SL_DIRECT_READ).
 int32_t  xn_coh_gpu_wrote_done_sl(XnRa *ra, uint32_t tex_id, uint64_t epoch, uint8_t failed,
                                   XnCohMark *mk_buf, uint32_t mk_cap, XnCohMarkList *out_mk);
 // Marks revoking MEM_R from the Gpu parts of SharedLinear storages flipped to PrivateTwin while direct reads were on. Apply under the tex lock BEFORE
@@ -685,7 +638,7 @@ enum {
   XN_BCX_BW_VIA_EXACT = 125, XN_BCX_BW_VIA_BLOCK, XN_BCX_BW_VIA_ROWS,
   // Multi-row partial jobs replaced by exact pieces, the pieces, their rect bytes (preserve saved), refusals.
   XN_BCX_MROW_JOBS = 128, XN_BCX_MROW_PIECES, XN_BCX_MROW_SAVED_BYTES, XN_BCX_MROW_REFUSED,
-  // Small-mip multi-row splits skipped (<= 8 KiB/saved job); CONV_WIDEN_LEVEL promotions refused (> 256 KiB extra).
+  // Small-mip multi-row splits skipped (<= 16 KiB/saved job); CONV_WIDEN_LEVEL promotions refused (> 256 KiB extra).
   XN_BCX_MROW_SMALL_SKIP = 132, XN_BCX_LEVEL_CAP_REFUSED = 133,
   XN_BCX_NSTATS = 136   // tex_jobs.rs BCX_NSTATS (both pinned to 136)
 };

@@ -629,8 +629,7 @@ XcapStatus xcapCompare(uint32_t cmp, uint32_t mtl_format, uint32_t tol, const vo
       uint32_t w = f.bits[c]; uint64_t x, y;
       if (f.bytes > 8) { x = field(a + t + bit / 8, 4, 0, w); y = field(b + t + bit / 8, 4, 0, w); }
       else { x = field(a + t, f.bytes, bit, w); y = field(b + t, f.bytes, bit, w); }
-      uint32_t kind = f.kind == XCAP_FMT_UNORM && c == 3 && w == 2 ? XCAP_FMT_UNORM : f.kind;
-      uint64_t k = dist(kind, w, x, y);
+      uint64_t k = dist(f.kind, w, x, y);
       if (k > d.max_dist) d.max_dist = k > 0xffffffffu ? 0xffffffffu : (uint32_t)k;
       if (k > tol) { if (!d.bad) d.first_bad = t; d.bad++; }
       bit += w;

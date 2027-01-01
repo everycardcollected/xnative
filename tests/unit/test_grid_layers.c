@@ -1,6 +1,6 @@
 // The text that spreads a widened vertex program's triangles over the layers of its pass (vertex.c gridLayersMember / gridLayersText, GPU_F_GRID_LAYERS;
 // src/exec/xn_grid_layers.inc). CPU only: no Metal device; `xcrun metal` is the offline compiler.
-// test_grid_layers [--blobs DIR] [--no-metal] [--fault N] [--keep DIR] (--keep: where the texts handed to Metal's compiler stay; else a new folder in /tmp)
+// Use --keep DIR to save the shader text passed to the compiler.
 // 1. Gate: without the flag a program's text has no layer; with it exactly two lines more (a member of Out, one statement), and without those the text is byte for byte the other
 // one. A mesh program, a program that is not widened and one that names a layer itself get nothing.
 // 2. Meaning: the statement is read from the text and worked out here for 13 triangles a volume (39 vertex numbers), 40 instances and 0, 2, 3, 8 and 16 layers, with the other bits
@@ -279,7 +279,7 @@ int main(int argc, char **argv) {
   if (g_fault < 0 || g_fault > 4) { fprintf(stderr, "--fault 1..4\n"); return 2; }
   if (g_fault) g_metal = 0;   // a planted fault is found in the text itself
   if (keep) { snprintf(g_tmp, sizeof g_tmp, "%s", keep); mkdir(g_tmp, 0755); }   // the texts and the compiler's answers stay there
-  else if (g_metal) { snprintf(g_tmp, sizeof g_tmp, "/tmp/test_grid_layers.XXXXXX"); if (!mkdtemp(g_tmp)) { perror("mkdtemp"); return 2; } }
+  else if (g_metal) { snprintf(g_tmp, sizeof g_tmp, XN_TEST_TMP "/test_grid_layers.XXXXXX"); if (!mkdtemp(g_tmp)) { perror("mkdtemp"); return 2; } }
   small_program();
   const unsigned found = blobs ? game_programs(blobs) : 0;
   printf("test_grid_layers: %d of %d checks failed%s; the game's programs: %u of 5%s; compiled by Metal: %s\n", g_fail, g_checks, g_fault ? " (planted fault: it must fail)" : "", found,

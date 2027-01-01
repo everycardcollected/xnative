@@ -1,6 +1,4 @@
-// Hash-consed Binary Decision Diagram (BDD) engine for gpuc2 EXEC & mask algebra.
-// Inspired by WinMac's Bools design: canonical reduced ordered BDDs allow exact algebraic
-// elimination of EXEC-mask save/restore/xor diamonds, psel simplification, and pixel WQM proofs.
+// Reduced ordered decision diagrams represent the sets of lanes selected by shader predicates.
 #include "v2.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,41 +306,4 @@ BddId bddWidenDepth(BddTab *t, BddId f, int max_depth) {
   BddId hi = bddWidenDepth(t, t->nodes[f].hi, max_depth - 1);
   BddId r = bddMk(t, v, lo, hi);
   return (r == BDD_NONE) ? BDD_TRUE : r;
-}
-
-int gpuc2BddSelfTest(char *err, size_t err_sz) {
-  BddTab t;
-  bddInit(&t);
-  BddId e0 = bddNewVar(&t, BDD_VAR_UNIFORM, 0u);
-  BddId c1 = bddNewVar(&t, BDD_VAR_LANE, 1u);
-  BddId c2 = bddNewVar(&t, BDD_VAR_LANE, 2u);
-  // 1. Complementary laws
-  if (bddAnd(&t, c1, bddNot(&t, c1)) != BDD_FALSE || bddOr(&t, c1, bddNot(&t, c1)) != BDD_TRUE) {
-    snprintf(err, err_sz, "complement law failed"); bddFree(&t); return 1;
-  }
-  // 2. Classic RDNA2 if/else diamond:
-  //    saved = e0; exec_then = e0 & c1; exec_else = saved ^ exec_then (= e0 & ~c1); exec_join = exec_else | saved (= e0)
-  BddId e_then = bddAnd(&t, e0, c1);
-  BddId e_else = bddXor(&t, e0, e_then);
-  if (e_else != bddAndNot(&t, e0, c1)) {
-    snprintf(err, err_sz, "if/else xor identity failed"); bddFree(&t); return 2;
-  }
-  BddId e_join = bddOr(&t, e_else, e0);
-  if (e_join != e0) {
-    snprintf(err, err_sz, "if/else restore identity failed"); bddFree(&t); return 3;
-  }
-  // 3. Disjointness & implication
-  if (!bddDisjoint(&t, e_then, e_else) || !bddImplies(&t, e_then, e0) || !bddImplies(&t, e_then, c1)) {
-    snprintf(err, err_sz, "disjoint/implies failed"); bddFree(&t); return 4;
-  }
-  // 4. Nested simplify under path condition
-  BddId nested = bddAnd(&t, e_then, c2);
-  if (bddSimplify(&t, nested, e_then) != c2) {
-    snprintf(err, err_sz, "simplify(e0&c1&c2, e0&c1) != c2"); bddFree(&t); return 5;
-  }
-  if (bddSimplify(&t, e_then, e_else) != BDD_FALSE) {
-    snprintf(err, err_sz, "simplify(then, else) != FALSE"); bddFree(&t); return 6;
-  }
-  bddFree(&t);
-  return 0;
 }

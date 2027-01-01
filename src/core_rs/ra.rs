@@ -1,61 +1,13 @@
 // The single owner of placed surfaces, descriptor rows, target pins and UAV tags. Safe Rust, no callback under a lock.
 // Coherence of texture and memory is in `coherence.rs` alone.
 
-use std::collections::{BTreeMap, HashMap};
-use std::hash::{BuildHasher, Hasher};
+use std::collections::BTreeMap;
 
+use crate::core::coh_snap::FastMap;
 use crate::core::effects::Effect;
 use crate::core::ids::{next_nonzero_gen, RowId, TexId};
 use crate::core::rows::{RowState, RowTable, RowViewKey};
 use crate::core::surface::{PlacedKey, Surface, ViewDesc, MEM_PAGE};
-
-#[derive(Default, Clone)]
-struct FastBuildHasher;
-
-struct FastHasher {
-    state: u64,
-}
-
-impl BuildHasher for FastBuildHasher {
-    type Hasher = FastHasher;
-    #[inline]
-    fn build_hasher(&self) -> Self::Hasher {
-        FastHasher { state: 0 }
-    }
-}
-
-impl Hasher for FastHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.state
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.state =
-                (self.state.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517cc1b727220a95);
-        }
-    }
-    #[inline]
-    fn write_u8(&mut self, i: u8) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u16(&mut self, i: u16) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        let x = i ^ (i >> 16);
-        self.state = (self.state.rotate_left(5) ^ x).wrapping_mul(0x517cc1b727220a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, FastBuildHasher>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RaError {
@@ -272,6 +224,8 @@ impl ResourceAuthority {
         self.current_frame = 0;
         self.reclaim_surf_cursor = 1;
         self.reclaim_row_cursor = 1;
+        self.reclaim_own_cursor = 1;
+        self.own_seq = 0;
     }
 
     #[inline]
@@ -939,6 +893,7 @@ impl ResourceAuthority {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn copy_row(&mut self, row: RowId, expected_gen: u32) -> Result<(), RaError> {
         if self.rows.add_ref(row, expected_gen) {
             Ok(())
@@ -1488,6 +1443,15 @@ mod w13f_tests {
             layout: 0,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn reset_restarts_own_rows() {
+        let mut ra = ResourceAuthority::new(64);
+        ra.reclaim_own_cursor = 17;
+        ra.own_seq = u32::MAX;
+        ra.reset_gfx_domain(64);
+        assert_eq!((ra.reclaim_own_cursor, ra.own_seq), (1, 0));
     }
 
     #[test]

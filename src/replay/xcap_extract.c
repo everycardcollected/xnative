@@ -732,8 +732,6 @@ static void capture_before(XcapExtractor *ex, uint32_t queue, uint64_t submissio
   ex->fx.synthetic = 0;
   ex->fx.queue = queue; ex->fx.submission = submission; ex->fx.op = op; ex->fx.frame = cur_frame(ex);
   execCaptureLimits(ex->exec, &ex->fx.view_rows, &ex->fx.sampler_rows);
-  snprintf(ex->fx.source, sizeof ex->fx.source, "live capture q=%u sub=%llu op=%u frame=%llu",
-           queue, (unsigned long long)submission, op, (unsigned long long)ex->fx.frame);
 
   if (is_compute) {
     const ExecDispatch *d = &s->dispatches[eo.at];

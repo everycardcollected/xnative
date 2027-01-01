@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint64_t hash(const void *p, size_t n) {   // gfxHash (src/gfx/gfx_device.c): the shader pack's guest_hash
+static uint64_t hash(const void *p, size_t n) {   // This must match the guest shader hash in the pack.
   const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull, w;
   for (; n >= 8; b += 8, n -= 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x100000001b3ull; h ^= h >> 29; }
   for (; n; b++, n--) h = (h ^ *b) * 0x100000001b3ull;

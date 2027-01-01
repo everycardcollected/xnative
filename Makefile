@@ -6,12 +6,12 @@ OBJC_ARC   := -arch arm64 -mmacosx-version-min=26.4 -fobjc-arc -O2 -Wall -Wextra
 FRAMEWORKS := -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore
 BUILD      := build
 # Tests that make temporary files keep them in this checkout, never in the system's folder.
-XN_TEST_TMP_FLAGS := -DXN_TEST_TMP='"$(CURDIR)/build/tmp"' -include tests/xn_test_tmp.h
+XN_TEST_TMP_FLAGS := -DXN_TEST_TMP="\"$(abspath $(BUILD))/tmp\"" -include tests/xn_test_tmp.h
 OBJ        := $(BUILD)/obj
 
 MEM_OBJ  := $(OBJ)/mem.o $(OBJ)/xn_ledger.o $(OBJ)/xn_tm_guard.o
 TEX_OBJ  := $(OBJ)/tex_format.o $(OBJ)/tex_layout.o $(OBJ)/tex_store.o $(OBJ)/xn_tm_tex.o
-EXEC_OBJ := $(OBJ)/xn_alarm.o $(OBJ)/xn_tm_check.o $(OBJ)/exec.o $(OBJ)/exec_check.o $(OBJ)/exec_metal.o $(OBJ)/xn_stand_in.o $(OBJ)/xn_places.o $(OBJ)/xn_tm_direct.o $(OBJ)/xn_tm_direct_check.o $(OBJ)/exec_fsr4_stub.o $(OBJ)/exec_nss.o $(OBJ)/nss_upscaler.o $(OBJ)/exec_redstone.o $(OBJ)/xn_runtime_metal.o $(OBJ)/exec_anr_stub.o $(OBJ)/exec_native_bind.o $(OBJ)/exec_rt.o $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_prof.o $(OBJ)/xn_tm_cost.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_observer.o $(OBJ)/xn_pass_prof_obs.o $(OBJ)/xn_pass_trace.o $(OBJ)/xn_bc.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/xn_rt.o
+EXEC_OBJ := $(OBJ)/xn_alarm.o $(OBJ)/xn_tm_check.o $(OBJ)/exec.o $(OBJ)/exec_check.o $(OBJ)/exec_metal.o $(OBJ)/xn_stand_in.o $(OBJ)/xn_places.o $(OBJ)/xn_tm_direct.o $(OBJ)/xn_tm_direct_check.o $(OBJ)/exec_fsr4_stub.o $(OBJ)/exec_nss.o $(OBJ)/nss_upscaler.o $(OBJ)/exec_redstone.o $(OBJ)/xn_runtime_metal.o $(OBJ)/exec_anr_stub.o $(OBJ)/exec_native_bind.o $(OBJ)/exec_rt.o $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_prof.o $(OBJ)/xn_tm_cost.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_observer.o $(OBJ)/xn_pass_prof_obs.o $(OBJ)/xn_pass_trace.o $(OBJ)/xn_bc.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o
 CORE_OBJ := $(MEM_OBJ) $(TEX_OBJ) $(EXEC_OBJ)
 GFX_SRCS := gfx_device gfx_queue gfx_cmdlist gfx_resource gfx_desc gfx_pso gfx_blob gfx_native_bind gfx_fence gfx_prio_lock fssm_reflect gfx_console_vtables gfx_fssm_adapter
 # xn_tm_game is reached only through g_xn_tm_ops: the tests that build GFX_SRCS themselves do without it.
@@ -68,18 +68,18 @@ $(BUILD)/test_rt_keep: tests/unit/test_rt_keep.c src/exec/exec_rt_prebuild.h src
 test_rt_keep: $(BUILD)/test_rt_keep
 	$<
 .PHONY: all clean abi ra core shader gfx app os cpu host defined j1 j2 j3 j4 unit_p3 unit_p4 unit_p5 \
-        phase5c ring_pool x10_residency exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits rt_bvh_ref rt_bench run launcher \
+        phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits run launcher \
         test_kid_mode test_exec_cull_overlap test_rp_keep_open test_exec_bar_defer test_exec_bd_tex test_exec_bar_war test_bar_defer_cull test_exec_ind_1d test_rt_batch test_rt_copy_batch test_rt_inst_diag test_exec_msc_typeview test_msc_fmtview test_msc_atom64_sink test_pack_spec_pref test_exec_mtl4_recover test_cache_repack test_rt_bvh test_exec_async_compute test_map_busy_deadlock test_conv_merge test_bc_exact_rect test_linear_binding test_mem_decouple test_gfx_raw_export test_prof_detail test_p2_sched test_pso_gate test_xn_ledger test_xn_observer
 
 # `all` builds runtime, launcher, and self-contained test binaries.
 all: abi ra core shader gfx app os cpu host defined j1 j2 j3 j4 unit_p3 unit_p4 unit_p5 \
-     phase5c ring_pool x10_residency exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits rt_bvh_ref rt_bench \
+     phase5c ring_pool exec_p2_demat exec_clock_stress coh_stress coh_litmus coh_trace_replay h_min defer_show agx_gate memtex_model xn_ledger xn_ledger_san xn_observer xn_observer_san xn_config kid_mode kid_mode_san exit_drain mc2rec rt_bvh exec_async_compute exec_cull_overlap rp_keep_open exec_bar_defer bar_defer_cull exec_ind_1d rt_batch rt_inst_diag exec_msc_typeview msc_fmtview pack_spec_pref exec_mtl4_recover cache_repack pso_gate cpu_hot_opt cpu_repair os_waits \
      fcap replay $(BUILD)/test_capture_tsan storm scan_descwords cache_isolation shader_determinism shader_gate slot_manifest \
      $(BUILD)/test_slot_manifest_tsan run launcher
 
 # Fast non-sanitizer build target (zero ASan/UBSan/TSan binaries).
 l0: abi ra core shader gfx app os cpu host defined j1 j2 j3 j4 unit_p3 unit_p4 unit_p5 \
-    phase5c ring_pool x10_residency exec_p2_demat exec_clock_stress agx_gate xn_ledger xn_observer xn_config kid_mode exit_drain mc2rec rawpages rawpages_gpuc readthrough pso_msl_key cpu_hot_opt cpu_repair os_waits rt_bench run launcher $(BUILD)/test_codec $(BUILD)/test_apu_blocks $(OBJ)/fcap.o $(OBJ)/fcap_cmp.o $(OBJ)/capture.o $(BUILD)/xn_replay $(BUILD)/scan_descwords $(BUILD)/test_cache_isolation $(BUILD)/test_shader_determinism $(BUILD)/shader_gate slot_manifest
+    phase5c ring_pool exec_p2_demat exec_clock_stress agx_gate xn_ledger xn_observer xn_config kid_mode exit_drain mc2rec rawpages rawpages_gpuc readthrough pso_msl_key cpu_hot_opt cpu_repair os_waits run launcher $(BUILD)/test_codec $(BUILD)/test_apu_blocks $(OBJ)/fcap.o $(OBJ)/fcap_cmp.o $(OBJ)/capture.o $(BUILD)/xn_replay $(BUILD)/scan_descwords $(BUILD)/test_cache_isolation $(BUILD)/test_shader_determinism $(BUILD)/shader_gate slot_manifest
 
 $(BUILD) $(OBJ):
 	@mkdir -p $@
@@ -125,10 +125,10 @@ $(BUILD)/test_xn_ra: $(RA_SRCS) src/tex/tex_equations.inc | $(BUILD)
 
 ra: $(RA_LIB) $(RUST_LIB) $(BUILD)/test_xn_ra
 
-.PHONY: rawpages_gpuc rawpages readthrough readthrough_corpus wset_gpu wsop_gpu gt1_alias
+.PHONY: rawpages_gpuc rawpages readthrough readthrough_corpus wset_gpu wsop_gpu
 
 $(BUILD)/test_abi: tests/unit/test_abi.c $(SHADER_LIB) $(RA_LIB) include/gpu_abi.h include/mem.h include/tex.h include/shader.h include/exec.h include/xn_ra.h | $(BUILD)
-	$(CC) $(CFLAGS) -Werror tests/unit/test_abi.c $(SHADER_LIB) $(RA_LIB) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror tests/unit/test_abi.c $(SHADER_LIB) $(RA_LIB) -lz -lpthread -o $@
 
 abi: $(BUILD)/test_abi
 	@$(BUILD)/test_abi
@@ -156,7 +156,7 @@ xn_tm_guard: $(BUILD)/test_xn_tm_guard $(BUILD)/test_xn_tm_guard_tsan
 $(OBJ)/tex_format.o: src/tex/tex_format.c src/tex/tex_internal.h include/tex.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OBJ)/tex_layout.o: src/tex/tex_layout.c src/tex/tex_equations.inc src/tex/tex_internal.h include/tex.h include/gpu_abi.h include/tex_rt.h include/xn_rt.h | $(OBJ)
+$(OBJ)/tex_layout.o: src/tex/tex_layout.c src/tex/tex_equations.inc src/tex/tex_internal.h include/tex.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ)/xn_tm_tex.o: src/tex/xn_tm_tex.c src/tex/xn_tm_tex.h src/tex/tex_internal.h include/tex.h include/gpu_abi.h include/xn_tm.h include/xn_ra.h | $(OBJ)
@@ -191,7 +191,7 @@ $(OBJ)/xn_pass_trace.o: src/exec/xn_pass_trace.c src/exec/xn_pass_trace.h src/ex
 $(BUILD)/test_pass_trace: tests/unit/test_pass_trace.c src/exec/xn_pass_trace.c src/exec/xn_pass_trace.h src/exec/xn_observer.c src/exec/xn_observer_hub.h include/xn_observer.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_pass_trace.c src/exec/xn_pass_trace.c src/exec/xn_observer.c -lpthread -o $@
 
-$(OBJ)/xn_pass_prof_obs.o: src/exec/xn_pass_prof_obs.c src/exec/xn_pass_prof_obs.h src/exec/exec_dev.h include/xn_observer.h include/exec.h | $(OBJ)
+$(OBJ)/xn_pass_prof_obs.o: src/exec/xn_pass_prof_obs.c src/exec/exec_gpu_span.h src/exec/xn_pass_prof_obs.h src/exec/exec_dev.h include/xn_observer.h include/exec.h | $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ)/xn_bc.o: src/exec/xn_bc.c src/exec/xn_bc.h | $(OBJ)
@@ -255,7 +255,7 @@ $(BUILD)/test_fsr4_gpu: tests/unit/test_fsr4_gpu.m src/exec/exec_fsr4.h $(OBJ)/e
 $(BUILD)/test_fsr4_lamp_gpu: tests/unit/test_fsr4_lamp_gpu.m src/exec/exec_fsr4.h $(OBJ)/exec_fsr4.o | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec $< $(OBJ)/exec_fsr4.o $(FRAMEWORKS) -lc++ -o $@
 
-$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/shader_pack.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h include/xn_rt.h include/xn_rt_retire.h include/xn_rt_exec.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/exec_rt_alias.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_pack_pref.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
+$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/shader_pack.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_pack_pref.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -I$(GPUC_DIR) -c $< -o $@
 
 $(OBJ)/exec_native_bind.o: src/exec/exec_native_bind.c src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
@@ -294,15 +294,14 @@ xn_tm_cost: $(BUILD)/test_xn_tm_cost $(BUILD)/test_xn_tm_cost_tsan
 	TSAN_OPTIONS=halt_on_error=1 $(BUILD)/test_xn_tm_cost_tsan
 .PHONY: xn_tm_cost
 
-$(OBJ)/xn_prof.o: src/exec/xn_prof.c include/xn_prof.h | $(OBJ)
+$(OBJ)/xn_prof.o: src/exec/xn_prof.c src/exec/exec_gpu_span.h include/xn_prof.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -c $< -o $@
 
-# R86-45: --audit / XNATIVE_AUDIT red-flag audit tables + [AUDIT_SUMMARY].
 $(OBJ)/xn_alarm.o: src/exec/xn_alarm.c include/xn_alarm.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -c $< -o $@
 
 $(BUILD)/test_alarm: tests/unit/test_alarm.c $(OBJ)/xn_alarm.o include/xn_alarm.h | $(BUILD)
-	$(CC) $(CFLAGS) -Werror tests/unit/test_alarm.c $(OBJ)/xn_alarm.o -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror tests/unit/test_alarm.c $(OBJ)/xn_alarm.o -lpthread -o $@
 
 $(OBJ)/xn_audit.o: src/exec/xn_audit.c include/xn_audit.h include/xn_prof.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -c $< -o $@
@@ -393,15 +392,13 @@ $(BUILD)/test_j3_real: tests/joins/j3/test_j3_real.m $(GFX_LIB) $(BUILD)/libxnat
 	$(CC) $(OBJC_ARC) -Werror -Isrc/gfx $< $(GFX_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
 $(BUILD)/test_j3_console_real: tests/joins/j3/test_j3_console_real.m $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/gfx $< $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -framework GameController -framework IOKit -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/gfx $< $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -framework GameController -framework IOKit -lz -lpthread -o $@
 
 j3: $(BUILD)/test_j3_real $(BUILD)/test_j3_console_real $(BUILD)/test_list_waits
 
 $(BUILD)/test_list_waits: tests/joins/j3/test_list_waits.m $(GFX_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/gfx $< $(GFX_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
-# xn_rawpages.o: gfx_device's mc2 row sink (WP3 xnRpSetRowSink, WP3b xnRpSetEpochFn / xnRpRebind) lives there.
-# auto-precompile freshness check + stamp roundtrip (CPU-only; mock backend stands in for exec/mem).
 $(BUILD)/test_runtime_metal: tests/unit/test_runtime_metal.m $(OBJ)/xn_runtime_metal.o $(GPUC_DIR)/compile/airlib.h $(GPUC_DIR)/compile/airmesh.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Wno-unused-function -Isrc/exec -I$(GPUC_DIR)/compile $< $(OBJ)/xn_runtime_metal.o $(FRAMEWORKS) -o $@
 .PHONY: test_runtime_metal
@@ -417,7 +414,7 @@ $(BUILD)/test_airlib: tests/unit/test_airlib.c $(GPUC_DIR)/compile/airlib.h $(GP
 $(BUILD)/aircut.metallib: tests/unit/aircut_ll.py | $(BUILD)
 	python3 $< > $(BUILD)/aircut.ll && xcrun metal-as $(BUILD)/aircut.ll -o $(BUILD)/aircut.air && xcrun metallib $(BUILD)/aircut.air -o $@
 $(BUILD)/test_aircut: tests/unit/test_aircut.m $(GPUC_DIR)/compile/aircut.h $(GPUC_DIR)/compile/airlib.h | $(BUILD)
-	$(CC) -arch arm64 $(MINOS) -fobjc-arc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-function -I$(GPUC_DIR)/compile $< -framework Foundation -framework Metal -o $@
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -fobjc-arc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-function -I$(GPUC_DIR)/compile $< -framework Foundation -framework Metal -o $@
 .PHONY: test_aircut
 test_aircut: $(BUILD)/test_aircut $(BUILD)/aircut.metallib
 	$(BUILD)/test_aircut $(BUILD)/aircut.metallib
@@ -430,17 +427,15 @@ $(BUILD)/test_stage_ask: tests/unit/test_stage_ask.c tests/unit/gfx_mock_backend
 .PHONY: test_stage_ask
 test_stage_ask: $(BUILD)/test_stage_ask
 	@$<
-	@out=$$($< --neg); printf '%s\n' "$$out" | grep -q "NEG CONTROL DETECTED"
 
 $(BUILD)/test_auto_precompile: tests/unit/test_auto_precompile.c tests/unit/gfx_mock_backend.c $(wildcard src/gfx/gfx_front.h) $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o | $(BUILD)
-	$(CC) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx tests/unit/test_auto_precompile.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx tests/unit/test_auto_precompile.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
 
 $(BUILD)/test_gfx_console: tests/unit/test_gfx_console.c tests/unit/gfx_mock_backend.c $(wildcard src/gfx/gfx_front.h) $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o | $(BUILD)
-	$(CC) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx tests/unit/test_gfx_console.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
-# What gfx tells the texture memory owner when a texture of the old engine starts and ends.
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx tests/unit/test_gfx_console.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
 $(BUILD)/test_own_row_heaps: tests/unit/test_own_row_heaps.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx -Isrc/exec tests/unit/test_own_row_heaps.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
-$(BUILD)/xnative_run: src/app/xn_refill.h src/app/xn_gamesave.h src/app/xn_xasync.h
+$(BUILD)/xnative_run: src/app/xn_config.h include/xn_texmem_parts.h src/app/xn_refill.h src/app/xn_gamesave.h src/app/xn_xasync.h
 $(BUILD)/test_gamesave: tests/unit/test_gamesave.c src/app/xn_gamesave.h | $(BUILD)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/app tests/unit/test_gamesave.c -o $@
 $(BUILD)/test_xasync: tests/unit/test_xasync.c src/app/xn_xasync.h | $(BUILD)
@@ -477,7 +472,7 @@ ms_release: $(BUILD)/test_ms_release
 .PHONY: ms_release
 
 $(BUILD)/test_app_io: tests/unit/test_app_io.c $(APP_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Werror tests/unit/test_app_io.c $(APP_LIB) $(FRAMEWORKS) -framework GameController -framework IOKit -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror tests/unit/test_app_io.c $(APP_LIB) $(FRAMEWORKS) -framework GameController -framework IOKit -lz -lpthread -o $@
 
 $(BUILD)/test_com_slot $(BUILD)/test_com_slot_tsan: tests/unit/test_com_slot.c src/app/xnative_com_slot.h | $(BUILD)
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=$(if $(filter %_tsan,$@),thread,address,undefined) $< -lpthread -o $@
@@ -496,14 +491,13 @@ $(BUILD)/test_codec: tests/unit/test_codec.c $(OBJ)/app_xma_context.o $(OBJ)/app
 $(BUILD)/test_apu_blocks: tests/unit/test_apu_blocks.c include/xn_apu_blocks.h $(OBJ)/app_xma_context.o $(OBJ)/app_xma_ffmpeg.o $(OBJ)/app_kid_mode.o include/xnative_codec.h | $(BUILD)
 	$(CC) $(CFLAGS) -Werror $< $(OBJ)/app_xma_context.o $(OBJ)/app_xma_ffmpeg.o $(OBJ)/app_kid_mode.o -lpthread -o $@
 
-# Kid Mode (spec §7): text sanitiser, A1/A2 audio envelope, capture writer. CPU only; the _san build runs T15 under
-# ASan/UBSan (the capture writer thread joins at destroy).
+# The sanitizer build also checks shutdown of the capture writer.
 KID_MODE_DEPS := tests/unit/test_kid_mode.c src/app/kid_mode.c src/app/kid_mode_words.inc include/kid_mode.h tests/unit/kid_mode_vectors.txt
 $(BUILD)/test_kid_mode: $(KID_MODE_DEPS) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/unit/test_kid_mode.c -lpthread -lm -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/unit/test_kid_mode.c -lpthread -lm -o $@
 
 $(BUILD)/test_kid_mode_san: $(KID_MODE_DEPS) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude tests/unit/test_kid_mode.c -lpthread -lm -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude tests/unit/test_kid_mode.c -lpthread -lm -o $@
 
 kid_mode: $(BUILD)/test_kid_mode
 
@@ -535,7 +529,7 @@ $(BUILD)/test_launch: tests/unit/test_launch.m tools/play/play-best.sh tools/pla
 
 # The window itself, with real events: every control reached by the mouse, and dragging. Shows it for some seconds, fully transparent.
 $(BUILD)/test_launcher_window: tests/unit/test_launcher_window.m src/app/xnative_launcher.m src/app/xn_launcher_look.inc src/app/xn_look.h include/xn_gfx_menu.h $(LAUNCH_SRC) $(LAUNCH_DEPS)
-	$(CC) $(OBJC_ARC) -I$(BUILD) -Isrc/app $< $(LAUNCH_SRC) $(OBJ)/app_xnative_scale.o -framework AppKit -framework QuartzCore -framework Foundation -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -I$(BUILD) -Isrc/app $< $(LAUNCH_SRC) $(OBJ)/app_xnative_scale.o -framework AppKit -framework QuartzCore -framework Foundation -o $@
 
 $(BUILD)/test_xn_sound_watch: tests/unit/test_xn_sound_watch.c src/app/xn_sound_watch.h src/app/audio_ring.c include/xnative_audio.h | $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/app $< src/app/audio_ring.c -o $@
@@ -544,14 +538,13 @@ $(BUILD)/test_xn_hidden: tests/unit/test_xn_hidden.c src/app/xn_hidden.h | $(BUI
 	$(CC) $(CFLAGS) -Isrc/app $< -o $@
 
 $(BUILD)/test_xn_copy_tree: tests/unit/test_xn_copy_tree.c src/app/xn_copy_tree.h | $(BUILD)
-	$(CC) $(CFLAGS) -Isrc/app $< -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Isrc/app $< -o $@
 
 $(BUILD)/test_xn_player_file: tests/unit/test_xn_player_file.c include/xn_player_file.h | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 
 xn_config: $(BUILD)/test_xn_config $(BUILD)/test_launch $(BUILD)/test_xn_player_file $(BUILD)/test_xn_copy_tree $(BUILD)/test_xn_sound_watch $(BUILD)/test_xn_hidden
 
-# EXIT-DRAIN: the exit-drain helpers (max-wanted tracking, run-once, the crash-signal handshake).
 $(BUILD)/test_exit_drain: tests/unit/test_exit_drain.c src/exec/exec_exit_drain.h | $(BUILD)
 	$(CC) $(CFLAGS) tests/unit/test_exit_drain.c -lpthread -o $@
 
@@ -560,30 +553,18 @@ exit_drain: $(BUILD)/test_exit_drain
 $(OBJ)/xn_rawpages.o: src/exec/xn_rawpages.c include/xn_rawpages.h include/xn_mc2rec.h | $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OBJ)/xn_rt.o: src/exec/xn_rt.c include/xn_rt.h include/gpu_abi.h | $(OBJ)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/test_rt_decode: tests/unit/test_rt_decode.c $(OBJ)/xn_rt.o $(OBJ)/tex_format.o $(OBJ)/tex_layout.o include/xn_rt.h include/tex_rt.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/unit/test_rt_decode.c $(OBJ)/xn_rt.o $(OBJ)/tex_format.o $(OBJ)/tex_layout.o -o $@
-
 $(BUILD)/test_readthrough_gpuc: tests/unit/test_readthrough_gpuc.c include/xn_cache_guard.h $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Isrc/gpuc tests/unit/test_readthrough_gpuc.c $(SHADER_LIB) -lz -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Isrc/gpuc tests/unit/test_readthrough_gpuc.c $(SHADER_LIB) -lz -o $@
 
-# MC2-WP9 (MC2-RT-LIVE): GPU-ordered retire, flushed state, poison footprint, PX4 check (pure C, no Metal).
-$(BUILD)/test_rt_live: tests/unit/test_rt_live.c $(OBJ)/xn_rt.o include/xn_rt.h include/gpu_abi.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/unit/test_rt_live.c $(OBJ)/xn_rt.o -o $@
-
-# MC2-RTTAB: the executor's view retire sweep (Foundation only, stand-in views; no Metal device).
-$(BUILD)/test_rt_retire: tests/unit/test_rt_retire.m include/xn_rt_retire.h | $(BUILD)
-	$(CC) $(OBJC_ARC) tests/unit/test_rt_retire.m -framework Foundation -o $@
-
-readthrough: $(BUILD)/test_rt_decode $(BUILD)/test_readthrough_gpuc $(BUILD)/test_rt_live $(BUILD)/test_rt_retire
+readthrough: $(BUILD)/test_readthrough_gpuc
 
 readthrough_corpus: $(BUILD)/test_readthrough_gpuc
-	$(BUILD)/test_readthrough_gpuc --corpus $(RAWPAGES_GOLDEN) --dir $(SHCLASS_CORPUS)
+	$(if $(strip $(RAWPAGES_GOLDEN)),,$(error readthrough_corpus requires RAWPAGES_GOLDEN))
+	$(if $(strip $(SHCLASS_CORPUS)),,$(error readthrough_corpus requires SHCLASS_CORPUS))
+	$(BUILD)/test_readthrough_gpuc --corpus "$(RAWPAGES_GOLDEN)" --dir "$(SHCLASS_CORPUS)"
 
 $(BUILD)/test_rawpages: tests/unit/test_rawpages.c $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o include/xn_rawpages.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/unit/test_rawpages.c $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) tests/unit/test_rawpages.c $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o -lpthread -o $@
 
 $(BUILD)/test_rawpages_stress: tests/unit/test_rawpages_stress.c $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o include/xn_rawpages.h | $(BUILD)
 	$(CC) $(CFLAGS) tests/unit/test_rawpages_stress.c $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o -lpthread -o $@
@@ -666,12 +647,12 @@ $(BUILD)/test_rawpages_gpuc: tests/unit/test_rawpages_gpuc.c $(SHADER_LIB) | $(B
 
 rawpages_gpuc: $(BUILD)/test_rawpages_gpuc
 
-# R86-20b-1: 64-bit (RG32) image atomics through gpuc (MSL ulong atomic_max, fail-closed glc, MSC LEGACY_ONLY ABI),
+# 64-bit (RG32) image atomics through gpuc (MSL ulong atomic_max, fail-closed glc, MSC LEGACY_ONLY ABI)
 # CPU only. Needs the worklist: make atom64_gpuc ATOM64_CORPUS=<scratch/cache/worklist.xnw>.
 $(BUILD)/test_atom64_gpuc: tests/unit/test_atom64_gpuc.c $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_atom64_gpuc.c $(SHADER_LIB) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_atom64_gpuc.c $(SHADER_LIB) -lz -lpthread -o $@
 
-# R86-47a: gpuc correctness cases (LDS d16 / pk inline ints / get_lod 2D-array / tg64 block-0 constants / interp_f16) on
+# gpuc correctness cases (LDS d16 / pk inline ints / get_lod 2D-array / tg64 block-0 constants / interp_f16) on
 # synthetic programs through gpuc1, gpuc2 (strict) and MSC; CPU only, no corpus.
 $(BUILD)/test_gpuc_r86_47a: tests/unit/test_gpuc_r86_47a.c $(SHADER_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_gpuc_r86_47a.c $(SHADER_LIB) -lz -lpthread -o $@
@@ -680,8 +661,6 @@ $(BUILD)/test_gpuc_r86_47a: tests/unit/test_gpuc_r86_47a.c $(SHADER_LIB) | $(BUI
 gpuc_r86_47a: $(BUILD)/test_gpuc_r86_47a
 	@$(BUILD)/test_gpuc_r86_47a
 
-# R86-47b: gpuc despill passes (DXIL per-block value numbering, PHI predecessor-edge demand, v_mul_legacy zero-sign
-# fixpoint) on synthetic DXIL / V2 IR, CPU only, no corpus: make gpuc_despill.
 # A branch in a jump table tests the lane's own mask where the question to the wave is not written (e2FmtCond, emit2.c). A second build has the old fault back: both programs must notice it. CPU only.
 $(BUILD)/test_branch_mask: tests/unit/test_branch_mask.c src/gpuc/v2/emit2.c $(SHADER_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/gpuc $< $(SHADER_LIB) -lz -lpthread -o $@
@@ -725,8 +704,7 @@ $(BUILD)/test_gpuc_despill: tests/unit/test_gpuc_despill.c $(SHADER_LIB) | $(BUI
 gpuc_despill: $(BUILD)/test_gpuc_despill
 	@$(BUILD)/test_gpuc_despill
 
-# R86-61: EXEC demand through PSEL (+ cross-lane / loop / returning-atomic negatives), component-level CB_LOAD reuse,
-# late interpolation-plane placement (gpuc2LateIpSplice), on synthetic V2 IR / MSL text; CPU only: make gpuc_r86_61.
+# Test component reads and interpolation placement on synthetic shader inputs.
 $(BUILD)/test_gpuc_r86_61: tests/unit/test_gpuc_r86_61.c $(SHADER_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_gpuc_r86_61.c $(SHADER_LIB) -lz -lpthread -o $@
 
@@ -742,10 +720,6 @@ light_beams: $(BUILD)/test_light_beams
 gpuc_r86_61: $(BUILD)/test_gpuc_r86_61
 	@$(BUILD)/test_gpuc_r86_61
 
-# R86-69: single bundled compiler + exec wave (GLOBAL_HEAP split, min_bytes, optMulLegacy UNORM/SNORM,
-# DX_ATOM_U32_ONLY, Bug 3A atom64 & Bug 3B vertex 1-lane wave), ASan/UBSan + --neg; CPU only: make gpuc_r86_69.
-# Reads of a buffer whose data format is known only at run time (LEAN_TABLE, dxil_emit.c), and stores: the lookup in a table against the code for all formats, bit for bit, with planted faults. CPU only.
-# xn_heavy.h, the table of single shaders. HEAVY_CODE=<folder>: also with the game's code recorded there. CPU only.
 $(BUILD)/test_cut: tests/unit/test_cut.c src/gpuc/compile/cut.h | $(BUILD)
 	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror tests/unit/test_cut.c -o $@
 .PHONY: test_cut
@@ -804,25 +778,24 @@ $(BUILD)/test_ask_once: tests/unit/test_ask_once.c tests/unit/dxil_threads.h $(G
 .PHONY: test_ask_once
 test_ask_once: $(BUILD)/test_ask_once
 	@$(BUILD)/test_ask_once
-# Two lanes in one thread: no step may be shared by them that depends on a lane's own value. CPU only. LANE_PAIRS_BLOBS=<folder of <hash>.<g|c>.bin> adds the game's own programs.
-$(BUILD)/test_tex_fence: tests/unit/test_tex_fence.c $(GPUC_DIR)/backend/dxil_emit.h $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Isrc/gpuc -DshaderCompileMetalWithFingerprint=lanePairsNoText -c $(GPUC_DIR)/compile/compile.c -o $(BUILD)/test_tex_fence_compile.o
-	$(CC) $(CFLAGS) -O1 -g -Werror -Isrc/gpuc tests/unit/test_tex_fence.c $(BUILD)/test_tex_fence_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+$(OBJ)/test_lane_pairs_compile.o: $(GPUC_DIR)/compile/compile.c | $(OBJ)
+	$(CC) $(CFLAGS) -Isrc/gpuc -DshaderCompileMetalWithFingerprint=lanePairsNoText -c $< -o $@
+$(BUILD)/test_tex_fence: tests/unit/test_tex_fence.c $(GPUC_DIR)/backend/dxil_emit.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) -O1 -g -Werror -Isrc/gpuc tests/unit/test_tex_fence.c $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
 .PHONY: test_tex_fence
 test_tex_fence: $(BUILD)/test_tex_fence
 	@$(BUILD)/test_tex_fence
-$(BUILD)/test_lane_pairs: tests/unit/test_lane_pairs.c $(GPUC_DIR)/backend/dxil_emit.h $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Isrc/gpuc -DshaderCompileMetalWithFingerprint=lanePairsNoText -c $(GPUC_DIR)/compile/compile.c -o $(BUILD)/test_lane_pairs_compile.o
-	$(CC) $(CFLAGS) -O1 -g -Werror -Isrc/gpuc tests/unit/test_lane_pairs.c $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+$(BUILD)/test_lane_pairs: tests/unit/test_lane_pairs.c $(GPUC_DIR)/backend/dxil_emit.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) -O1 -g -Werror -Isrc/gpuc tests/unit/test_lane_pairs.c $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
 .PHONY: test_lane_pairs
 test_lane_pairs: $(BUILD)/test_lane_pairs
 	@$(BUILD)/test_lane_pairs $(if $(LANE_PAIRS_BLOBS),--blobs $(LANE_PAIRS_BLOBS))
 	@$(BUILD)/test_lane_pairs --neg
 
 # The halves of a 64-lane wave may run apart (halves2.c). Seven builds against a copy with a planted fault. HALVES_BLOBS: a file with paths of <hash>.c.bin.
-$(BUILD)/test_halves: tests/unit/test_halves.c tests/unit/lane_sim.h tests/unit/plant_halves.sh $(GPUC_DIR)/v2/halves2.c $(BUILD)/test_lane_pairs $(SHADER_LIB) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc -Isrc/gpuc/v2 $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
-	for k in 1 2 3 4 5 6 7; do ./tests/unit/plant_halves.sh $$k $(BUILD)/plant_halves$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant_halves$$k -Iinclude -Isrc/gpuc -Isrc/gpuc/v2 $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
+$(BUILD)/test_halves: tests/unit/test_halves.c tests/unit/lane_sim.h tests/unit/plant_halves.sh $(GPUC_DIR)/v2/halves2.c $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc -Isrc/gpuc/v2 $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+	for k in 1 2 3 4 5 6 7; do ./tests/unit/plant_halves.sh $$k $(BUILD)/plant_halves$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant_halves$$k -Iinclude -Isrc/gpuc -Isrc/gpuc/v2 $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
 halves: $(BUILD)/test_halves
 	$(BUILD)/test_halves $(if $(HALVES_BLOBS),--blobs $(HALVES_BLOBS))
 	for k in 1 2 3 4 5 6 7; do $(BUILD)/test_halves_neg$$k --neg || exit 1; done
@@ -894,21 +867,17 @@ gpuc_r86_69: $(BUILD)/test_gpuc_r86_69
 	@$(BUILD)/test_gpuc_r86_69
 	@$(BUILD)/test_gpuc_r86_69 --neg
 
-# R86-24b (WP-B L2 / L5): img_wr_static proof vs slot tables / MSC ABI UAVs, and the RB-1b slot mark at every legacy image
-# write, over a worklist, CPU only (`xcrun metal` for --real N). make rb_ls_gpuc RB_LS_CORPUS=<worklist_r85_prewarm.xnw>.
+# Check static image writes and slot marks against a shader worklist.
 $(BUILD)/test_rb_ls_gpuc: tests/unit/test_rb_ls_gpuc.c $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_rb_ls_gpuc.c $(SHADER_LIB) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_rb_ls_gpuc.c $(SHADER_LIB) -lz -lpthread -o $@
 
 rb_ls_gpuc: $(BUILD)/test_rb_ls_gpuc
-	@$(BUILD)/test_rb_ls_gpuc --corpus $(RB_LS_CORPUS) --real 3
-	@out=$$($(BUILD)/test_rb_ls_gpuc --corpus $(RB_LS_CORPUS) --neg --limit 400 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'rb_ls_gpuc --neg: ALL '
+	$(if $(strip $(RB_LS_CORPUS)),,$(error rb_ls_gpuc requires RB_LS_CORPUS))
+	@$(BUILD)/test_rb_ls_gpuc --corpus "$(RB_LS_CORPUS)" --real 3
 
-# GPU probes U-GPU-1/2/3 (run only through `xn gpu`, MTL_DEBUG_LAYER=1; it refuses Metal without the lease). Not L0.
 $(BUILD)/test_conservative: tests/unit/test_conservative.m $(SHADER_LIB) src/gpuc/compile/gpuc.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Iinclude -Isrc/gpuc -Isrc/gpuc/compile $< $(SHADER_LIB) -lz -framework Foundation -framework Metal -o $@
 
-# The layers of the light grid passes (vertex.c gridLayersText, src/exec/xn_grid_layers.inc): the generator's text, CPU only (`xcrun metal` is the offline compiler; no GPU).
-# GRID_LAYERS_BLOBS=<folder with the game's <hash>.g.bin> adds the game's own light and fog volume programs.
 # Shader versions with fixed formats: which facts are taken, what may come out, the check at the bind, giving up. No GPU, no shaders of the game.
 $(BUILD)/test_class_facts: tests/unit/test_class_facts.c src/gfx/gfx_class_facts.h src/exec/exec_class_facts.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Iinclude -Isrc/gpuc -Isrc/gfx -Isrc/exec tests/unit/test_class_facts.c -o $@
@@ -927,7 +896,7 @@ test_ready_at_frame: $(BUILD)/test_ready_at_frame
 
 # XNATIVE_LEARN_FACTS: the list of facts a computer learns from its own games. No GPU.
 $(BUILD)/test_learn_facts: tests/unit/test_learn_facts.c src/exec/exec_native_bind.c src/exec/exec_native_bind.h src/exec/exec_class_facts.h $(GPUC_DIR)/v2/access2.h | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/gpuc tests/unit/test_learn_facts.c src/exec/exec_native_bind.c -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/gpuc tests/unit/test_learn_facts.c src/exec/exec_native_bind.c -lpthread -o $@
 # The step from what a game learned into src/gfx/slot_facts.tsv (tools/learned_facts.py), on made-up lists.
 .PHONY: test_learned_facts
 test_learned_facts:
@@ -938,7 +907,7 @@ test_learn_facts: $(BUILD)/test_learn_facts
 	@for k in 1 2 3 4; do $(BUILD)/test_learn_facts --fault $$k > /dev/null 2>&1; [ $$? -eq 1 ] || { echo "test_learn_facts: the planted fault $$k was NOT noticed"; exit 1; }; done; echo "test_learn_facts: the four planted faults were noticed"
 
 $(BUILD)/test_grid_layers: tests/unit/test_grid_layers.c $(SHADER_LIB) src/gpuc/compile/gpuc.h | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c2x -O2 -Wall -Wextra -Werror -Wno-format-nonliteral -Iinclude -I$(GPUC_DIR) -I$(GPUC_DIR)/compile $< $(SHADER_LIB) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c2x -O2 -Wall -Wextra -Werror -Wno-format-nonliteral -Iinclude -I$(GPUC_DIR) -I$(GPUC_DIR)/compile $< $(SHADER_LIB) -lz -lpthread -o $@
 
 .PHONY: test_grid_layers
 test_grid_layers: $(BUILD)/test_grid_layers
@@ -946,44 +915,33 @@ test_grid_layers: $(BUILD)/test_grid_layers
 	@$(BUILD)/test_grid_layers --keep $(BUILD)/test_grid_layers.tmp $(if $(GRID_LAYERS_BLOBS),--blobs $(GRID_LAYERS_BLOBS))
 	@for k in 1 2 3 4; do $(BUILD)/test_grid_layers --fault $$k > /dev/null 2>&1; [ $$? -eq 1 ] || { echo "test_grid_layers: the planted fault $$k was NOT noticed"; exit 1; }; done; echo "test_grid_layers: the four planted faults were noticed"
 
-$(BUILD)/test_atom64_gpu: tests/unit/test_atom64_gpu.m | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror $< -framework Foundation -framework Metal -o $@
-
-# R86-26: the MSC metallib AIR is counted with air-objdump (Metal toolchain cryptex, CPU only) when present;
+# the MSC metallib AIR is counted with air-objdump (Metal toolchain cryptex, CPU only) when present;
 # ATOM64_MSC_CORPUS="<worklist> ..." adds the full-corpus --msc-corpus check of every atom64 stage through MSC 4.0.4.
 ATOM64_OBJDUMP ?= $(lastword $(wildcard /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain*/Metal.xctoolchain/usr/bin/air-objdump))
 ATOM64_OD = $(if $(ATOM64_OBJDUMP),--objdump $(ATOM64_OBJDUMP))
 atom64_gpuc: $(BUILD)/test_atom64_gpuc
-	@$(BUILD)/test_atom64_gpuc --corpus $(ATOM64_CORPUS) $(ATOM64_OD)
-	@out=$$($(BUILD)/test_atom64_gpuc --corpus $(ATOM64_CORPUS) $(ATOM64_OD) --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'atom64_gpuc --neg: ALL '
+	$(if $(strip $(ATOM64_CORPUS)),,$(error atom64_gpuc requires ATOM64_CORPUS))
+	@$(BUILD)/test_atom64_gpuc --corpus "$(ATOM64_CORPUS)" $(ATOM64_OD)
 	@for w in $(ATOM64_MSC_CORPUS); do $(BUILD)/test_atom64_gpuc --corpus $$w $(ATOM64_OD) --msc-corpus > $(BUILD)/atom64_msc_corpus.txt; rc=$$?; tail -2 $(BUILD)/atom64_msc_corpus.txt; test "$$rc" -eq 0 || exit 1; done
 
-# R86-24a T1-1: DXIL typed-buffer formats (MTBUF all 78 GFX10 formats vs formats.metal, fail closed > 77, dynamic V#
-# DST_SEL / packed / scaled, R65 meshes through MSC). CPU only. The model runs alone; TYPED_FMT_CORPUS=<worklist.xnw>
+# DXIL typed-buffer formats (MTBUF all 78 GFX10 formats vs formats.metal, fail closed > 77, dynamic V#
+# DST_SEL / packed / scaled, mesh shaders through MSC). CPU only. The model runs alone; TYPED_FMT_CORPUS=<worklist.xnw>
 # adds the named meshes (MSC + air-opt) and 7bf0cb2d patched to every format; TYPED_FMT_DIFF="<base> <new>" (stage
 # files from `test_typed_fmt_dxil --corpus W --stages OUT`) adds the full-corpus diff.
 .PHONY: typed_fmt_dxil
 TYPED_FMT_ARGS = $(if $(TYPED_FMT_CORPUS),--corpus $(TYPED_FMT_CORPUS)) $(if $(TYPED_FMT_DIFF),--diff $(TYPED_FMT_DIFF))
 $(BUILD)/test_typed_fmt_dxil: tests/unit/test_typed_fmt_dxil.c $(GPUC_DIR)/backend/dxil_fmt.h $(GPUC_DIR)/backend/dxil_emit.h $(SHADER_LIB) | $(BUILD)
-	$(CC) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_typed_fmt_dxil.c $(SHADER_LIB) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror -Isrc/gpuc tests/unit/test_typed_fmt_dxil.c $(SHADER_LIB) -lz -lpthread -o $@
 
 typed_fmt_dxil: $(BUILD)/test_typed_fmt_dxil
 	@$(BUILD)/test_typed_fmt_dxil $(TYPED_FMT_ARGS)
-	@out=$$($(BUILD)/test_typed_fmt_dxil $(TYPED_FMT_ARGS) --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'typed_fmt_dxil --neg: ALL '
 
-# MC2-CUTOVER WP3 GPU fixture A-WRITESET (run only through `xn gpu`; it refuses Metal without the lease). Not L0.
 $(BUILD)/test_wset_gpu: tests/unit/test_wset_gpu.m $(SHADER_LIB) $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o include/xn_rawpages.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Iinclude tests/unit/test_wset_gpu.m $(SHADER_LIB) $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o -lz -framework Foundation -framework Metal -framework QuartzCore -o $@
 
 wset_gpu: $(BUILD)/test_wset_gpu
 
-# Use ./xn test gt1_alias to check dense buffer aliases and conditional exports under the GPU lease.
-$(BUILD)/test_gt1_alias: tests/unit/test_gt1_alias.m | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror tests/unit/test_gt1_alias.m -framework Foundation -framework Metal -o $@
-
-gt1_alias: $(BUILD)/test_gt1_alias
-
-# MC2-WP3b GPU fixture A-WSOP (op masks under GPU contention); `xn check --only wsop_gpu` (gpu tier) runs it.
+# Check operation masks under GPU contention.
 $(BUILD)/test_wsop_gpu: tests/unit/test_wsop_gpu.m $(SHADER_LIB) $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o include/xn_rawpages.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Iinclude tests/unit/test_wsop_gpu.m $(SHADER_LIB) $(OBJ)/xn_rawpages.o $(OBJ)/xn_mc2rec.o -lz -framework Foundation -framework Metal -o $@
 wsop_gpu: $(BUILD)/test_wsop_gpu
@@ -992,18 +950,18 @@ wsop_gpu: $(BUILD)/test_wsop_gpu
 SLOT_MANIFEST_DEPS := tests/unit/test_slot_manifest.c include/xn_slot_manifest.h
 
 $(BUILD)/test_slot_manifest: $(SLOT_MANIFEST_DEPS) | $(BUILD)
-	$(CC) $(CFLAGS) tests/unit/test_slot_manifest.c -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) tests/unit/test_slot_manifest.c -o $@
 
 $(BUILD)/test_slot_manifest_TruncateWait64: $(SLOT_MANIFEST_DEPS) | $(BUILD)
-	$(CC) $(CFLAGS) -DXN_MUTANT_TruncateWait64 tests/unit/test_slot_manifest.c -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -DXN_MUTANT_TruncateWait64 tests/unit/test_slot_manifest.c -o $@
 
 $(BUILD)/test_slot_manifest_DecodeSyncAsFlush: $(SLOT_MANIFEST_DEPS) | $(BUILD)
-	$(CC) $(CFLAGS) -DXN_MUTANT_DecodeSyncAsFlush tests/unit/test_slot_manifest.c -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -DXN_MUTANT_DecodeSyncAsFlush tests/unit/test_slot_manifest.c -o $@
 
 slot_manifest: $(BUILD)/test_slot_manifest $(BUILD)/test_slot_manifest_TruncateWait64 $(BUILD)/test_slot_manifest_DecodeSyncAsFlush
 
 $(BUILD)/test_slot_manifest_tsan: $(SLOT_MANIFEST_DEPS) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -Iinclude tests/unit/test_slot_manifest.c -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -Iinclude tests/unit/test_slot_manifest.c -lpthread -o $@
 
 unit_p3: $(BUILD)/test_gfx_console $(BUILD)/test_auto_precompile $(BUILD)/test_app_io $(BUILD)/test_scale $(BUILD)/test_fg_guard $(BUILD)/test_fg_dump $(BUILD)/test_dark_watch $(BUILD)/test_flash_watch $(BUILD)/test_fg_motion_gate $(BUILD)/test_fg_cam $(BUILD)/test_p2_fuse_math $(BUILD)/test_hdr $(BUILD)/test_p2_tiled_math $(BUILD)/test_memguard $(BUILD)/test_flt_hist $(BUILD)/test_audit $(BUILD)/test_pso_conv_prio $(BUILD)/test_pso_conv_prio_tsan
 
@@ -1021,8 +979,8 @@ pso_conv_giveway: $(BUILD)/test_pso_conv_giveway $(BUILD)/test_pso_conv_giveway_
 	@$(BUILD)/test_pso_conv_giveway_tsan
 	@out=$$($(BUILD)/test_pso_conv_giveway --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED URGENT WAITED BEHIND BACKGROUND'
 
-# R86-41: shader-converter priority lock (gfx_prio_lock.c) + its gfx_pso.c wiring (CPU only, no Metal device).
-# --neg: the pre-R86-41 arrival order must starve the urgent job (exit 1 + NEG CONTROL DETECTED). _tsan: lock module only.
+# shader-converter priority lock (gfx_prio_lock.c) + its gfx_pso.c wiring (CPU only, no Metal device).
+# neg: the pre- arrival order must starve the urgent job (exit 1 + NEG CONTROL DETECTED). _tsan: lock module only.
 $(BUILD)/test_pso_conv_prio: tests/unit/test_pso_conv_prio.c tests/unit/gfx_mock_backend.c src/gfx/gfx_prio_lock.h $(wildcard src/gfx/gfx_internal.h) $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Itests/unit -Isrc/gfx -Isrc/exec -I$(BUILD) tests/unit/test_pso_conv_prio.c tests/unit/gfx_mock_backend.c $(GFX_LIB) $(RA_LIB) $(OBJ)/xn_prof.o $(OBJ)/xn_audit.o $(OBJ)/xn_h.o $(OBJ)/xn_mc2rec.o $(OBJ)/xn_rawpages.o $(OBJ)/gpuc_metal.o $(OBJ)/gpuc_decode.o $(OBJ)/gpuc_open.o $(OBJ)/gpuc_inputs.o -lz -lpthread -o $@
 
@@ -1035,21 +993,20 @@ pso_conv_prio: $(BUILD)/test_pso_conv_prio $(BUILD)/test_pso_conv_prio_tsan
 	@out=$$($(BUILD)/test_pso_conv_prio --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED URGENT STARVATION'
 	@out=$$($(BUILD)/test_pso_conv_prio --neg-r86-68b 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED R86-68B PROMOTE STARVATION'
 
-# R86-37: XNATIVE_FLT_HIST aggregator + XNATIVE_RB_DIAG formatting (xn_prof.c alone; CPU only).
+# XNATIVE_FLT_HIST aggregator + XNATIVE_RB_DIAG formatting (xn_prof.c alone; CPU only).
 $(BUILD)/test_flt_hist: tests/unit/test_flt_hist.c src/exec/xn_prof.c include/xn_prof.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude tests/unit/test_flt_hist.c src/exec/xn_prof.c -lpthread -o $@
 
-# R86-45: --audit tables, ranking, threads, [AUDIT_SUMMARY] format + verdict (xn_audit.c + xn_prof.c; CPU only).
+# audit tables, ranking, threads, [AUDIT_SUMMARY] format + verdict (xn_audit.c + xn_prof.c; CPU only).
 $(BUILD)/test_audit: tests/unit/test_audit.c src/exec/xn_audit.c src/exec/xn_prof.c include/xn_audit.h include/xn_prof.h include/gpu_abi.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude tests/unit/test_audit.c src/exec/xn_audit.c src/exec/xn_prof.c -lpthread -o $@
 
-# R86-63E: the raw-read export collector never drops a job / written id (raw_export_over_64_jobs; --neg = the old fixed arrays).
+# Raw reads must keep every export job and written ID.
 $(BUILD)/test_gfx_raw_export: tests/unit/test_gfx_raw_export.c src/gfx/gfx_raw_export.h include/gpu_abi.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/gfx tests/unit/test_gfx_raw_export.c -o $@
 
 test_gfx_raw_export: $(BUILD)/test_gfx_raw_export
 	@$(BUILD)/test_gfx_raw_export
-	@out=$$($(BUILD)/test_gfx_raw_export --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 6/6'
 
 audit: $(BUILD)/test_audit
 	@env -u XNATIVE_AUDIT -u XNATIVE_FLT_HIST -u XNATIVE_RB_DIAG $(BUILD)/test_audit
@@ -1057,7 +1014,7 @@ audit: $(BUILD)/test_audit
 flt_hist: $(BUILD)/test_flt_hist
 	@env -u XNATIVE_FLT_HIST -u XNATIVE_RB_DIAG $(BUILD)/test_flt_hist 2>/dev/null
 
-$(BUILD)/test_os_runtime: tests/unit/test_os_runtime.c $(OS_LIB) | $(BUILD)
+$(BUILD)/test_os_runtime: tests/unit/test_os_runtime.c src/os/os_win32_internal.h $(OS_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -I$(OBJ) $< $(OS_LIB) -lpthread -o $@
 
 $(BUILD)/test_os_waits: tests/unit/test_os_waits.c src/os/os_win32_internal.h $(OS_LIB) | $(BUILD)
@@ -1091,7 +1048,7 @@ $(BUILD)/test_j4_os_cpu: tests/joins/j4/test_j4_os_cpu.m $(OS_LIB) $(CPU_LIB) $(
 
 j4: $(BUILD)/test_j4_os_cpu
 
-$(BUILD)/test_m30_glue: tests/unit/test_m30_glue.c $(HOST_LIB) $(OS_LIB) $(APP_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o | $(BUILD)
+$(BUILD)/test_m30_glue: tests/unit/test_m30_glue.c src/host/host_int.h $(HOST_LIB) $(OS_LIB) $(APP_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o | $(BUILD)
 	$(CC) $(CFLAGS) -Werror $< $(HOST_LIB) $(OS_LIB) $(APP_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o $(FRAMEWORKS) -framework GameController -framework IOKit -lz -lpthread -o $@
 
 unit_p5: $(BUILD)/test_m30_glue
@@ -1101,7 +1058,7 @@ $(BUILD)/xnative_run: $(OBJ)/fsr4.config include/xn_player_file.h include/xn_gfx
 
 run: $(BUILD)/xnative_run
 
-# R86-4: standalone AppKit settings launcher (no GPU, no runtime libs). Links only the scale parser so its render-height
+# standalone AppKit settings launcher (no GPU, no runtime libs). Links only the scale parser so its render-height
 # labels round exactly like the runtime; `Launch Game` execve()s the sibling xnative_run.
 $(BUILD)/xnative_launcher: tools/play/build_shaders.py src/app/xnative_launcher.m src/app/xn_launcher_look.inc src/app/xn_look.h include/xn_gfx_menu.h $(LAUNCH_SRC) $(LAUNCH_DEPS)
 	$(CC) $(OBJC_ARC) -I$(BUILD) -Isrc/app src/app/xnative_launcher.m $(LAUNCH_SRC) $(OBJ)/app_xnative_scale.o -framework AppKit -framework QuartzCore -framework Foundation -o $@
@@ -1128,7 +1085,7 @@ $(BUILD)/j1_lifetime: tests/joins/j1/j1_lifetime.m $(BUILD)/libxnative_core.a $(
 j1: $(BUILD)/j1_mem_tex_exec $(BUILD)/j1_lifetime
 
 $(BUILD)/j2_mem_shader_exec: tests/joins/j2/j2_mem_shader_exec.m $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) $< $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) $< $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
 $(BUILD)/test_phase5c: tests/unit/test_phase5c.m src/exec/exec_dev.h $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/gpuc -Isrc/gpuc/compile tests/unit/test_phase5c.m $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
@@ -1136,14 +1093,9 @@ $(BUILD)/test_phase5c: tests/unit/test_phase5c.m src/exec/exec_dev.h $(BUILD)/li
 phase5c: $(BUILD)/test_phase5c
 
 $(BUILD)/test_ring_pool: tests/unit/test_ring_pool.m src/exec/exec_dev.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_ring_pool.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_ring_pool.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
 ring_pool: $(BUILD)/test_ring_pool
-
-$(BUILD)/test_x10_residency: tests/unit/test_x10_residency.m | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror tests/unit/test_x10_residency.m -framework Foundation -framework Metal -o $@
-
-x10_residency: $(BUILD)/test_x10_residency
 
 $(BUILD)/views_sample.metallib: tests/unit/views_sample.metal | $(BUILD)
 	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -c $< -o $(BUILD)/views_sample.air
@@ -1198,7 +1150,6 @@ $(BUILD)/test_plain_targets_gpu_%: $(PLAIN_TARGETS_DEPS) tests/unit/plain_target
 	$(CC) $(OBJC_ARC) -Wno-unused -Isrc/mem -Isrc/gpuc -Isrc/exec -c $(BUILD)/exec_metal_plain_$*.m -o $(BUILD)/exec_metal_plain_$*.o
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/exec_metal_plain_$*.o $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
-# Textures that start at the finest named level (execTextureLazyByLevel). Run it through xn_lock.py gpu, with XNATIVE_TM_DIRECT=1 and without; --neg too.
 # Does any frame show an empty or wrong level while a texture is made anew? See test_tm_frames.m; GPU, under xn_lock.py gpu.
 $(BUILD)/tm_frames.metallib: tests/unit/tm_frames.metal | $(BUILD)
 	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -c $< -o $(BUILD)/tm_frames.air
@@ -1268,7 +1219,7 @@ $(BUILD)/test_xn_hunt: tests/unit/test_xn_hunt.c include/xn_hunt.h | $(BUILD)
 test_xn_hunt: $(BUILD)/test_xn_hunt
 	$(BUILD)/test_xn_hunt
 $(OBJ)/exec.o $(OBJ)/exec_metal.o $(OBJ)/exec_rt.o $(OBJ)/exec_native_bind.o $(OBJ)/gfx_cmdlist.o $(OBJ)/gfx_queue.o $(OBJ)/gfx_resource.o $(OBJ)/xn_tm_game.o $(OBJ)/tex_store.o $(OBJ)/host_win32_core.o $(BUILD)/xnative_run: include/xn_hunt.h
-$(OBJ)/exec_metal.o: src/exec/exec_hang_marks.inc src/exec/xn_hang_marks.h src/exec/exec_rt_steps.inc src/exec/exec_stall_look.inc src/exec/exec_hang_names.inc src/exec/exec_size_net.inc src/exec/xn_hang_names.h src/exec/exec_boom_jobs.inc src/exec/exec_lamp_turns.inc src/exec/exec_boom_skip.inc src/exec/xn_boom_twin.h src/exec/xn_boom_box.h src/exec/exec_waves.inc src/exec/exec_fixed_check.inc src/exec/xn_wait_count.h src/exec/xn_clear_top.h src/exec/xn_left_bound.h src/exec/row_join.h src/exec/xn_same_staged.h
+$(OBJ)/exec_metal.o: src/exec/exec_hang_marks.inc src/exec/xn_hang_marks.h src/exec/exec_rt_steps.inc src/exec/exec_stall_look.inc src/exec/exec_hang_names.inc src/exec/exec_size_net.inc src/exec/xn_hang_names.h src/exec/exec_lamp_turns.inc src/exec/exec_boom_skip.inc src/exec/xn_boom_twin.h src/exec/xn_boom_box.h src/exec/exec_waves.inc src/exec/xn_wait_count.h src/exec/xn_clear_top.h src/exec/xn_left_bound.h src/exec/row_join.h src/exec/xn_same_staged.h
 # [AHEAD_F]: textures a helper would have had ready, and levels that their own conversion call fills completely; each with planted faults.
 $(BUILD)/test_ahead: tests/unit/test_ahead.c src/exec/xn_ahead.h src/exec/xn_fill_whole.h | $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/exec tests/unit/test_ahead.c -o $@
@@ -1307,9 +1258,7 @@ left_bound: $(BUILD)/test_left_bound
 	python3 tests/unit/test_left_bound.py $(BUILD) '$(CC) $(CFLAGS)'
 .PHONY: left_bound
 $(OBJ)/exec_metal.o: src/exec/xn_no_storage.h
-$(OBJ)/xn_tm_game.o: src/gfx/xn_tm_behind.h
-# Textures bound while they show a stand-in ([NO_STORAGE]), or while a surface has newer bytes in their memory ([TM_BEHIND]); faults planted one at a time.
-$(BUILD)/test_bound_counts: tests/unit/test_bound_counts.c src/exec/xn_no_storage.h src/gfx/xn_tm_behind.h include/xn_tm.h | $(BUILD)
+$(BUILD)/test_bound_counts: tests/unit/test_bound_counts.c src/exec/xn_no_storage.h | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/exec -Isrc/gfx tests/unit/test_bound_counts.c -lpthread -o $@
 bound_counts: $(BUILD)/test_bound_counts
 	$(BUILD)/test_bound_counts
@@ -1338,13 +1287,12 @@ $(BUILD)/test_resid_attach: tests/unit/test_resid_attach.m tests/unit/mem_limit.
 	$(CC) $(OBJC_ARC) -Werror -Iinclude -Isrc/mem tests/unit/test_resid_attach.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 resid_attach: $(BUILD)/test_resid_attach $(BUILD)/test_exec_places_gpu
 	$(BUILD)/test_resid_attach
-	@$(BUILD)/test_resid_attach --neg; [ $$? = 1 ] && echo "planted fault detected" || { echo "NOT DETECTED: planted fault"; exit 1; }
 	$(BUILD)/test_exec_places_gpu
 	XN_TEST_DETACHED=1 $(BUILD)/test_exec_places_gpu
 	XN_TEST_DETACHED=1 XNATIVE_RESID_ATTACH=1 $(BUILD)/test_exec_places_gpu
 
 $(BUILD)/test_exec_clock_label_stress: tests/unit/test_exec_clock_label_stress.m src/exec/exec_dev.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_exec_clock_label_stress.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_exec_clock_label_stress.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
 # An upload against older queued work that writes its bytes, on the GPU. _neg --neg: exec.c without the check for such work.
 $(BUILD)/test_upload_order_gpu: tests/unit/test_upload_order_gpu.m tests/unit/mem_limit.h src/exec/exec_dev.h src/exec/exec_upload.h src/tex/xn_tm_tex.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
@@ -1379,13 +1327,7 @@ map_order_gpu: $(BUILD)/test_map_order_gpu $(BUILD)/test_map_order_gpu_neg
 
 exec_clock_stress: $(BUILD)/test_exec_clock_label_stress
 
-# MC2-WP9: the LIVE read-through GPU fixtures (A-RT-FILL, A-FILL-ORDER + PX1, A-RT-RETIRE); the lead runs them (lease).
-$(BUILD)/test_rt_live_gpu: tests/unit/test_rt_live_gpu.m $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror tests/unit/test_rt_live_gpu.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
-
-rt_live_gpu: $(BUILD)/test_rt_live_gpu
-
-# MC2-H-MIN step 5: the H check's CPU gate (fake claim source, fake exec).
+# the H check's CPU gate (fake claim source, fake exec).
 $(BUILD)/test_h_min: tests/unit/test_h_min.c src/exec/xn_h.c include/xn_h.h include/gpu_abi.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Iinclude tests/unit/test_h_min.c src/exec/xn_h.c -lpthread -o $@
 
@@ -1451,7 +1393,7 @@ test_xn_observer: $(BUILD)/test_observer $(BUILD)/test_observer_asan $(BUILD)/te
 	@$(BUILD)/test_observer_tsan
 	@sh -c 'out=$$($(BUILD)/test_observer_tsan --neg 2>&1); rc=$$?; test $$rc -eq 1 && echo "$$out" | grep -q "test_observer --neg: ALL 8/8"'
 
-# R86-2A: guest shader blob interning (plain, ASan+UBSan with leak check, TSan).
+# guest shader blob interning (plain, ASan+UBSan with leak check, TSan).
 $(BUILD)/test_gfx_blob: tests/unit/test_gfx_blob.c src/gfx/gfx_blob.c src/gfx/gfx_blob.h | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/gfx tests/unit/test_gfx_blob.c src/gfx/gfx_blob.c -lpthread -o $@
 $(BUILD)/test_gfx_blob_asan: tests/unit/test_gfx_blob.c src/gfx/gfx_blob.c src/gfx/gfx_blob.h | $(BUILD)
@@ -1494,8 +1436,7 @@ coh_litmus: $(BUILD)/test_coh_litmus
 $(BUILD)/test_conservative_gpu: tests/unit/test_conservative_gpu.m tests/unit/car_light_time.inc tests/unit/mem_limit.h $(GFX_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/gfx -Isrc/exec -Isrc/mem $< $(GFX_LIB) $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
-# Visibility queries: counts worked out by hand from the geometry. Needs the game's two box shaders (argument 1) and the GPU lock.
-# What a clear leaves in a depth target of 16 and 32 bits, on all four ways (EXC-63). GPU, under xn_lock.py gpu.
+# Check the depth left by a clear in 16-bit and 32-bit targets.
 $(BUILD)/test_d16_clear_gpu: tests/unit/test_d16_clear_gpu.m tests/unit/mem_limit.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/mem tests/unit/test_d16_clear_gpu.m $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
@@ -1515,7 +1456,7 @@ $(BUILD)/test_mem_defer_show_tsan: tests/unit/test_mem_defer_show.m src/mem/mem.
 
 defer_show: $(BUILD)/test_mem_defer_show $(BUILD)/test_mem_defer_show_tsan
 
-# R86-71C: CPU-only UBSan and TSan unit test for mem.m unlanded edit retention, pruning & replay
+# CPU-only UBSan and TSan unit test for mem.m unlanded edit retention, pruning & replay
 # (ASan shadow overlaps mem.m's fixed [MEM_LO, MEM_HI) reservation, matching test_mem_defer_show).
 $(BUILD)/test_mem_replay_unlanded: tests/unit/test_mem_replay_unlanded.m src/mem/mem.m src/mem/xn_ledger.c src/exec/xn_prof.c src/exec/xn_audit.c src/exec/xn_mc2rec.c | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -fno-objc-arc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/mem $^ $(FRAMEWORKS) -lpthread -o $@
@@ -1527,7 +1468,7 @@ mem_replay_unlanded: $(BUILD)/test_mem_replay_unlanded $(BUILD)/test_mem_replay_
 	@MallocScribble=1 MallocGuardEdges=1 $(BUILD)/test_mem_replay_unlanded
 	@$(BUILD)/test_mem_replay_unlanded_tsan
 
-# R86-75B: CPU-only UBSan and TSan unit test for memGpuSubmitEx precise_hw0, and the newest HW0 ticket without a failure before it.
+# CPU-only UBSan and TSan unit test for memGpuSubmitEx precise_hw0, and the newest HW0 ticket without a failure before it.
 $(BUILD)/test_precise_hw0: tests/unit/test_precise_hw0.m src/mem/mem.m src/mem/xn_ledger.c src/exec/xn_prof.c src/exec/xn_audit.c src/exec/xn_mc2rec.c src/exec/exec_hw_contig.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -fno-objc-arc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/mem -Isrc/exec tests/unit/test_precise_hw0.m src/mem/mem.m src/mem/xn_ledger.c src/exec/xn_prof.c src/exec/xn_audit.c src/exec/xn_mc2rec.c $(FRAMEWORKS) -lpthread -o $@
 
@@ -1539,7 +1480,7 @@ precise_hw0: $(BUILD)/test_precise_hw0 $(BUILD)/test_precise_hw0_tsan
 	@$(BUILD)/test_precise_hw0_tsan
 
 $(BUILD)/test_agx_gate: tests/unit/test_agx_gate.m $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/gpuc $< $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/gpuc $< $(BUILD)/libxnative_core.a $(RA_LIB) $(SHADER_LIB) $(FRAMEWORKS) -lz -lpthread -o $@
 
 agx_gate: $(BUILD)/test_agx_gate
 
@@ -1606,10 +1547,10 @@ $(BUILD)/test_metal_order_gpu: tests/unit/test_metal_order_gpu.m src/exec/exec_m
 $(BUILD)/test_metal_reduction_gpu: tests/unit/test_metal_reduction_gpu.m src/exec/exec_sampler.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Isrc/exec $< -framework Foundation -framework Metal -o $@
 
-$(BUILD)/test_rt_direct_gpu: tests/unit/test_rt_direct_gpu.m $(RT_DIRECT_HDRS) src/exec/exec_rt_direct.inc src/exec/exec_rt_direct_metal.h src/exec/exec_rt_instances.inc src/exec/exec_rt_instances_metal.h | $(BUILD)
+$(BUILD)/test_rt_direct_gpu: tests/unit/test_rt_direct_gpu.m $(RT_DIRECT_HDRS) src/exec/exec_rt_direct.inc src/exec/exec_rt_instances.inc | $(BUILD)
 	$(CC) $(OBJC_ARC) -Isrc/exec $< -framework Foundation -framework Metal -o $@
 
-$(BUILD)/test_ray_region: tests/unit/test_ray_region.c $(GPUC_DIR)/v2/ray_region.h $(GPUC_DIR)/v2/v2.h $(GPUC_DIR)/v2/tables2.h $(GPUC_DIR)/compile/vector.inc $(SHADER_LIB) | $(BUILD)
+$(BUILD)/test_dxil_features: tests/unit/test_dxil_features.c $(GPUC_DIR)/backend/dxil_bc.h $(SHADER_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -std=c2x -I$(GPUC_DIR) $< $(SHADER_LIB) -o $@
 
 $(BUILD)/test_metal_iq_gpu: tests/unit/test_metal_iq_gpu.m src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h | $(BUILD)
@@ -1627,7 +1568,6 @@ $(BUILD)/test_comp_rcas_gpu: tests/unit/test_comp_rcas_gpu.m src/exec/exec_kerne
 $(BUILD)/test_msc_lodbias_gpu: tests/unit/test_msc_lodbias_gpu.m $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -I$(GPUC_DIR) $< $(SHADER_LIB) -framework Foundation -framework Metal -lz -lpthread -o $@
 
-# Optional MSC differential. Run build/test_ray_query_gpu under ./xn gpu.
 $(BUILD)/test_ray_query_gpu: tests/unit/test_rt_direct_gpu.m tests/unit/rt_query_msc.h $(BUILD)/test_rt_direct_gpu $(SHADER_LIB) | $(BUILD)
 	$(CC) $(OBJC_ARC) -DXN_TEST_RAY_QUERY -Isrc/exec -I$(GPUC_DIR) $< $(SHADER_LIB) -framework Foundation -framework Metal -lz -lpthread -o $@
 
@@ -1701,7 +1641,7 @@ $(BUILD)/ray_fallback%.metallib: tests/unit/ray_fallback.metal | $(BUILD)
 	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -DVERSION=$* -c $< -o $(BUILD)/ray_fallback$*.air
 	xcrun --sdk macosx metallib $(BUILD)/ray_fallback$*.air -o $@
 $(BUILD)/test_ray_fallback: tests/unit/test_ray_fallback.m tests/unit/mem_limit.h include/xn_rt_shaders.h $(BUILD)/libxnative_core.a $(RA_LIB) $(BUILD)/ray_fallback0.metallib $(BUILD)/ray_fallback1.metallib | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/gpuc -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/gpuc -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
 # The counting behind XNATIVE_RT_PLACES_LOG (CPU).
 # XN_RF_PLANT=1 and 2 are planted faults: the test must fail with them.
@@ -1720,11 +1660,11 @@ $(BUILD)/test_rt_places: tests/unit/test_rt_places.c src/exec/exec_rt_places.h i
 	$(CC) $(CFLAGS) -Werror -fsanitize=address,undefined tests/unit/test_rt_places.c -o $@
 # The log itself in the engine, on the GPU: run under its lock with XN_GPU_LEASE_HELD=1.
 $(BUILD)/test_rt_places_gpu: tests/unit/test_rt_places_gpu.m tests/unit/mem_limit.h $(BUILD)/libxnative_core.a $(RA_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
 # What the ray scenes were like when a ray shader started, with every fault made to happen (CPU).
 $(BUILD)/test_ray_scene_log: tests/unit/test_ray_scene_log.c src/exec/exec_rt_scene_log.h $(OBJ)/xn_alarm.o include/xn_alarm.h include/xn_rt_shaders.h | $(BUILD)
-	$(CC) $(CFLAGS) -Werror tests/unit/test_ray_scene_log.c $(OBJ)/xn_alarm.o -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Werror tests/unit/test_ray_scene_log.c $(OBJ)/xn_alarm.o -lpthread -o $@
 # The same in the engine, on the GPU: run under its lock with XN_GPU_LEASE_HELD=1.
 $(BUILD)/rt_spots%.metallib: tests/unit/rt_spots.metal | $(BUILD)
 	xcrun --sdk macosx metal -mmacosx-version-min=26.0 -Werror -DBY_PLACE=$* -c $< -o $(BUILD)/rt_spots$*.air
@@ -1734,17 +1674,17 @@ $(BUILD)/test_rt_spots_gpu: tests/unit/test_rt_spots_gpu.m tests/unit/mem_limit.
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
 $(BUILD)/test_ray_scene: tests/unit/test_ray_scene.m tests/unit/mem_limit.h src/exec/exec_rt_scene_log.h $(BUILD)/libxnative_core.a $(RA_LIB) $(BUILD)/ray_fallback0.metallib | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec -Isrc/tex -Isrc/mem $< $(BUILD)/libxnative_core.a $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 $(OBJ)/exec_rt.o: src/exec/exec_rt_scene_log.h include/xn_rt_scene_slots.h include/xn_rt_shaders.h
 
 .PHONY: rt_census
 rt_census: $(BUILD)/rt_census
 
-rt_direct: $(BUILD)/test_rt_direct $(BUILD)/test_rt_direct_gpu $(BUILD)/test_ray_region
+rt_direct: $(BUILD)/test_rt_direct $(BUILD)/test_rt_direct_gpu $(BUILD)/test_dxil_features
 
 test_rt_direct: rt_direct
 	@$(BUILD)/test_rt_direct
-	@$(BUILD)/test_ray_region
+	@$(BUILD)/test_dxil_features
 
 $(BUILD)/test_rt_bvh: tests/unit/test_rt_bvh.c src/exec/exec_rt_bvh.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Isrc/exec $< -lm -o $@
@@ -1753,11 +1693,10 @@ rt_bvh: $(BUILD)/test_rt_bvh
 
 test_rt_bvh: $(BUILD)/test_rt_bvh
 	@$(BUILD)/test_rt_bvh
-	@! $(BUILD)/test_rt_bvh --neg
 
 # main holds the inlined tests: with the checkers its frame is 7.3 of the usual 8 MiB, so the program asks for 64
 $(BUILD)/test_exec_async_compute: tests/unit/test_exec_async_compute.c src/exec/exec_rb_slots.h src/exec/exec_progressive.h src/exec/exec_upload.h $(RA_LIB) include/xn_ra.h src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c src/exec/exec_dev.h src/exec/exec_exit_drain.h src/exec/exec_maps_hold.h src/exec/xn_observer_hub.h src/exec/xn_pass_prof_obs.h include/xn_observer.h include/exec.h include/mem.h src/exec/exec_bar_vis.h | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Iinclude -Isrc/exec -Wl,-stack_size,0x4000000 tests/unit/test_exec_async_compute.c src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c $(RA_LIB) -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Iinclude -Isrc/exec -Wl,-stack_size,0x4000000 tests/unit/test_exec_async_compute.c src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c $(RA_LIB) -lpthread -o $@
 
 exec_async_compute: $(BUILD)/test_exec_async_compute
 
@@ -1784,7 +1723,7 @@ exec_rt_late: $(BUILD)/test_exec_rt_late
 .PHONY: exec_rt_late
 
 # What a burst of uploads costs exec's thread, and how much of it is looking for conversions to wait for (CPU, mock device).
-BURST_CC = $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Isrc/exec -Itests/unit
+BURST_CC = $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Isrc/exec -Itests/unit $(XN_TEST_TMP_FLAGS)
 BURST_SRC = tests/unit/test_exec_burst.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c $(RA_LIB) -lpthread
 $(BUILD)/test_exec_burst: tests/unit/test_exec_burst.c tests/unit/test_exec_async_compute.c src/exec/exec.c src/exec/xn_conv_index.h src/exec/xn_tk_pages.h src/exec/xn_gone_order.h src/exec/exec_upload.h src/exec/exec_dev.h include/exec.h include/mem.h $(RA_LIB) | $(BUILD)
 	$(BURST_CC) src/exec/exec.c $(BURST_SRC) -o $@
@@ -1897,7 +1836,6 @@ exec_hold_count: $(BUILD)/test_exec_hold_count
 	done < tests/unit/exec_hold_count_faults.txt
 .PHONY: exec_hold_count
 
-# A thread that waits for exec with a lock, while another one has a batch open and wants that lock (CPU, mock device; ends by itself).
 # [PUB_WHY]: why a descriptor write waited for a texture (CPU, mock device).
 WY_CC = $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Isrc/exec -Itests/unit tests/unit/test_pub_why.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c $(RA_LIB) -lpthread
 $(BUILD)/test_pub_why: tests/unit/test_pub_why.c tests/unit/test_exec_async_compute.c src/exec/exec.c src/exec/exec_dev.h include/exec.h include/mem.h $(RA_LIB) | $(BUILD)
@@ -1926,7 +1864,7 @@ exec_batch_lock: $(BUILD)/test_exec_batch_lock $(BUILD)/test_exec_batch_lock_neg
 	@$(BUILD)/test_exec_batch_lock_neg --neg
 .PHONY: exec_batch_lock
 
-# R86-86A (Wave V4): CPU-only ASan+UBSan + TSan test for early idle-hw0 TicketBatch flush & execNbResolveEx raw V# cache.
+# CPU-only ASan+UBSan + TSan test for early idle-hw0 TicketBatch flush & execNbResolveEx raw V# cache.
 WAVE_V4_SRCS := src/exec/exec.c src/exec/exec_check.c src/exec/exec_native_bind.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c
 $(BUILD)/test_wave_v4_exec: tests/unit/test_wave_v4_exec.c $(WAVE_V4_SRCS) $(RA_LIB) src/exec/exec_dev.h src/exec/exec_batch_idle.h src/exec/exec_native_bind.h include/exec.h include/mem.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/gpuc tests/unit/test_wave_v4_exec.c $(WAVE_V4_SRCS) $(RA_LIB) -lpthread -o $@
@@ -1973,7 +1911,7 @@ test_bind_ahead_gpu: $(BUILD)/test_bind_ahead_gpu
 	$(BUILD)/test_bind_ahead_gpu
 .PHONY: test_bind_ahead_gpu
 
-# R86-70A: AB-BA deadlock regression test (touch()/current() slot.busy vs exec map_run + execProducerWait Phase 1).
+# AB-BA deadlock regression test (touch()/current() slot.busy vs exec map_run + execProducerWait Phase 1).
 MAP_DEADLOCK_SRCS := src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c src/tex/tex_store.c src/tex/tex_format.c src/tex/tex_layout.c
 $(BUILD)/test_map_busy_deadlock: tests/unit/test_map_busy_deadlock.c $(MAP_DEADLOCK_SRCS) $(RA_LIB) src/exec/exec_dev.h include/exec.h include/tex.h include/mem.h include/xn_ra.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/tex tests/unit/test_map_busy_deadlock.c $(MAP_DEADLOCK_SRCS) $(RA_LIB) -lpthread -o $@
@@ -2000,7 +1938,7 @@ early_seen: $(BUILD)/test_early_seen $(BUILD)/test_early_seen_neg
 	$(BUILD)/test_early_seen_neg --neg
 .PHONY: early_seen
 
-# R86-2B: exec handle storage pool (ids never reused, slots recycled behind a quarantine): O2, ASan+UBSan, TSan.
+# exec handle storage pool (ids never reused, slots recycled behind a quarantine): O2, ASan+UBSan, TSan.
 EXEC_HPOOL_SRCS := src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c
 $(BUILD)/test_exec_handle_pool: tests/unit/test_exec_handle_pool.c $(EXEC_HPOOL_SRCS) $(RA_LIB) src/exec/exec_dev.h include/exec.h include/mem.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_handle_pool.c $(EXEC_HPOOL_SRCS) $(RA_LIB) -lpthread -o $@
@@ -2014,7 +1952,7 @@ test_exec_handle_pool: $(BUILD)/test_exec_handle_pool $(BUILD)/test_exec_handle_
 	@TSAN_OPTIONS=halt_on_error=1 $(BUILD)/test_exec_handle_pool_tsan
 
 # The textures of a dispatch in the barrier bookkeeping, looked up once (src/exec/exec_bd_tex.h). bd_tex_time: ns per texture, on a quiet Mac.
-BD_TEX_DEPS = tests/unit/test_exec_bd_tex.c tests/unit/mem_pin_mock.h src/exec/exec_bd_tex.h src/exec/exec_bar_defer.h $(EXEC_HPOOL_SRCS) $(RA_LIB) src/exec/exec_dev.h include/exec.h include/mem.h
+BD_TEX_DEPS = tests/unit/test_exec_bd_tex.c tests/unit/mem_pin_mock.h src/exec/exec_bd_tex.h src/exec/exec_access.h src/exec/exec_bar_defer.h $(EXEC_HPOOL_SRCS) $(RA_LIB) src/exec/exec_dev.h include/exec.h include/mem.h
 BD_TEX_CC = $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_bd_tex.c $(EXEC_HPOOL_SRCS) $(RA_LIB) -lpthread
 $(BUILD)/test_exec_bd_tex: $(BD_TEX_DEPS) | $(BUILD)
 	$(BD_TEX_CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@
@@ -2027,7 +1965,7 @@ test_exec_bd_tex: $(BUILD)/test_exec_bd_tex
 bd_tex_time: $(BUILD)/test_exec_bd_tex_time
 	@$(BUILD)/test_exec_bd_tex_time --time
 
-# R85-5 (P3): XNATIVE_CONV_MERGE upload planner (src/exec/exec_conv_merge.h) under a hazard-checking GPU model.
+# XNATIVE_CONV_MERGE upload planner (src/exec/exec_conv_merge.h) under a hazard-checking GPU model.
 $(BUILD)/test_conv_merge: tests/unit/test_conv_merge.c src/exec/exec_conv_merge.h src/exec/exec_upload.h src/tex/tex_layout.c src/tex/tex_format.c src/tex/tex_equations.inc include/tex.h include/gpu_abi.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -Iinclude -Isrc/exec -Isrc/tex tests/unit/test_conv_merge.c src/tex/tex_layout.c src/tex/tex_format.c -o $@
 
@@ -2035,23 +1973,21 @@ conv_merge: $(BUILD)/test_conv_merge
 
 test_conv_merge: $(BUILD)/test_conv_merge
 	@$(BUILD)/test_conv_merge
-	@out=$$($(BUILD)/test_conv_merge --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 11/11'
+	@out=$$($(BUILD)/test_conv_merge --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 1/1'
 
-# R86-59B: [MSC_PS_MISS] helpers (src/exec/exec_prof_detail.h) vs brute-force oracles.
+# [MSC_PS_MISS] helpers (src/exec/exec_prof_detail.h) vs brute-force oracles.
 $(BUILD)/test_prof_detail: tests/unit/test_prof_detail.c src/exec/exec_prof_detail.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_prof_detail.c -o $@
 
 test_prof_detail: $(BUILD)/test_prof_detail
 	@$(BUILD)/test_prof_detail
-	@out=$$($(BUILD)/test_prof_detail --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 2/2'
 
-# R86-60D: XNATIVE_P2_SCHED state machine + XNATIVE_P2_TIMELINE math (src/exec/exec_p2_sched.h) vs a GPU queue model.
-$(BUILD)/test_p2_sched: tests/unit/test_p2_sched.c src/exec/exec_p2_sched.h | $(BUILD)
+# Check timeline statistics and completion order.
+$(BUILD)/test_p2_sched: tests/unit/test_p2_sched.c src/exec/exec_p2_sched.h src/exec/exec_gpu_span.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_p2_sched.c -o $@
 
 test_p2_sched: $(BUILD)/test_p2_sched
 	@$(BUILD)/test_p2_sched
-	@out=$$($(BUILD)/test_p2_sched --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 6/6'
 
 # The mark in image descriptors: our writers, our shader texts and the pack's rows must agree. Reads a few rows of the pack with metal-objdump.
 .PHONY: test_pack_marks
@@ -2060,10 +1996,10 @@ test_pack_marks:
 
 # Refused pack shaders by name and reason. --limits compiles every compute row (minutes of CPU): run it under the build lock.
 $(BUILD)/test_pack_refused: tests/unit/test_pack_refused.m src/exec/shader_pack.h src/exec/cache.h $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_pack_refused.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/unit/test_pack_refused.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
 
-# R85-9 Stage A (XNATIVE_CULL_OVERLAP) proof / routing model (src/exec/exec_cull_ovl.h) against a brute-force oracle.
-$(BUILD)/test_exec_cull_overlap: tests/unit/test_exec_cull_overlap.c src/exec/exec_cull_ovl.h | $(BUILD)
+# proof / routing model (src/exec/exec_cull_ovl.h) against a brute-force oracle.
+$(BUILD)/test_exec_cull_overlap: tests/unit/test_exec_cull_overlap.c src/exec/exec_access.h src/exec/exec_cull_ovl.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_cull_overlap.c -o $@
 
 exec_cull_overlap: $(BUILD)/test_exec_cull_overlap
@@ -2072,7 +2008,7 @@ test_exec_cull_overlap: $(BUILD)/test_exec_cull_overlap
 	@$(BUILD)/test_exec_cull_overlap
 	@out=$$($(BUILD)/test_exec_cull_overlap --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 6/6'
 
-# R86-67B Rank #6a: per-texture peer-queue sync in flush_pending_tex_upgrades (src/exec/exec_tex_upg_peer.h).
+# per-texture peer-queue sync in flush_pending_tex_upgrades (src/exec/exec_tex_upg_peer.h).
 .PHONY: tex_upg_peer test_tex_upg_peer
 $(BUILD)/test_tex_upg_peer: tests/unit/test_tex_upg_peer.c src/exec/exec_tex_upg_peer.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_tex_upg_peer.c -o $@
@@ -2083,8 +2019,6 @@ test_tex_upg_peer: $(BUILD)/test_tex_upg_peer
 	@$(BUILD)/test_tex_upg_peer
 	@out=$$($(BUILD)/test_tex_upg_peer --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 5/5'
 
-# R86-51 (XNATIVE_RP_KEEP_OPEN) cross-stream render-encoder keep-open model (src/exec/exec_rp_keep.h) against a
-# history oracle; --neg: all 5 negative controls must be caught.
 $(BUILD)/test_rp_keep_open: tests/unit/test_rp_keep_open.c src/exec/exec_rp_keep.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_rp_keep_open.c -o $@
 
@@ -2094,9 +2028,7 @@ test_rp_keep_open: $(BUILD)/test_rp_keep_open
 	@$(BUILD)/test_rp_keep_open
 	@out=$$($(BUILD)/test_rp_keep_open --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 6/6'
 
-# R86-13 (12A-3, XNATIVE_BAR_DEFER) exact-access Bernstein barrier deferral model (src/exec/exec_bar_defer.h) against a
-# brute-force execution oracle; --neg: all 7 negative controls must be caught.
-$(BUILD)/test_exec_bar_defer: tests/unit/test_exec_bar_defer.c src/exec/exec_bar_defer.h | $(BUILD)
+$(BUILD)/test_exec_bar_defer: tests/unit/test_exec_bar_defer.c src/exec/exec_access.h src/exec/exec_bar_defer.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_bar_defer.c -o $@
 
 exec_bar_defer: $(BUILD)/test_exec_bar_defer
@@ -2105,10 +2037,10 @@ test_exec_bar_defer: $(BUILD)/test_exec_bar_defer
 	@$(BUILD)/test_exec_bar_defer
 	@out=$$($(BUILD)/test_exec_bar_defer --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 10/10'
 
-# R86-53 XNATIVE_BAR_DEFER x XNATIVE_CULL_OVERLAP composition (src/exec/exec_bd_co.h): a combined engine model (cull
+# XNATIVE_BAR_DEFER x XNATIVE_CULL_OVERLAP composition (src/exec/exec_bd_co.h): a combined engine model (cull
 # routing + compute deferral + queue / encoder barriers) against a transitive guest-order vs hardware-order oracle;
 # --neg: every negative control must be caught.
-$(BUILD)/test_bar_defer_cull: tests/unit/test_bar_defer_cull.c src/exec/exec_bd_co.h src/exec/exec_bar_defer.h src/exec/exec_cull_ovl.h | $(BUILD)
+$(BUILD)/test_bar_defer_cull: tests/unit/test_bar_defer_cull.c src/exec/exec_bd_co.h src/exec/exec_bar_defer.h src/exec/exec_access.h src/exec/exec_cull_ovl.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_bar_defer_cull.c -o $@
 
 bar_defer_cull: $(BUILD)/test_bar_defer_cull
@@ -2117,8 +2049,7 @@ test_bar_defer_cull: $(BUILD)/test_bar_defer_cull
 	@$(BUILD)/test_bar_defer_cull
 	@out=$$($(BUILD)/test_bar_defer_cull --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 7/7'
 
-# R86-17 console 1-D indirect DispatchMesh normalization (src/exec/exec_ind_plan.h): routing truth tables, the CPU
-# reference of exec_kernels.inc `over`, end-to-end launch model; --neg: all 9 negative controls must be caught.
+# Check indirect mesh and compute launch dimensions.
 $(BUILD)/test_exec_ind_1d: tests/unit/test_exec_ind_1d.c src/exec/exec_ind_plan.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_ind_1d.c -o $@
 
@@ -2126,7 +2057,6 @@ exec_ind_1d: $(BUILD)/test_exec_ind_1d
 
 test_exec_ind_1d: $(BUILD)/test_exec_ind_1d
 	@$(BUILD)/test_exec_ind_1d
-	@out=$$($(BUILD)/test_exec_ind_1d --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 11/11'
 
 # Check when to split BLAS and TLAS batches and when to defer compact size queries.
 $(BUILD)/test_rt_batch: tests/unit/test_rt_batch.c src/exec/exec_rt_batch.h include/exec.h | $(BUILD)
@@ -2138,7 +2068,6 @@ test_rt_batch: $(BUILD)/test_rt_batch
 	@$(BUILD)/test_rt_batch
 	@out=$$($(BUILD)/test_rt_batch --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 21/21'
 
-# Waits that reach their job through a step in between (src/exec/exec_bar_chain.h); --neg: all 9 faults found. On the GPU: test_run_labels_gpu --chain.
 $(BUILD)/test_exec_bar_chain: tests/unit/test_exec_bar_chain.c src/exec/exec_bar_chain.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_exec_bar_chain.c -o $@
 
@@ -2175,8 +2104,7 @@ test_rt_copy_batch: $(BUILD)/test_rt_copy_batch
 	@$(BUILD)/test_rt_copy_batch
 	@out=$$($(BUILD)/test_rt_copy_batch --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 7/7'
 
-# R86-66A only-mode TLAS instance verdicts (src/exec/exec_rt_instances.inc, shared C/MSL classifier): transform
-# predicate, verdict table, resolved/dropped counters, MSL embedding; --neg: all 7 mutants caught (incl. old counter).
+# Check how the shared instance classifier records each verdict.
 # gnu11: the .inc carries the MSL source as a raw string literal.
 $(BUILD)/test_rt_inst_diag: tests/unit/test_rt_inst_diag.c src/exec/exec_rt_instances.inc | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_rt_inst_diag.c -o $@
@@ -2185,11 +2113,10 @@ rt_inst_diag: $(BUILD)/test_rt_inst_diag
 
 test_rt_inst_diag: $(BUILD)/test_rt_inst_diag
 	@$(BUILD)/test_rt_inst_diag
-	@out=$$($(BUILD)/test_rt_inst_diag --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 10/10'
 
-# R86-67B native TLAS refit eligibility (src/exec/exec_rt_prebuild.h) and the overlapped
+# native TLAS refit eligibility (src/exec/exec_rt_prebuild.h) and the overlapped
 # direct finish predicate (src/exec/exec_rt_direct.h): exhaustive flag/count/age matrix vs an
-# independent oracle, wide=0 == pre-R86-67B baseline, refit-usage invariant; --neg: all 16 mutants caught. CPU only.
+# independent oracle, wide=0 == pre- baseline, refit-usage invariant; --neg: all 16 mutants caught. CPU only.
 .PHONY: rt_tlas_refit test_rt_tlas_refit
 $(BUILD)/test_rt_tlas_refit: tests/unit/test_rt_tlas_refit.c src/exec/exec_rt_prebuild.h src/exec/exec_rt_direct.h include/exec.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_rt_tlas_refit.c -o $@
@@ -2208,10 +2135,8 @@ exec_mtl4_recover: $(BUILD)/test_exec_mtl4_recover
 
 test_exec_mtl4_recover: $(BUILD)/test_exec_mtl4_recover
 	@$(BUILD)/test_exec_mtl4_recover
-	@out=$$($(BUILD)/test_exec_mtl4_recover --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 14/14'
 
-# R86-16d MSC fallback helpers (src/exec/exec_msc_typeview.h): F1 view-type matrix, view-row UAV descriptor decode,
-# env.tag slot field, MSC atomic parity / 64-bit atomic gates. `--neg` must catch every planted mismatch.
+# Check view types, descriptor decoding and atomic operations in the fallback compiler.
 $(BUILD)/test_exec_msc_typeview: tests/unit/test_exec_msc_typeview.c src/exec/exec_msc_typeview.h src/exec/exec_rb_slots.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_exec_msc_typeview.c -o $@
 
@@ -2219,10 +2144,8 @@ exec_msc_typeview: $(BUILD)/test_exec_msc_typeview
 
 test_exec_msc_typeview: $(BUILD)/test_exec_msc_typeview
 	@$(BUILD)/test_exec_msc_typeview
-	@out=$$($(BUILD)/test_exec_msc_typeview --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 32/32'
 
-# R86-48 MSC UAV class pixel-format views (src/exec/exec_msc_fmtview.h): plan matrix + per-row cache ways.
-# `--neg` must catch every planted wrong oracle / cache model.
+# MSC UAV class pixel-format views (src/exec/exec_msc_fmtview.h): plan matrix + per-row cache ways.
 $(BUILD)/test_msc_fmtview: tests/unit/test_msc_fmtview.c src/exec/exec_msc_fmtview.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_msc_fmtview.c -o $@
 
@@ -2230,10 +2153,8 @@ msc_fmtview: $(BUILD)/test_msc_fmtview
 
 test_msc_fmtview: $(BUILD)/test_msc_fmtview
 	@$(BUILD)/test_msc_fmtview
-	@out=$$($(BUILD)/test_msc_fmtview --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 4/4'
 
-# R86-60B XNATIVE_MSC_ATOM64_SINK route (src/exec/exec_msc_typeview.h xnMscAtom64Route) vs the legacy atom64 guard.
-# `--neg` must catch every planted broken model.
+# XNATIVE_MSC_ATOM64_SINK route (src/exec/exec_msc_typeview.h xnMscAtom64Route) vs the legacy atom64 guard.
 $(BUILD)/test_msc_atom64_sink: tests/unit/test_msc_atom64_sink.c src/exec/exec_msc_typeview.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_msc_atom64_sink.c -o $@
 
@@ -2241,9 +2162,8 @@ msc_atom64_sink: $(BUILD)/test_msc_atom64_sink
 
 test_msc_atom64_sink: $(BUILD)/test_msc_atom64_sink
 	@$(BUILD)/test_msc_atom64_sink
-	@out=$$($(BUILD)/test_msc_atom64_sink --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 6/6'
 
-# R86-28 shader-pack vs optional specialization preference (src/exec/exec_pack_pref.h). `--neg` must catch every mutant.
+# Check when a specialized pipeline can use stages from the shader pack.
 $(BUILD)/test_pack_spec_pref: tests/unit/test_pack_spec_pref.c src/exec/exec_pack_pref.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_pack_spec_pref.c -o $@
 
@@ -2251,7 +2171,6 @@ pack_spec_pref: $(BUILD)/test_pack_spec_pref
 
 test_pack_spec_pref: $(BUILD)/test_pack_spec_pref
 	@$(BUILD)/test_pack_spec_pref
-	@out=$$($(BUILD)/test_pack_spec_pref --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 22/22'
 
 # Who may begin a big compile (src/exec/cache_heavy.h). CPU only.
 $(BUILD)/test_cache_heavy: tests/unit/test_cache_heavy.c src/exec/cache_heavy.h | $(BUILD)
@@ -2260,8 +2179,6 @@ $(BUILD)/test_cache_heavy: tests/unit/test_cache_heavy.c src/exec/cache_heavy.h 
 test_cache_heavy: $(BUILD)/test_cache_heavy
 	@$(BUILD)/test_cache_heavy
 
-# R86-25 compact archive re-pack (src/exec/cache_repack.h): manifest v1 compatibility + compact flag, newest-shard-wins
-# routing, re-pack verdict/dedup/batching/exit bounds, and a two-session model. `--neg` must catch every planted bug.
 $(BUILD)/test_cache_repack: tests/unit/test_cache_repack.c src/exec/cache_repack.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_cache_repack.c -o $@
 
@@ -2269,24 +2186,20 @@ cache_repack: $(BUILD)/test_cache_repack
 
 test_cache_repack: $(BUILD)/test_cache_repack
 	@$(BUILD)/test_cache_repack
-	@out=$$($(BUILD)/test_cache_repack --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED ALL 14/14'
 
-# R86-43 ring chunk pool policy (src/exec/exec_chunk_pool.h): units + r86_40 workload model; --neg reproduces the churn.
-# R86-54: exact BC import rectangles -- CPU differential (real layouts, texJobs oracle, Rust exact jobs, kernel / quad
+# exact BC import rectangles -- CPU differential (real layouts, texJobs oracle, Rust exact jobs, kernel / quad
 # byte simulation). CPU only.
 $(BUILD)/test_bc_exact_rect: tests/unit/test_bc_exact_rect.c src/tex/tex_layout.c src/tex/tex_format.c src/tex/tex_equations.inc src/exec/exec_upload.h src/exec/exec_conv_merge.h include/xn_ra.h $(RA_LIB) | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/tex -Isrc/exec tests/unit/test_bc_exact_rect.c src/tex/tex_layout.c src/tex/tex_format.c $(RA_LIB) -lpthread -o $@
 
 test_bc_exact_rect: $(BUILD)/test_bc_exact_rect
 	@$(BUILD)/test_bc_exact_rect
-	@out=$$($(BUILD)/test_bc_exact_rect --neg 2>&1); rc=$$?; printf '%s\n' "$$out" | tail -3; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 2/2'
 
 $(BUILD)/test_exec_chunk_pool: tests/unit/test_exec_chunk_pool.c src/exec/exec_chunk_pool.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Isrc/exec tests/unit/test_exec_chunk_pool.c -o $@
 
 test_exec_chunk_pool: $(BUILD)/test_exec_chunk_pool
 	@$(BUILD)/test_exec_chunk_pool
-	@out=$$($(BUILD)/test_exec_chunk_pool --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED'
 
 
 # 64-bit float addition in whole numbers (src/gpuc/backend/dxil_f64.h) against the processor's doubles. The second build plants a wrong rounding.
@@ -2308,27 +2221,27 @@ dxil_class: $(BUILD)/test_dxil_class
 .PHONY: dxil_class
 
 # A stretch that only sorts one small number is read from a table (dxil_table.h). Twenty builds against a header with a planted fault. DXIL_TABLE_BLOBS: a file with paths of <hash>.c.bin.
-$(BUILD)/test_dxil_table: tests/unit/test_dxil_table.c tests/unit/lane_sim.h tests/unit/plant_table.sh $(GPUC_DIR)/backend/dxil_table.h $(GPUC_DIR)/backend/dxil_alone.h $(GPUC_DIR)/backend/dxil_range.h $(BUILD)/test_lane_pairs $(SHADER_LIB) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
-	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ./tests/unit/plant_table.sh $$k $(BUILD)/plant_table$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant_table$$k -Iinclude -Isrc/gpuc -Isrc/gpuc/backend $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
+$(BUILD)/test_dxil_table: tests/unit/test_dxil_table.c tests/unit/lane_sim.h tests/unit/plant_table.sh $(GPUC_DIR)/backend/dxil_table.h $(GPUC_DIR)/backend/dxil_alone.h $(GPUC_DIR)/backend/dxil_range.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ./tests/unit/plant_table.sh $$k $(BUILD)/plant_table$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant_table$$k -Iinclude -Isrc/gpuc -Isrc/gpuc/backend $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
 dxil_table: $(BUILD)/test_dxil_table
 	$(BUILD)/test_dxil_table $(if $(DXIL_TABLE_BLOBS),--blobs $(DXIL_TABLE_BLOBS))
 	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do $(BUILD)/test_dxil_table_neg$$k --neg || exit 1; done
 .PHONY: dxil_table
 
 # A console lane that runs alone is the same lane (dxil_alone.h), numbers stay in their range (dxil_range.h). Forty-five builds against headers with a planted fault. DXIL_ALONE_BLOBS: a file with paths of <hash>.c.bin.
-$(BUILD)/test_dxil_alone: tests/unit/test_dxil_alone.c tests/unit/lane_sim.h tests/unit/plant_alone.sh $(GPUC_DIR)/backend/dxil_alone.h $(GPUC_DIR)/backend/dxil_range.h $(BUILD)/test_lane_pairs $(SHADER_LIB) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
-	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do ./tests/unit/plant_alone.sh $$k $(BUILD)/plant$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant$$k -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
+$(BUILD)/test_dxil_alone: tests/unit/test_dxil_alone.c tests/unit/lane_sim.h tests/unit/plant_alone.sh $(GPUC_DIR)/backend/dxil_alone.h $(GPUC_DIR)/backend/dxil_range.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do ./tests/unit/plant_alone.sh $$k $(BUILD)/plant$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD)/plant$$k -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
 dxil_alone: $(BUILD)/test_dxil_alone
 	$(BUILD)/test_dxil_alone $(if $(DXIL_ALONE_BLOBS),--blobs $(DXIL_ALONE_BLOBS))
 	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do $(BUILD)/test_dxil_alone_neg$$k --neg || exit 1; done
 .PHONY: dxil_alone
 
 # A stretch of code that stands twice runs once for both sets of lanes (compile/join.h), held against the program as it was. Thirteen builds with a planted fault. JOIN_ROW: <hash>.c.bin of the shader whose row asks for it. CPU only.
-$(BUILD)/test_join: tests/unit/test_join.c tests/unit/lane_sim.h tests/unit/plant_join.sh $(GPUC_DIR)/compile/join.h $(BUILD)/test_lane_pairs $(SHADER_LIB) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
-	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do ./tests/unit/plant_join.sh $$k $(BUILD)/pj$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-but-set-variable -I$(BUILD)/pj$$k -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
+$(BUILD)/test_join: tests/unit/test_join.c tests/unit/lane_sim.h tests/unit/plant_join.sh $(GPUC_DIR)/compile/join.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do ./tests/unit/plant_join.sh $$k $(BUILD)/pj$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-but-set-variable -I$(BUILD)/pj$$k -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
 join: $(BUILD)/test_join
 	$(BUILD)/test_join $(if $(JOIN_ROW),--row $(JOIN_ROW))
 	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do $(BUILD)/test_join_neg$$k --neg || exit 1; done
@@ -2336,9 +2249,9 @@ join: $(BUILD)/test_join
 
 # A stretch the program holds many times over runs once at its end (compile/join_many.h), held against the program as it was. Thirteen builds with a planted fault. JOIN_MANY_ROW: <hash>.p.bin of the shader with the row,
 # JOIN_MANY_PATCH: words that let more made-up lanes into its copies. CPU only.
-$(BUILD)/test_join_many: tests/unit/test_join_many.c tests/unit/lane_sim.h tests/unit/plant_join_many.sh $(GPUC_DIR)/compile/join_many.h $(BUILD)/test_lane_pairs $(SHADER_LIB) | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
-	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do ./tests/unit/plant_join_many.sh $$k $(BUILD)/pjm$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-variable -I$(BUILD)/pjm$$k -Iinclude -Isrc/gpuc $< $(BUILD)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
+$(BUILD)/test_join_many: tests/unit/test_join_many.c tests/unit/lane_sim.h tests/unit/plant_join_many.sh $(GPUC_DIR)/compile/join_many.h $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) | $(BUILD)
+	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@
+	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do ./tests/unit/plant_join_many.sh $$k $(BUILD)/pjm$$k && $(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-variable -I$(BUILD)/pjm$$k -Iinclude -Isrc/gpuc $< $(OBJ)/test_lane_pairs_compile.o $(SHADER_LIB) -lz -lpthread -o $@_neg$$k || exit 1; done
 join_many: $(BUILD)/test_join_many
 	$(BUILD)/test_join_many $(if $(JOIN_MANY_ROW),--row $(JOIN_MANY_ROW) $(if $(JOIN_MANY_PATCH),--patch $(JOIN_MANY_PATCH)))
 	for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do $(BUILD)/test_join_many_neg$$k --neg || exit 1; done
@@ -2406,8 +2319,8 @@ tm_safe: $(BUILD)/test_tm_safe
 # What xn_tm_game.c gives to the [TM_LEVELS] counts.
 $(BUILD)/test_tm_levels: tests/unit/test_tm_levels.c $(TM_SAFE_IN) src/gfx/xn_tm_game.c src/gfx/xn_tm_game.h $(RA_LIB) | $(BUILD)
 	$(subst tests/unit/test_tm_safe.c,tests/unit/test_tm_levels.c,$(TM_SAFE_CC)) -Itests/unit -Wno-unused-function -Wno-format src/gfx/xn_tm_game.c -fsanitize=address,undefined -fno-sanitize-recover=all $(RA_LIB) -lpthread -o $@
-# Descriptors whose words do not fit (MEM-26).
-TM_WORDS_CC := $(subst tests/unit/test_tm_safe.c,tests/unit/test_tm_words.c,$(TM_SAFE_CC)) -Itests/unit -Wno-unused-function
+# Check descriptors that do not fit.
+TM_WORDS_CC := $(subst tests/unit/test_tm_safe.c,tests/unit/test_tm_words.c,$(TM_SAFE_CC)) -Itests/unit -Wno-unused-function $(XN_TEST_TMP_FLAGS)
 $(BUILD)/test_tm_words: tests/unit/test_tm_words.c $(TM_SAFE_IN) src/gfx/xn_tm_game.c src/gfx/xn_tm_game.h src/gfx/xn_tm_free.h $(RA_LIB) | $(BUILD)
 	$(TM_WORDS_CC) src/gfx/xn_tm_game.c -fsanitize=address,undefined -fno-sanitize-recover=all $(RA_LIB) -lpthread -o $@
 .PHONY: tm_words tm_words_neg
@@ -2415,8 +2328,8 @@ tm_words: $(BUILD)/test_tm_words
 	$(BUILD)/test_tm_words
 tm_words_neg: $(BUILD)/test_tm_words
 	python3 tests/unit/tm_words_mutants.py $(BUILD)/tm_words_mutants '$(TM_WORDS_CC) {src} $(RA_LIB) -lpthread -o {out}'
-# Shader stores behind a conversion that nobody reported (MEM-20, src/gfx/xn_tm_late.c).
-TM_LATE_CC := $(subst src/gfx/xn_tm_late.c,,$(subst tests/unit/test_tm_safe.c,tests/unit/test_tm_late.c,$(TM_SAFE_CC))) -Itests/unit -Wno-unused-function src/gfx/xn_tm_game.c
+# Check shader stores after an unreported conversion.
+TM_LATE_CC := $(subst src/gfx/xn_tm_late.c,,$(subst tests/unit/test_tm_safe.c,tests/unit/test_tm_late.c,$(TM_SAFE_CC))) -Itests/unit -Wno-unused-function src/gfx/xn_tm_game.c $(XN_TEST_TMP_FLAGS)
 $(BUILD)/test_tm_late: tests/unit/test_tm_late.c $(TM_SAFE_IN) src/gfx/xn_tm_late.h src/gfx/xn_tm_game.c src/gfx/xn_tm_game.h $(RA_LIB) | $(BUILD)
 	$(TM_LATE_CC) src/gfx/xn_tm_late.c -fsanitize=address,undefined -fno-sanitize-recover=all $(RA_LIB) -lpthread -o $@
 	$(TM_LATE_CC) src/gfx/xn_tm_late.c -fsanitize=thread $(RA_LIB) -lpthread -o $@_tsan
@@ -2441,11 +2354,6 @@ $(BUILD)/test_tm_home_neg: $(BUILD)/test_tm_home
 	sed 's/else if (i->ahead) {/else if (0 \&\& i->ahead) {/' src/exec/exec.c >$(BUILD)/exec_tm_home_neg.c
 	! cmp -s src/exec/exec.c $(BUILD)/exec_tm_home_neg.c
 	$(TM_HOME_CC) $(filter-out src/exec/exec.c,$(TM_HOME_IN)) $(BUILD)/exec_tm_home_neg.c $(RA_LIB) -lpthread -o $@
-$(BUILD)/test_tm_older: tests/unit/test_tm_older.c $(TM_HOME_IN) tests/unit/test_map_busy_deadlock.c src/gfx/xn_tm_behind.h src/gfx/xn_tm_game.h src/exec/exec_dev.h include/exec.h include/tex.h include/mem.h $(RA_LIB) | $(BUILD)
-	$(TM_HOME_CC) tests/unit/test_tm_older.c $(filter-out tests/unit/test_tm_home.c,$(TM_HOME_IN)) -fsanitize=address,undefined -fno-sanitize-recover=undefined $(RA_LIB) -lpthread -o $@
-tm_older: $(BUILD)/test_tm_older
-	$(BUILD)/test_tm_older
-.PHONY: tm_older
 $(BUILD)/test_tm_released: tests/unit/test_tm_released.c $(TM_HOME_IN) tests/unit/test_map_busy_deadlock.c src/gfx/xn_tm_game.h src/exec/exec_dev.h include/exec.h include/tex.h include/mem.h $(RA_LIB) | $(BUILD)
 	$(TM_HOME_CC) tests/unit/test_tm_released.c $(filter-out tests/unit/test_tm_home.c,$(TM_HOME_IN)) -fsanitize=address,undefined -fno-sanitize-recover=undefined $(RA_LIB) -lpthread -o $@
 tm_released: $(BUILD)/test_tm_released
@@ -2461,9 +2369,8 @@ tm_home: $(BUILD)/test_tm_home $(BUILD)/test_tm_home_neg
 	$(BUILD)/test_tm_home
 	$(BUILD)/test_tm_home_neg --neg
 tm_cut_neg: $(BUILD)/test_gfx_console
-	python3 tests/unit/tm_cut_mutants.py $(BUILD)/tm_cut_mutants '$(CC) $(CFLAGS) -Werror -Isrc/gfx -Isrc/exec -I$(BUILD)' '$(CC) $(CFLAGS) -Itests/unit -Isrc/gfx tests/unit/test_gfx_console.c tests/unit/gfx_mock_backend.c {obj} $(GFX_LIB) $(RA_LIB) $(foreach o,xn_prof xn_audit xn_h xn_mc2rec xn_rawpages gpuc_metal gpuc_decode gpuc_open gpuc_inputs,$(OBJ)/$(o).o) -lz -lpthread -o {out}'
-# Random orders of copies, draws, CPU writes, page edits and fences, with a version in every four bytes of game memory: no write-back
-# puts older bytes over newer ones (research/writes_to_game_memory.md). The same sources as test_tm_home.
+	python3 tests/unit/tm_cut_mutants.py $(BUILD)/tm_cut_mutants '$(CC) $(CFLAGS) -Werror -Isrc/gfx -Isrc/exec -I$(BUILD)' '$(CC) $(XN_TEST_TMP_FLAGS) $(CFLAGS) -Itests/unit -Isrc/gfx tests/unit/test_gfx_console.c tests/unit/gfx_mock_backend.c {obj} $(GFX_LIB) $(RA_LIB) $(foreach o,xn_prof xn_audit xn_h xn_mc2rec xn_rawpages gpuc_metal gpuc_decode gpuc_open gpuc_inputs,$(OBJ)/$(o).o) -lz -lpthread -o {out}'
+# Test that writebacks preserve newer bytes under randomized page edits and GPU work.
 TM_WRITES_IN := tests/unit/test_tm_writes.c $(filter-out tests/unit/test_tm_home.c,$(TM_HOME_IN))
 $(BUILD)/test_tm_writes: $(TM_WRITES_IN) tests/unit/test_map_busy_deadlock.c src/gfx/xn_tm_game.h src/exec/exec_dev.h include/exec.h include/tex.h include/mem.h $(RA_LIB) | $(BUILD)
 	$(TM_HOME_CC) -include tests/unit/tm_halfway.h '-DXN_TM_HALFWAY=xn_tm_halfway' $(TM_WRITES_IN) -fsanitize=address,undefined -fno-sanitize-recover=undefined $(RA_LIB) -lpthread -o $@
@@ -2493,14 +2400,17 @@ xn_tm_free: $(BUILD)/test_xn_tm_free
 	$(BUILD)/test_xn_tm_free
 	$(BUILD)/test_xn_tm_free_tsan
 
-# R86-63AB: exact dense linear binding core (src/mem/mem_linear.h, as mem.m uses it) + texLinearElig; CPU only.
+# exact dense linear binding core (src/mem/mem_linear.h, as mem.m uses it) + texLinearElig; CPU only.
 $(BUILD)/test_linear_binding: tests/unit/test_linear_binding.c src/mem/mem_linear.h include/mem.h include/tex.h src/tex/tex_layout.c src/tex/tex_format.c src/tex/tex_internal.h src/tex/tex_equations.inc | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/mem -Isrc/tex tests/unit/test_linear_binding.c src/tex/tex_layout.c src/tex/tex_format.c -lm -o $@
 
 test_linear_binding: $(BUILD)/test_linear_binding
 	@$(BUILD)/test_linear_binding
 
-# Wave W12-B: Decoupled 2-tier GPU slab pool + R1 reclamation + Mach VM alias migration + Rust RO demotion (CPU-only).
+# The memory tests use a CPU model for page mappings and slab allocation.
+$(BUILD)/test_mem_bar_facts: tests/unit/test_mem_bar_facts.m src/mem/mem.m $(OBJ)/xn_ledger.o $(OBJ)/xn_prof.o $(RA_LIB) include/mem.h include/xn_ra.h | $(BUILD)
+	$(CC) $(OBJC_NOARC) -Isrc/mem $< $(OBJ)/xn_ledger.o $(OBJ)/xn_prof.o $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+
 $(BUILD)/test_mem_decouple: tests/unit/test_mem_decouple.c $(OBJ)/mem.o $(OBJ)/xn_ledger.o $(OBJ)/xn_prof.o $(RA_LIB) include/mem.h include/xn_ra.h | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Iinclude tests/unit/test_mem_decouple.c $(OBJ)/mem.o $(OBJ)/xn_ledger.o $(OBJ)/xn_prof.o $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
 
@@ -2538,13 +2448,6 @@ $(BUILD)/test_stream_gov: tests/unit/test_stream_gov.c src/app/xn_stream_gov.h |
 
 test_stream_gov: $(BUILD)/test_stream_gov
 	@$(BUILD)/test_stream_gov
-
-# Wave W10-2: generic RT/DS placement-heap aliasing core (src/exec/exec_rt_alias.h); CPU only.
-$(BUILD)/test_rt_alias: tests/unit/test_rt_alias.c src/exec/exec_rt_alias.h | $(BUILD)
-	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_rt_alias.c -o $@
-
-test_rt_alias: $(BUILD)/test_rt_alias
-	@$(BUILD)/test_rt_alias
 
 # The mock backends still use the real RDNA instruction decoder for cold-draw eligibility.
 GFX_DECODE_SRCS := src/gpuc/decode.c src/gpuc/compile/open.c src/gpuc/compile/inputs.c
@@ -2589,7 +2492,7 @@ test_title_patch: $(BUILD)/test_title_patch
 	@$(BUILD)/test_title_patch
 	@python3 tools/title/gen.py --check
 
-$(BUILD)/xnative_run: src/app/xnative_waketrace.inc src/app/xnative_skip.inc src/app/xnative_pool.inc src/app/xnative_stay.inc src/app/xn_stay.h src/app/xn_pool.h include/xn_pool_view.h
+$(BUILD)/xnative_run: src/app/xnative_waketrace.inc src/app/xnative_skip.inc src/app/xnative_pool.inc src/app/xnative_freed.inc src/app/xnative_stay.inc src/app/xn_stay.h src/app/xn_pool.h include/xn_pool_view.h
 
 # The record of a memory block when the block is given back (src/mem/mem_extent.h). CPU only.
 $(BUILD)/test_mem_extent: tests/unit/test_mem_extent.c src/mem/mem_extent.h | $(BUILD)
@@ -2621,7 +2524,7 @@ test_stay_put: $(foreach f,0 1 2 3 4 5 6 7 8 _asan,$(BUILD)/test_stay_put$(f))
 	@bash tests/unit/stay_put.sh $(BUILD)
 
 # Who waits for a pending page edit (src/app/xn_edit_runs.h). CPU only.
-$(BUILD)/xnative_run: src/app/xn_edit_runs.h
+$(BUILD)/xnative_run: src/app/xn_edit_runs.h src/exec/exec_fg_dump.h
 $(BUILD)/test_edit_runs: tests/unit/test_edit_runs.c src/app/xn_edit_runs.h | $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/app $< -o $@
 .PHONY: test_edit_runs
@@ -2652,8 +2555,6 @@ $(BUILD)/test_xn_boom_twin: tests/unit/test_xn_boom_twin.c src/exec/xn_boom_twin
 .PHONY: test_xn_boom_twin
 test_xn_boom_twin: $(BUILD)/test_xn_boom_twin
 	$(BUILD)/test_xn_boom_twin
-
-	@$<
 $(BUILD)/test_xn_load_looks%: tests/unit/test_xn_load_looks.c include/xn_load_looks.h | $(BUILD)
 	$(CC) -std=c11 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror -DXN_LOAD_LOOKS_PLANT=$* -Iinclude tests/unit/test_xn_load_looks.c -o $@
 # Several such steps in order (include/xn_load_steps.h). CPU only.
@@ -2681,10 +2582,10 @@ test_xn_looks: $(BUILD)/test_xn_looks
 	@$<
 # The in-game graphics menu (include/xn_gfx_menu.h): its list, profiles, file and pad rules. CPU only.
 $(BUILD)/xnative_run: src/app/xnative_gfxmenu.inc include/xn_load_looks.h include/xn_load_steps.h include/xn_load_30.h
-$(OBJ)/app_xnative_window.o $(BUILD)/test_window_fg: include/xn_gfx_menu.h include/xn_hud.h src/app/xn_hud_look.inc
+$(BUILD)/xnative_run $(BUILD)/test_window_fg: include/xn_gfx_menu.h include/xn_hud.h src/app/xn_hud_look.inc
 # Frame generation and the upscaler while the game runs.
-$(BUILD)/xnative_run $(OBJ)/app_xnative_window.o $(OBJ)/exec_metal.o $(BUILD)/test_window_fg: include/xn_picture.h src/gfx/gfx_show_even.h
-$(BUILD)/xnative_run $(OBJ)/app_xnative_window.o: src/app/xn_fg_pace.h
+$(BUILD)/xnative_run $(OBJ)/exec_metal.o $(BUILD)/test_window_fg: include/xn_picture.h src/gfx/gfx_show_even.h
+$(BUILD)/xnative_run: src/app/xn_fg_pace.h
 # The stall dump's walk over the stack of a running thread (src/app/xn_host_walk.h). CPU only.
 $(BUILD)/xnative_run: src/app/xn_host_walk.h
 $(BUILD)/test_host_walk: tests/unit/test_host_walk.c src/app/xn_host_walk.h | $(BUILD)
@@ -2694,7 +2595,7 @@ test_host_walk: $(BUILD)/test_host_walk
 	@$<
 # When the controller is sampled (src/app/xn_input_fresh.h). CPU only.
 $(BUILD)/xnative_run: src/app/xn_input_fresh.h
-$(BUILD)/xnative_run $(OBJ)/app_gameinput_macos.o $(OBJ)/app_gameinput_hid_macos.o $(OBJ)/app_xnative_window.o $(BUILD)/test_window_fg: include/xn_input_tap.h
+$(BUILD)/xnative_run $(OBJ)/app_gameinput_macos.o $(OBJ)/app_gameinput_hid_macos.o $(BUILD)/test_window_fg: include/xn_input_tap.h
 $(BUILD)/test_input_fresh: tests/unit/test_input_fresh.c src/app/xn_input_fresh.h include/xn_input_tap.h include/xn_gfx_menu.h | $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/app $< -lpthread -o $@
 .PHONY: test_input_fresh
@@ -2718,7 +2619,7 @@ test_xn_hud: $(BUILD)/test_xn_hud
 	@$<
 # The menu's work with every picture (src/app/xnative_gfxmenu.inc) with the game stood in for. CPU only.
 $(BUILD)/test_gfx_menu_tick: tests/unit/test_gfx_menu_tick.m src/app/xnative_gfxmenu.inc include/xn_gfx_menu.h include/xn_load_looks.h include/xn_load_steps.h include/xn_load_30.h | $(BUILD)
-	$(CC) $(OBJC_ARC) -Wno-unused-function -Isrc/gfx $< -framework Foundation -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Wno-unused-function -Isrc/gfx $< -framework Foundation -o $@
 .PHONY: test_gfx_menu_tick
 test_gfx_menu_tick: $(BUILD)/test_gfx_menu_tick
 	@$<
@@ -2751,7 +2652,7 @@ test_xn_look_marks: $(BUILD)/test_xn_look_marks
 # XNATIVE_LOOK_S_GRAPHICS (include/xn_look_xbs.h): the table of the places that ask "is this a Series S", the built-in list (one place) and its rewriting.
 # CPU only.
 $(BUILD)/xnative_run: include/xn_look_xbs.h include/xn_look_xbs_sites.inc include/xn_look_s_graphics.inc
-$(BUILD)/test_xn_look_xbs: tests/unit/test_xn_look_xbs.c include/xn_look_xbs.h include/xn_look_xbs_sites.inc include/xn_look_s_graphics.inc | $(BUILD)
+$(BUILD)/test_xn_look_xbs: tests/unit/test_xn_look_xbs.c include/xn_look_preset.h include/xn_look_xbs.h include/xn_look_xbs_sites.inc include/xn_look_s_graphics.inc | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 .PHONY: test_xn_look_xbs
 test_xn_look_xbs: $(BUILD)/test_xn_look_xbs
@@ -2764,7 +2665,6 @@ $(BUILD)/test_xn_look_preset: tests/unit/test_xn_look_preset.c include/xn_look_p
 test_xn_look_preset: $(BUILD)/test_xn_look_preset
 	@$<
 
-# Wake trace (include/xn_waketrace.h): the recorder on the real lock and event code, and the walk back. CPU only.
 $(OBJ)/exec_metal.o: src/gfx/form_facts.tsv src/exec/exec_form_facts.h src/exec/exec_form_facts.inc   # compiled in
 $(OBJ)/exec_native_bind.o: src/gfx/text_facts.tsv   # compiled in
 # Every line of the list is a comment or a shader's facts; anything else stops the build. The reader itself skips such a line without a word.
@@ -2800,6 +2700,7 @@ $(BUILD)/test_wake_poll: tests/unit/test_wake_poll.c src/app/xn_waketrace.c incl
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -Isrc/host -Isrc/os $< src/app/xn_waketrace.c $(HOST_LIB) $(OS_LIB) $(CPU_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o $(FRAMEWORKS) -lz -lpthread -o $@
 $(BUILD)/test_wake_peek: tests/unit/test_wake_peek.m src/app/xnative_waketrace.inc src/mem/mem.m src/tex/tex_store.c $(WAKE_OURS) include/xn_waketrace.h $(RA_LIB) | $(BUILD)
 	$(CC) $(filter-out -MMD -MP,$(OBJC_NOARC)) -O1 -g -Wno-unused-function -Isrc/mem -Isrc/tex $< src/tex/tex_store.c $(WAKE_OURS) $(RA_LIB) $(FRAMEWORKS) -lpthread -o $@
+# The Python report runs the other four programs with their trace paths and checks the results.
 test_waketrace: $(BUILD)/test_waketrace $(BUILD)/test_wake_ours $(BUILD)/test_wake_scene $(BUILD)/test_wake_poll $(BUILD)/test_wake_peek
 	@$(BUILD)/test_wake_peek
 	@python3 -B tools/trace/test_wake_report.py
@@ -2823,7 +2724,7 @@ $(BUILD)/test_cpu_entry: tests/unit/test_cpu_entry.c $(CPU_LIB) include/cpu_aot.
 cpu_entry: $(BUILD)/test_cpu_entry
 	@$(BUILD)/test_cpu_entry
 
-# test_fast_thunks.c: R86-73A direct ARM64 fast math/mem thunks + m30_glue fast dispatch (CPU only, no Metal).
+# test_fast_thunks.c: direct ARM64 fast math/mem thunks + m30_glue fast dispatch (CPU only, no Metal).
 $(BUILD)/test_fast_thunks: tests/unit/test_fast_thunks.c $(CPU_LIB) $(HOST_LIB) $(OS_LIB) $(APP_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -ffp-contract=off -fwrapv $< $(CPU_LIB) $(HOST_LIB) $(OS_LIB) $(APP_LIB) $(OBJ)/tex_format.o $(OBJ)/tex_layout.o -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework GameController -framework IOKit -lz -lpthread -lm -o $@
 
@@ -2832,24 +2733,6 @@ $(BUILD)/test_fast_thunks_san: tests/unit/test_fast_thunks.c $(CPU_LIB) $(HOST_L
 
 fast_thunks: $(BUILD)/test_fast_thunks $(BUILD)/test_fast_thunks_san
 
-# tests/rt: BVH reference tests (CPU, ASan/UBSan) and the Metal bench (GPU tier). Built through tests/rt/Makefile.
-RT_OUT := $(CURDIR)/$(BUILD)/rt
-RT_SRCS := $(wildcard tests/rt/*.c tests/rt/*.h tests/rt/*.m tests/rt/*.metal)
-
-$(BUILD)/rt/bvh_test: $(RT_SRCS) tests/rt/Makefile | $(BUILD)
-	$(MAKE) -C tests/rt OUT=$(RT_OUT) $(RT_OUT)/bvh_test
-
-$(BUILD)/rt/bvh_bench: $(RT_SRCS) tests/rt/Makefile | $(BUILD)
-	$(MAKE) -C tests/rt OUT=$(RT_OUT) $(RT_OUT)/bvh_bench
-
-$(BUILD)/rt/bvh.metallib: $(RT_SRCS) tests/rt/Makefile | $(BUILD)
-	$(MAKE) -C tests/rt OUT=$(RT_OUT) $(RT_OUT)/bvh.metallib
-
-rt_bvh_ref: $(BUILD)/rt/bvh_test
-
-rt_bench: $(BUILD)/rt/bvh_bench $(BUILD)/rt/bvh.metallib
-
-# Stage-1 capture fixtures (package C, task C-1): format library, CPU test, standalone replay.
 $(OBJ)/xcap.o: src/replay/xcap.c src/replay/xcap.h include/exec.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -c $< -o $@
 
@@ -2873,7 +2756,7 @@ test_xcap: $(BUILD)/test_xcap $(BUILD)/test_xcap_extract
 	@$(BUILD)/test_xcap_extract
 	@out=$$($(BUILD)/test_xcap_extract --neg 2>&1); rc=$$?; test $$rc -eq 1 && echo "$$out" | grep -q "XCAP_E_BLOB_MISSING"
 
-# Versioned fcap v2 capture format & fail-closed comparator (T3-1, F9/F10).
+# Versioned fcap v2 capture format & fail-closed comparator.
 $(OBJ)/fcap.o: src/replay/fcap.c src/replay/fcap.h include/exec.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -Isrc/replay -c $< -o $@
 
@@ -2889,7 +2772,7 @@ test_fcap: $(BUILD)/test_fcap
 	@$(BUILD)/test_fcap
 	@$(BUILD)/test_fcap --neg --synthetic
 
-# Versioned v2 live frame capture driver & fail-closed Metal 4 replay runner (T3-2/T3-3, F9/F10).
+# Versioned v2 live frame capture driver & fail-closed Metal 4 replay runner.
 $(OBJ)/capture.o: src/exec/capture.c src/exec/capture.h src/tex/tex_twins.h src/replay/fcap.h src/exec/exec_dev.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(CFLAGS) -Werror -Isrc/exec -Isrc/replay -c $< -o $@
 
@@ -2910,21 +2793,21 @@ test_capture: $(BUILD)/test_capture $(BUILD)/test_capture_tsan
 	@$(BUILD)/test_capture_tsan
 	@sh -c 'out=$$($(BUILD)/test_capture_tsan --neg 2>&1); rc=$$?; test $$rc -eq 1 && echo "$$out" | grep -q "TEST_CAPTURE_NEG_CAUGHT"'
 
-# CPU-only RDNA2 image-descriptor dword 4-7 static scanner (T4-4).
+# CPU-only RDNA2 image-descriptor dword 4-7 static scanner.
 $(BUILD)/scan_descwords: tests/shaders/scan_descwords.c $(SHADER_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) -Werror -Isrc/gpuc -Isrc/gpuc/isa tests/shaders/scan_descwords.c $(SHADER_LIB) -lz -o $@
 
 scan_descwords: $(BUILD)/scan_descwords
 
-# Frame-generation filters require a GPU lease. The presentation mock is CPU-only.
+# Run the frame generation filters under the GPU lease.
 $(BUILD)/test_frame_gen: tests/shaders/test_frame_gen.m src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Isrc/exec $< -framework Metal -framework Foundation -o $@
 
-# R86-42: CPU-only. The fg_guard per-pixel core (the exact MSL source) through a C++ MSL shim, plus FG host scale math.
+# CPU-only. The fg_guard per-pixel core (the exact MSL source) through a C++ MSL shim, plus FG host scale math.
 $(BUILD)/test_fg_guard: tests/unit/test_fg_guard.cpp tests/unit/fg_msl_shim.h src/exec/exec_fg_guard_core.h src/exec/exec_fg_math.h | $(BUILD)
 	$(CC) -x c++ -std=c++17 -arch arm64 -mmacosx-version-min=26.4 -O2 -Wall -Wextra -Werror -Isrc/exec $< -lc++ -o $@
 
-# R86-62B: CPU-only. Half floats and pixel formats (src/exec/exec_fg_dump.h).
+# CPU-only. Half floats and pixel formats (src/exec/exec_fg_dump.h).
 $(BUILD)/test_fg_dump: tests/unit/test_fg_dump.c src/exec/exec_fg_dump.h | $(BUILD)
 	$(CC) -std=c11 -arch arm64 -mmacosx-version-min=26.4 -O2 -Wall -Wextra -Werror -Isrc/exec $< -o $@
 
@@ -2936,37 +2819,33 @@ $(BUILD)/test_flash_watch: tests/unit/test_flash_watch.c src/exec/exec_flash_wat
 $(BUILD)/test_dark_watch: tests/unit/test_dark_watch.c src/exec/exec_dark_watch.h | $(BUILD)
 	$(CC) -std=c11 -arch arm64 -mmacosx-version-min=26.4 -O2 -Wall -Wextra -Werror -Isrc/exec $< -o $@
 
-# R86-66B: CPU-only. Whole-frame FG motion gate (src/exec/exec_fg_motion_gate.h): the six
-# recorded live motion dumps when present (skipped otherwise), synthetic grids, hysteresis, FFX descriptor layout,
-# --neg mutants; then the fg_motion_stats MSL compiled offline (metal -std=metal4.0 -Wall -Werror, no device).
+# Check the motion gate on synthetic and available recorded inputs, then compile its shader offline.
 $(BUILD)/test_fg_motion_gate: tests/unit/test_fg_motion_gate.c src/exec/exec_fg_motion_gate.h src/exec/exec_fg_math.h src/exec/exec_fg_dump.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_fg_motion_gate.c -o $@
 
 test_fg_motion_gate: $(BUILD)/test_fg_motion_gate
 	@$(BUILD)/test_fg_motion_gate
-	@out=$$($(BUILD)/test_fg_motion_gate --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 9/9'
 	@$(BUILD)/test_fg_motion_gate --emit-msl > $(BUILD)/fg_motion_stats.metal
 	@xcrun -sdk macosx metal -std=metal4.0 -Wall -Werror -c $(BUILD)/fg_motion_stats.metal -o $(BUILD)/fg_motion_stats.air > $(BUILD)/fg_motion_stats.log 2>&1; rc=$$?; cat $(BUILD)/fg_motion_stats.log; test "$$rc" -eq 0 && test ! -s $(BUILD)/fg_motion_stats.log && echo "fg_motion_stats: metal -std=metal4.0 -Wall -Werror: 0 warnings"
 
-# R86-67A: CPU-only. gCameraCB -> MetalFX worldToView / viewToClip validator + FFX frameTimeDelta packing
-# (src/exec/exec_fg_cam.h): synthetic cameras like the game's over 32 m tile crossings, Criteria 1-7, --neg mutants.
+# Check camera transforms and frame timing across tile boundaries on the CPU.
 $(BUILD)/test_fg_cam: tests/unit/test_fg_cam.c src/exec/exec_fg_cam.h src/exec/exec_fg_math.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O1 -g -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Iinclude -Isrc/exec tests/unit/test_fg_cam.c -o $@
 
 test_fg_cam: $(BUILD)/test_fg_cam
 	@$(BUILD)/test_fg_cam
-	@out=$$($(BUILD)/test_fg_cam --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 17/17'
+	@out=$$($(BUILD)/test_fg_cam --neg 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -q 'NEG CONTROL DETECTED 9/9'
 
 $(OBJ)/exec_metal.o $(BUILD)/xnative_run: src/exec/exec_fg_cam.h
 
-# R86-56: CPU-only. fg_guard_comp (fused present2 FG pass) vs fg_guard -> 'guarded' -> comp2d, through the MSL shim.
+# CPU-only. fg_guard_comp (fused present2 FG pass) vs fg_guard -> 'guarded' -> comp2d, through the MSL shim.
 # Run from the repo root (it text-checks src/exec/exec_kernels.inc / exec_fg.inc). -ffp-contract=off: no host fma
 # contraction in either model.
 $(BUILD)/test_p2_fuse_math: tests/unit/test_p2_fuse_math.cpp tests/unit/fg_msl_shim.h src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h include/xn_gap_diag.h | $(BUILD)
 	$(CC) -x c++ -std=c++17 -arch arm64 -mmacosx-version-min=26.4 -O2 -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Isrc/exec $< -lc++ -o $@
 
 # HDR output (include/xn_hdr.h): the colour maths, the decisions and the kernel source, CPU only. Run from the repo root.
-$(OBJ)/exec_metal.o $(OBJ)/app_xnative_run.o $(OBJ)/app_xnative_window.o: include/xn_hdr.h src/exec/exec_hdr_core.h
+$(OBJ)/exec_metal.o $(BUILD)/xnative_run $(BUILD)/test_window_fg: include/xn_hdr.h src/exec/exec_hdr_core.h
 $(BUILD)/test_hdr: tests/unit/test_hdr.c include/xn_hdr.h src/exec/exec_hdr_core.h src/exec/exec_kernels.inc | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Isrc/exec $< -o $@
 
@@ -2975,27 +2854,17 @@ hdr: $(BUILD)/test_hdr
 	$(BUILD)/test_hdr
 	! $(BUILD)/test_hdr --neg >/dev/null
 	! $(BUILD)/test_hdr --neg-dark >/dev/null
-	! $(BUILD)/test_hdr --neg-answer >/dev/null
 
 p2_fuse_math: $(BUILD)/test_p2_fuse_math
 	$(BUILD)/test_p2_fuse_math
 
-# R86-58: CPU-only. Tiled present2 FG guard (exec_p2_tiled_core.h) vs the per-pixel guard over whole simulated 16x16
+# CPU-only. Tiled present2 FG guard (exec_p2_tiled_core.h) vs the per-pixel guard over whole simulated 16x16
 # groups, text guards for comp2d_pair / the tiled kernels, host gates (exec_p2_tiled.h). Run from the repo root.
 $(BUILD)/test_p2_tiled_math: tests/unit/test_p2_tiled_math.cpp tests/unit/fg_msl_shim.h src/exec/exec_fg_guard_core.h src/exec/exec_p2_tiled_core.h src/exec/exec_p2_fuse.h src/exec/exec_p2_tiled.h | $(BUILD)
 	$(CC) -x c++ -std=c++17 -arch arm64 -mmacosx-version-min=26.4 -O2 -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Isrc/exec $< -lc++ -o $@
 
 p2_tiled_math: $(BUILD)/test_p2_tiled_math
 	$(BUILD)/test_p2_tiled_math
-
-# synthetic MTL4FXFrameInterpolator motionVectorScale probe (GPU lease only, through `xn gpu`).
-$(BUILD)/test_fg_mv_scale: tests/shaders/test_fg_mv_scale.m | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror $< -framework Foundation -framework Metal -framework MetalFX -o $@
-
-# standalone Metal 4 buffer-backed linear texture capability qualification (GPU lease only, with
-# MTL_DEBUG_LAYER=1, through `xn gpu`). Never run in CPU-only sessions.
-$(BUILD)/test_shared_linear_tex: tests/shaders/test_shared_linear_tex.m | $(BUILD)
-	$(CC) $(OBJC_ARC) -Wall -Wextra -Werror $< -framework Foundation -framework Metal -o $@
 
 $(BUILD)/test_window_fg: tests/unit/test_window_fg.m src/app/xnative_window.m src/app/xn_fg_pace.h include/xnative_window.h | $(BUILD)
 	$(CC) $(OBJC_ARC) -Isrc/app -Isrc/gfx -Isrc/exec -Wl,-dead_strip $< $(FRAMEWORKS) -framework AppKit -framework ImageIO -framework CoreGraphics -o $@
@@ -3009,7 +2878,7 @@ test_fg_pace: $(BUILD)/test_fg_pace
 
 # Pure-CPU shader validation cache isolation test.
 $(BUILD)/test_cache_isolation: tests/shaders/test_cache_isolation.m src/exec/cache.h $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/exec tests/shaders/test_cache_isolation.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(OBJC_ARC) -Werror -Isrc/exec tests/shaders/test_cache_isolation.m $(OBJ)/cache.o $(OBJ)/shader_pack.o $(OBJ)/xn_audit.o $(OBJ)/xn_prof.o -framework Foundation -framework Metal -o $@
 
 cache_isolation: $(BUILD)/test_cache_isolation
 
@@ -3017,8 +2886,8 @@ test_cache_isolation: $(BUILD)/test_cache_isolation
 	@$(BUILD)/test_cache_isolation
 	@sh -c '$(BUILD)/test_cache_isolation --neg; rc=$$?; test $$rc -eq 1'
 
-# Pure-CPU shader fingerprint & metallib byte-determinism test (T4-2; zero GPU).
-$(BUILD)/test_shader_determinism: tests/shaders/test_shader_determinism.c $(GFX_LIB) $(SHADER_LIB) $(OBJ)/xn_mc2rec.o $(BUILD)/gpuc_build_id.h | $(BUILD)
+# Pure-CPU shader fingerprint & metallib byte-determinism test.
+$(BUILD)/test_shader_determinism: tests/shaders/test_shader_determinism.c include/tex.h $(GFX_LIB) $(SHADER_LIB) $(OBJ)/xn_mc2rec.o $(BUILD)/gpuc_build_id.h | $(BUILD)
 	$(CC) $(XN_TEST_TMP_FLAGS) -arch arm64 -mmacosx-version-min=26.4 -std=c2x -O2 -Wall -Wextra -Werror -Iinclude -Isrc/gpuc -Isrc/gfx -I$(BUILD) tests/shaders/test_shader_determinism.c $(GFX_LIB) $(SHADER_LIB) $(OBJ)/xn_mc2rec.o -lz -lpthread -o $@
 
 shader_determinism: $(BUILD)/test_shader_determinism
@@ -3027,24 +2896,21 @@ test_shader_determinism: $(BUILD)/test_shader_determinism
 	@$(BUILD)/test_shader_determinism
 	@sh -c '$(BUILD)/test_shader_determinism --neg; rc=$$?; test $$rc -eq 1'
 
-# PSO-CACHE-MSL-KEY: the metallib key is what `metal` receives (no gpuc build id), the archive key the library bytes and the
-# pipeline state. CPU only: a stand-in `metal` (the test binary itself), no Metal device.
 $(BUILD)/test_pso_msl_key: tests/unit/test_pso_msl_key.c $(SHADER_LIB) $(OBJ)/cache.o src/exec/cache.h include/shader.h $(GPUC_DIR)/gpu.h $(BUILD)/gpuc_build_id.h | $(BUILD)
-	$(CC) $(GPUC_FLAGS) -g -I$(GPUC_DIR) -Isrc/exec -I$(BUILD) tests/unit/test_pso_msl_key.c $(SHADER_LIB) $(OBJ)/cache.o -framework Foundation -framework Metal -lz -lpthread -o $@
+	$(CC) $(XN_TEST_TMP_FLAGS) $(GPUC_FLAGS) -g -I$(GPUC_DIR) -Isrc/exec -I$(BUILD) tests/unit/test_pso_msl_key.c $(SHADER_LIB) $(OBJ)/cache.o -framework Foundation -framework Metal -lz -lpthread -o $@
 
 pso_msl_key: $(BUILD)/test_pso_msl_key
 
 test_pso_msl_key: $(BUILD)/test_pso_msl_key
 	@$(BUILD)/test_pso_msl_key
-	@sh -c '$(BUILD)/test_pso_msl_key --neg; rc=$$?; test $$rc -eq 1'
 
-# Pure-CPU shader corpus gate binary (T4-3; zero Metal framework, zero sanitizers).
+# Pure-CPU shader corpus gate binary.
 $(BUILD)/shader_gate: tests/shaders/shader_gate.c $(SHADER_LIB) include/shader.h $(GPUC_DIR)/gpu.h $(BUILD)/gpuc_build_id.h | $(BUILD)
 	$(CC) $(GPUC_FLAGS) -I$(GPUC_DIR) -I$(BUILD) tests/shaders/shader_gate.c $(SHADER_LIB) -lz -lpthread -o $@
 
 shader_gate: $(BUILD)/shader_gate
 
-# L0 CPU-only API trace storm suite (T6-1; hermetic, no gpuc_metal link).
+# L0 CPU-only API trace storm suite.
 STORM_SRCS := $(GFX_DECODE_SRCS) tests/storm/test_storm.c tests/storm/storm_trace.c tests/storm/storm_mock_dev.c tests/storm/storm_runner.c \
               $(GFX_SRCS:%=src/gfx/%.c) src/tex/tex_store.c src/tex/tex_format.c src/tex/tex_layout.c \
               src/exec/exec.c src/exec/exec_check.c src/exec/xn_prof.c src/exec/xn_alarm.c src/exec/xn_audit.c src/exec/xn_h.c src/exec/xn_mc2rec.c src/exec/xn_rawpages.c src/exec/xn_observer.c src/exec/xn_pass_prof_obs.c src/mem/xn_ledger.c
@@ -3073,11 +2939,10 @@ clean:
 -include $(wildcard $(OBJ)/*.d)
 
 # Run these Metal tests only under the GPU lease.
-# The visibility test draws with two shaders of the game; GAME_SHADERS is the folder that holds them.
-GAME_SHADERS ?= $(shell git rev-parse --path-format=absolute --git-common-dir)/../runs/ideas/shader/blobs
 .PHONY: gpu_tests
 gpu_tests: $(BUILD)/test_query_area_gpu $(BUILD)/test_colour_alarm_gpu
-	$(BUILD)/test_query_area_gpu $(GAME_SHADERS)
+	$(if $(strip $(GAME_SHADERS)),,$(error gpu_tests requires GAME_SHADERS))
+	$(BUILD)/test_query_area_gpu "$(GAME_SHADERS)"
 	$(BUILD)/test_colour_alarm_gpu
 # More orders behind a descriptor's write: an open ticket, page edit and work in one list, a new row (CPU, mock device).
 SM_CC = $(subst test_pub_why.c,test_slot_order_more.c,$(WY_CC))

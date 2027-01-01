@@ -145,7 +145,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   unsetenv("XNATIVE_RT_SHADOW_FIX");
   CHECK(![off containsGuest:LISTED[3]] && ![off containsGuest:LISTED[2]] && ![off containsGuest:LISTED[4]] && !off->wrongMarks);
   // Planted: a small pack with the file of 2f6b under a name that no list has, the same as a ray shader that we have no version of, and a good row.
-  NSString *small = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+  NSString *small = [@XN_TEST_TMP stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
   NSFileManager *fm = NSFileManager.defaultManager;
   CHECK([fm createDirectoryAtPath:small withIntermediateDirectories:YES attributes:nil error:nil]);
   NSMutableArray *few = [NSMutableArray array];

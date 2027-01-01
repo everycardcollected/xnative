@@ -130,22 +130,9 @@ impl From<XnRaViewDesc> for ViewDesc {
 pub struct XnRaEffect {
     pub kind: u32,
     pub u32_a: u32,
-    pub op_seq: u64,
-    pub u64_a: u64,
-    pub u64_b: u64,
-    pub u64_c: u64,
+    _reserved: [u64; 4],
     pub u32_b: u32,
-    pub u32_c: u32,
-    pub u32_d: u32,
-    pub u32_e: u32,
-    pub u32_f: u32,
-    pub u16_a: u16,
-    pub u16_b: u16,
-    pub u16_c: u16,
-    pub u16_d: u16,
-    pub u8_a: u8,
-    pub u8_b: u8,
-    pub _pad: [u8; 2],
+    _tail: [u32; 7],
 }
 
 impl From<Effect> for XnRaEffect {
@@ -171,15 +158,12 @@ impl From<Effect> for XnRaEffect {
 #[derive(Copy, Clone, Debug)]
 pub struct XnRaOut {
     pub tex_id: u64,
-    pub view_id: u64,
-    pub wait_ticket: u64,
-    pub sync_seq: u64,
+    _reserved: [u64; 3],
     pub effects: *const XnRaEffect,
     pub overflow: *mut c_void,
     pub row_id: u32,
     pub row_gen: u32,
-    pub fault_outcome: u32,
-    pub count: u32,
+    _pad: [u32; 2],
     pub n_effects: u32,
     pub overflow_len: u32,
 }
@@ -188,15 +172,12 @@ impl Default for XnRaOut {
     fn default() -> Self {
         XnRaOut {
             tex_id: 0,
-            view_id: 0,
-            wait_ticket: 0,
-            sync_seq: 0,
+            _reserved: [0; 3],
             effects: ptr::null(),
             overflow: ptr::null_mut(),
             row_id: 0,
             row_gen: 0,
-            fault_outcome: 0,
-            count: 0,
+            _pad: [0; 2],
             n_effects: 0,
             overflow_len: 0,
         }
@@ -207,30 +188,22 @@ impl Default for XnRaOut {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct XnRaStats {
     pub live_surfaces: u32,
-    pub resident_surfaces: u32,
-    pub absent_surfaces: u32,
-    pub pending_surfaces: u32,
+    _reserved: [u32; 3],
     pub retiring_surfaces: u32,
     pub placed_entries: u32,
     pub live_rows: u32,
     pub _pad: u32,
-    pub committed_ticket: u64,
-    pub ended_ticket: u64,
+    _tail: [u64; 2],
 }
 
 impl From<RaStats> for XnRaStats {
     fn from(s: RaStats) -> Self {
         XnRaStats {
             live_surfaces: s.live_surfaces,
-            resident_surfaces: 0,
-            absent_surfaces: 0,
-            pending_surfaces: 0,
             retiring_surfaces: s.retiring_surfaces,
             placed_entries: s.placed_entries,
             live_rows: s.live_rows,
-            _pad: 0,
-            committed_ticket: 0,
-            ended_ticket: 0,
+            ..XnRaStats::default()
         }
     }
 }
@@ -242,8 +215,7 @@ pub struct XnRaPtrList {
     pub overflow: *mut c_void,
     pub count: u32,
     pub overflow_len: u32,
-    pub extra_a: u32,
-    pub extra_b: u32,
+    _pad: [u32; 2],
 }
 
 impl Default for XnRaPtrList {
@@ -253,8 +225,7 @@ impl Default for XnRaPtrList {
             overflow: ptr::null_mut(),
             count: 0,
             overflow_len: 0,
-            extra_a: 0,
-            extra_b: 0,
+            _pad: [0; 2],
         }
     }
 }
@@ -280,17 +251,10 @@ unsafe fn write_out(
     }
     let mut o = XnRaOut {
         tex_id: res.tex_id.0,
-        view_id: 0,
-        wait_ticket: 0,
-        sync_seq: 0,
-        effects: ptr::null(),
-        overflow: ptr::null_mut(),
         row_id: res.row_id.0,
         row_gen: res.row_gen,
-        fault_outcome: 0,
-        count: 0,
         n_effects: res.effects.len() as u32,
-        overflow_len: 0,
+        ..XnRaOut::default()
     };
     let n = res.effects.len();
     if n > 0 {
@@ -327,12 +291,8 @@ unsafe fn write_ptr_list(
     }
     let n = ptrs.len();
     let mut o = XnRaPtrList {
-        ptrs: ptr::null(),
-        overflow: ptr::null_mut(),
         count: n as u32,
-        overflow_len: 0,
-        extra_a: 0,
-        extra_b: 0,
+        ..XnRaPtrList::default()
     };
     if n > 0 {
         if !stack_buf.is_null() && n <= stack_cap as usize {
@@ -453,8 +413,6 @@ pub unsafe extern "C" fn xn_ra_create_texture(
     ra: *mut XnRa,
     key: *const XnRaPlacedKey,
     writable: u8,
-    _lazy: u8,
-    _undefined_contents: u8,
     fx_buf: *mut XnRaEffect,
     fx_cap: u32,
     out: *mut XnRaOut,
@@ -1049,7 +1007,7 @@ mod w13f_ffi_tests {
             let mut fx = [XnRaEffect::default(); 8];
             let mut out = XnRaOut::default();
             let k = mk_ckey(0x98_0000_0000, 98, 1);
-            assert_eq!(xn_ra_create_texture(ra, &k, 0, 0, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
+            assert_eq!(xn_ra_create_texture(ra, &k, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
             let tid = out.tex_id;
             xn_ra_out_free(&mut out);
 
@@ -1128,7 +1086,7 @@ mod w13f_ffi_tests {
             let mut fx = [XnRaEffect::default(); 8];
             let mut out = XnRaOut::default();
             let k = mk_ckey(0x99_0000_0000, 98, 1);
-            assert_eq!(xn_ra_create_texture(ra, &k, 0, 0, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
+            assert_eq!(xn_ra_create_texture(ra, &k, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
             let tid = out.tex_id;
             xn_ra_out_free(&mut out);
 

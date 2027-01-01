@@ -104,9 +104,7 @@ typedef struct Item {
   uint32_t resume_op, map_defer_end; uint64_t resume_ticket;
   uint8_t map_busy_wait, map_fence_held, map_resumed;
   uint8_t rt_late, rl_why, rl_all;   // RT_LATE: XN_RL_HELD / FREE; what ended the hold; the first part was published to all queues
-  // XNATIVE_SPLICE_MEMO (revive_conflict_locked): a revive upload's answer so far, under e->lock. sc_state 0: queues before sc_q, and
-  // sc_q's items with arrival < sc_from, are proven clear; 1: clear; 2: blocked by sc_blk (still queued, sc_blocks set on it). Valid
-  // while sc_gen == e->splice_gen; what is proven clear only while sc_tab == e->splice_tab, by the GPU's page table.
+  // The cached blocker is valid until the queue or page table changes.
   uint8_t sc_state, sc_blocks, sc_kept; uint32_t sc_q, sc_gen, sc_tab; uint64_t sc_from; struct Item *sc_blk;   // sc_kept: counted in uploads_kept
   // conv_box: the pages (as addresses) and the textures (bx_tlo > bx_thi: none) that a CONVERT's jobs touch, lowest to highest. Right while bx_n == n.
   uint64_t bx_lo, bx_hi; uint32_t bx_tlo, bx_thi, bx_n;
@@ -126,13 +124,13 @@ typedef struct Item {
           struct { ExecLabel *fail_labels; uint32_t nfail_labels; }; };
 } Item;
 // One queued upload item that execBoostMaintUploadForTex may move, in the list of one of its textures (ExecObject.up_first .. up_last, oldest first).
-typedef struct { Item *it; uint32_t n, seen, prev, next; } UpNode;   // n: the item's jobs for that texture. seen: up_lists_verify_locked's
+typedef struct { Item *it; uint32_t n, prev, next; } UpNode;
 typedef struct { Item *head, **tail; uint64_t submitted, ticket; uint32_t hw_class; int need_sync_barrier, producer_failed, dep_failed, dep_signaled; HwSync sync; } Queue;  // ticket: the last one this queue's order hangs on
 typedef struct Due { struct Due *next; uint64_t ticket, value, token, cpu_seq, reset_seq; ExecFence *fence; uint32_t queue, slot; int show, failed; } Due;  // a signal or present behind a ticket
 typedef struct { uint64_t value; uint32_t bytes; } LabelFail;
 typedef struct Label { struct Label *next; uint64_t va, value, ticket; uint32_t bytes, clock; LabelFail *fails; uint32_t nfails, cap_fails; HwSync sync; } Label;
 typedef struct { Item *it; ExecStream *s; } BatchSub;
-typedef struct { Item *it; int failed; uint64_t prev_ticket; } BatchConv;
+typedef struct { Item *it; int failed; } BatchConv;
 enum { EXEC_BATCH_MAX_SIGNALS = 64u };
 typedef struct {
   ExecFence *fence;
@@ -242,11 +240,8 @@ struct Exec {
   // lingering or sleeping in it.
   uint32_t flush_waiters;
   ExecRbStats rb; int rb_reported;   // rb: relaxed atomics; rb_reported: atomic
-  // up_batch_on: XNATIVE_UPLOAD_BATCH (default 1). up / ub: relaxed atomics, reported once with [RB_SCOPED] (up_reported: atomic). ub_*:
-  // the exec thread's scratch for one coalesced t_jobs call (items, their jobs back to back, each item's end, per-item failure).
-  int up_batch_on, up_reported; ExecUpStats up; ExecUpBatchStats ub;
-  // revive_coal_cap: XNATIVE_REVIVE_COAL_CAP; revive_coal_jobs: jobs coalesced.
-  uint32_t revive_coal_cap; uint64_t revive_coal_jobs;
+  int up_reported; ExecUpStats up; ExecUpBatchStats ub;
+  uint64_t revive_coal_jobs;
   // Every blocked wait_tex_upload caller, under e->lock (ntex_waiters == revive_waiters unless a waiter without a target exists).
   // tex_waiters_dirty: a conversion was stamped or dropped since the hits were last checked. up_wait_*: relaxed counts for [UP_WAITER]:
   // uploads joined to a call / batches kept open while a thread waits for a texture not in them yet, and flushes made for a waiter.
@@ -267,10 +262,6 @@ struct Exec {
   int hold_on; _Atomic uint64_t hold_asks, hold_textures;   // XNATIVE_MEMGATE=1, [EXPORT_HOLD]: see execExportHoldsStorage
   uint64_t edit_freed;   // uploads whose page edit left with a group (try_async_pages), under e->lock
   int held_on; uint64_t held_joins[5], held_met; uint32_t held_most, held_many[65];   // XNATIVE_MEMGATE=1: joins that held_write_locked refused, by HELD_*, and those of them behind waits that were all met
-  // up_hw2: XNATIVE_UP_HW2 (default 1; 0 = HW0). up_hw2_min: XNATIVE_UP_HW2_MIN_BYTES (default 65536: most scoped uploads kept on HW0 are
-  // in [64 KiB, 256 KiB)). up_hw2_split_min: XNATIVE_UP_HW2_SPLIT_MIN_BYTES (default 512 KiB when splitting an already-open HW0 SUBMIT
-  // batch).
-  int up_hw2; uint64_t up_hw2_min, up_hw2_split_min;
   // The latest HW2 ticket of an early upload that is not in MAINT.sync.ev[2] yet (it goes in at guest-visibility boundaries).
   uint64_t ds_early_hw2_pending, ds_early_hw2_pending_atomic, ds_early_vis_arrival;
   uint64_t ds_early_last_arrival_atomic, ds_early_vis_arrival_atomic;
@@ -285,13 +276,6 @@ struct Exec {
   // retirement, fences and presents for 65-198 ms. Teardown (quit) is uncapped; drain_gone_for_destroy drains every node. gone_st:
   // [capped calls, nodes deferred to a re-post (ready ones left at the cap), max nodes in one call].
   uint64_t gone_st[3];
-  // up_iso_mode: XNATIVE_UP_ISO (0 = never isolate a scoped upload's ticket; 1 = always when it bypasses in-flight HW1/HW2 work; 2 = skip
-  // if superseded by a later HW0 upload; 3 = default: only isolate HW0 batches when a HW1/HW2 SUBMIT is queued and not superseded by an
-  // earlier HW0 upload).
-  uint32_t up_iso_mode;
-  // up_vis_scope: XNATIVE_UP_VIS_SCOPE (default 1: bindless/UAV/ever_written uploads wait for in-flight tk_shd tickets off the target
-  // instead of all HW queues, UP_FB_VIS; 0 = all queues).
-  int up_vis_scope;
   // up_rowpub: XNATIVE_UP_ROWPUB (default 0): a CPU-authored, non-revive upload passes the row_pub check of up_scoped_req.
   // up_rowpub_samples: [UP_ROWPUB_SAMPLE] lines printed (relaxed atomic; wsrc_on only).
   int up_rowpub; uint32_t up_rowpub_samples;
@@ -350,14 +334,13 @@ struct Exec {
   uint64_t map_tq_joined; uint32_t w22d_neg;
   // mf: relaxed atomics (all uint64_t). mf_neg: XN_NEG_FOLD_* / XN_NEG_GROUP_* (execTestMapsFoldNeg).
   uint32_t mf_neg; ExecMapsFoldStats mf;
-  // XNATIVE_UP_IDX_CHECK (default 0). Fixed at init.
-  int up_idx_check, splice_memo; uint32_t splice_gen, splice_tab;
+  uint32_t splice_gen, splice_tab;
   // CHOOSE_FAST (revive_first_locked), under e->lock: up to sp_cur, itself included, no item of queue[MAINT] is a revive that may overtake: it is
   // none, or an item still queued blocks it. NULL: nothing is known. Right while sp_gen == splice_gen.
   Item *sp_cur; uint32_t sp_gen;
   uint64_t sp_walked, sp_pairs, sp_subs, sp_writes, sp_pages;   // [GROUP_F], [GROUP_W], under e->lock
   // The queued uploads per texture, under e->lock. 0 is no node; the free ones hang on up_node_free by next.
-  // up_walk_check: XNATIVE_MEMGATE=2 or XNATIVE_UP_IDX_CHECK=1, every boost asks the walk too and aborts on a difference.
+  // MEMGATE mode 2 checks each boost against a full queue walk.
   UpNode *up_nodes; uint32_t up_node_free, up_node_cap, up_node_live; int up_walk_check, up_walk_test;   // up_walk_test: execTestBoostWalk
   // [BATCH_DRY_WAKE], under lock. asleep_dry: the exec thread sleeps with no batch open. dry_*: per class (direct, compute,
   // copy, other): puts inside a batch that found it asleep like that, sleeps they hit, and time from the first one to the
@@ -821,49 +804,6 @@ static void maint_uploads_add_locked(const ExecConvert *jobs, uint32_t n, int de
     if (o) atomic_fetch_add_explicit(&o->maint_uploads, (uint32_t)delta, memory_order_release);
   }
 }
-// XNATIVE_UP_IDX_CHECK=1: every counter named by jobs equals a count over queue[MAINT]. Aborts on a difference.
-static void up_idx_verify_locked(const Exec *e, const ExecConvert *jobs, uint32_t n) {
-  for (uint32_t k = 0; k < n; k++) {
-    const ExecObject *o = !jobs[k].to_title && jobs[k].texture ? execObjectRaw(jobs[k].texture) : NULL;
-    if (!o || (k && jobs[k].texture == jobs[k - 1u].texture)) continue;
-    uint32_t want = 0;
-    for (const Item *it = e->queue[MAINT].head; it; it = it->next)
-      for (uint32_t m = 0; it->kind == CONVERT && it->jobs && m < it->n; m++)
-        want += !it->jobs[m].to_title && it->jobs[m].texture == jobs[k].texture;
-    const uint32_t have = atomic_load_explicit(&o->maint_uploads, memory_order_relaxed);
-    if (have == want) continue;
-    fprintf(stderr, "[UP_IDX] mismatch: tex %u counter=%u queued=%u\n", (unsigned)jobs[k].texture, have, want);
-    abort();
-  }
-}
-// XNATIVE_UP_IDX_CHECK=1: every item of queue[MAINT] knows its place, and the textures' lists hold exactly the queued items a boost may move.
-static void up_lists_fail(const char *what, const Item *it) {
-  fprintf(stderr, "[UP_LIST] mismatch: %s, item arrival=%llu\n", what, (unsigned long long)it->arrival);
-  abort();
-}
-static void up_lists_verify_locked(const Exec *e) {
-  uint32_t nodes = 0;
-  for (int pass = 0; pass < 3; pass++)
-    for (Item *const *at = &e->queue[MAINT].head; *at; at = &(*at)->next) {
-      const Item *it = *at;
-      if (it->at != at) up_lists_fail("its place", it);
-      if (it->kind != CONVERT || !it->n || !it->jobs) continue;
-      if (up_boostable(it) && !it->up_listed) up_lists_fail("not in the lists", it);
-      for (uint32_t k = 0; it->up_listed && k < it->n; k++) {
-        const ExecObject *o = !it->jobs[k].to_title && it->jobs[k].texture ? execObjectRaw(it->jobs[k].texture) : NULL;
-        if (!o) continue;
-        const uint32_t x = up_node_of(e, o, it);
-        if (!x) up_lists_fail("a texture lacks it", it);
-        UpNode *t = &e->up_nodes[x];
-        if (pass == 0) nodes += t->seen++ == 0;
-        else if (pass == 1 && t->seen != t->n) up_lists_fail("its number of jobs", it);
-        else if (pass == 2) t->seen = 0;
-      }
-    }
-  if (nodes == e->up_node_live) return;
-  fprintf(stderr, "[UP_LIST] mismatch: %u nodes, %u of queued items\n", e->up_node_live, nodes);
-  abort();
-}
 static void unqueue_uploads(const ExecConvert *jobs, uint32_t n) {
   if (!jobs) return;
   for (uint32_t k = 0; k < n; k++) {
@@ -887,7 +827,6 @@ static uint64_t up_jobs_total_bytes(const ExecConvert *jobs, uint32_t n) {
 static void conv_vas_add_locked(Exec *e, uint64_t tag, const ExecConvert *jobs, uint32_t n, int maint) {
   if (!jobs || !n) return;
   if (maint) maint_uploads_add_locked(jobs, n, -1);   // the item has just left queue[MAINT]
-  if (maint && __builtin_expect(e->up_idx_check, 0)) up_idx_verify_locked(e, jobs, n);
   for (uint32_t k = 0; k < n; k++) {
     if (!jobs[k].va || !jobs[k].bytes) {
       if (maint) count_upload(jobs[k].texture, jobs[k].to_title, -1);
@@ -1111,7 +1050,7 @@ int execVaInUse(Exec *e, uint64_t va, uint64_t bytes) {
 // calls for a handle drop once
 // (1) dev.drop ran (Metal objects released, intrusive lists unlinked under the device lock),
 // (2) a deferred Gone retired: every item queued before the drop was encoded and its retire ticket ended,
-// (3) alive == 0, pending/queued uploads and rt_live are 0, no MAINT convert or conv_vas entry names it (under e->lock, so
+// (3) alive == 0, pending/queued uploads are 0, no MAINT convert or conv_vas entry names it (under e->lock, so
 //     execWaitTexUpload's locked re-check exits before it reads its slot), and dev.reclaim_why is 0.
 // Reclaim clears idx[h] and owner[slot] at once (execObject/execObjectRaw(h) return NULL from then on); the slot itself sits in a FIFO
 // quarantine for >= POOL_Q_EPOCHS ended tickets and >= POOL_Q_MIN later reclaims before execAdd reuses it: a lock-free reader that looked
@@ -1190,9 +1129,7 @@ ExecHandle execAdd(Exec *e, const ExecObject *from) {
     ExecObject *o = &atomic_load_explicit(&pool_chunks[(pi - 1u) / CHUNK], memory_order_relaxed)[(pi - 1u) % CHUNK];
     // Everything but `alive` (the first field) is copied, then alive is stored: a stale execObject sees 0 or 1, never torn.
     handles = h; memcpy((char *)o + offsetof(ExecObject, kind), (const char *)from + offsetof(ExecObject, kind), sizeof *o - offsetof(ExecObject, kind));
-    // The per-handle refcounts start at 0. Their increments and decrements name a handle (count_upload, queue_uploads, rt_entry), so a
-    // count copied from `from` has no matching decrement: views are made from `ExecObject v = *o` (exec_metal), and a view made while its
-    // parent had uploads queued or in flight would keep the parent's counts forever, so its slot would never be reclaimed.
+    // A new view cannot inherit the parent's pending work because completions name the original handle.
     atomic_store_explicit(&o->pending_uploads, 0u, memory_order_relaxed);
     atomic_store_explicit(&o->pending_exports, 0u, memory_order_relaxed);
     atomic_store_explicit(&o->export_held, 0u, memory_order_relaxed);
@@ -1202,7 +1139,6 @@ ExecHandle execAdd(Exec *e, const ExecObject *from) {
     atomic_store_explicit(&o->queued_last, 0u, memory_order_relaxed);
     atomic_store_explicit(&o->maint_uploads, 0u, memory_order_relaxed);
     o->up_first = o->up_last = 0;
-    atomic_store_explicit(&o->rt_live, 0u, memory_order_relaxed);
     o->owner = e; atomic_store_explicit(&o->alive, 1u, memory_order_release);
     atomic_store_explicit(&atomic_load_explicit(&owner_chunks[(pi - 1u) / CHUNK], memory_order_relaxed)[(pi - 1u) % CHUNK], h, memory_order_release);
     __atomic_store_n(&atomic_load_explicit(&idx_chunks[h / CHUNK], memory_order_relaxed)[h % CHUNK], pi, __ATOMIC_RELEASE);
@@ -1245,7 +1181,7 @@ void execPoolStats(ExecPoolStats *s) {
   for (uint32_t b = 0; b < EXEC_RW_N; b++) s->why[b] = atomic_load_explicit(&pool_why[b], memory_order_relaxed);
 }
 const char *execReclaimWhyName(uint32_t bit) {
-  static const char *const names[EXEC_RW_N] = {"alive", "pend_up", "queued_up", "rt_live", "upload_ref", "row", "views",
+  static const char *const names[EXEC_RW_N] = {"alive", "pend_up", "queued_up", "reserved", "upload_ref", "row", "views",
                                                "vlink", "parent", "object", "pend_ex", "m2", "state", "upgrade"};
   return bit < EXEC_RW_N ? names[bit] : "?";
 }
@@ -1948,7 +1884,6 @@ static uint64_t put_ex(Exec *e, uint32_t q, Item *i, uint64_t *out_maint_seq) {
       e->news++;
     }
   }
-  if (__builtin_expect(e->up_idx_check, 0) && q == MAINT) up_lists_verify_locked(e);
   pthread_mutex_unlock(&e->lock); return ret;
 }
 static Item *item(uint32_t kind) { Item *i = calloc(1, sizeof *i); if (!i) abort(); i->kind = kind; return i; }
@@ -2344,11 +2279,9 @@ void execConvertMaintUpload(Exec *e, const ExecConvert *jobs, uint32_t n) {
   memcpy(i->jobs, jobs, n * sizeof *jobs); i->n = n; i->done = NULL; i->conv_scope = CONV_SCOPE_UPLOAD; i->cpu_authored = 1; i->queued_by = __builtin_return_address(0); put(e, MAINT, i);
 }
 uint32_t g_xn_choose_fast = 3;   // bits, see exec.h; XNATIVE_CHOOSE_FAST=0 turns them off
-static int g_conv_box_check;   // XNATIVE_UP_IDX_CHECK=1: a kept range is worked out again whenever it is asked for, a difference aborts; and it is there before every change, so that a change which leaves it is found
 static const Item *conv_box(const Item *ci);
 static int item_append_jobs_locked(Exec *e, Item *ti, const ExecConvert *jobs, uint32_t n, uint64_t add_bytes, uint32_t rcap) {
   const uint32_t need = ti->n + n;
-  if (__builtin_expect(g_conv_box_check, 0)) conv_box(ti);
   if (need > ti->jobs_cap) {
     uint32_t nc = ti->jobs_cap ? ti->jobs_cap : ti->n;
     if (nc < 16u) nc = 16u;
@@ -2368,7 +2301,7 @@ static int item_append_jobs_locked(Exec *e, Item *ti, const ExecConvert *jobs, u
   if (ti->ds_early) early_uploads(jobs, n, ti->arrival);
   count_exports(jobs, n, 1);
   ti->n = need;
-  if (e->splice_memo != 3) ti->bx_n = 0;   // 3: the --neg control, a range that misses the new jobs
+  ti->bx_n = 0;
   if (ti->sc_state != 2u) ti->sc_state = 0;   // the new jobs are unproven
   ti->sc_q = 0; ti->sc_from = 0;
   ti->jobs_bytes += add_bytes;
@@ -2379,7 +2312,7 @@ void execConvertMaintEarlyRo(Exec *e, const ExecConvert *jobs, uint32_t n) {
   note_kept_jobs(XN_CONV_EARLY, jobs, n);
   // Coalesce consecutive DirectStorage early RO uploads into the tail MAINT item (jobs_cap doubles; only when arrival, row_pub_seq and
   // ds_early_vis_arrival are equivalent).
-  const uint32_t rcap = e->revive_coal_cap;
+  const uint32_t rcap = EXEC_UPLOAD_BATCH_CAP;
   const uint64_t add_bytes = up_jobs_total_bytes(jobs, n);
   if (!xnrecOn() && n < rcap && add_bytes <= (64ull << 20)) {
     pthread_mutex_lock(&e->lock);
@@ -2479,10 +2412,8 @@ static int held_write_locked(Exec *e, uint64_t upto, const ExecConvert *jobs, ui
 void execConvertMaintRevive(Exec *e, const ExecConvert *jobs, uint32_t n) {
   if (!e || !n) return;
   note_kept_jobs(XN_CONV_REVIVE, jobs, n);
-  // Coalesce revive uploads into the tail MAINT item (up to revive_coal_cap jobs and 64 MiB) whenever no map edit, MAPS item, MAINT item,
-  // or other CONVERT arrived after ti->arrival, so SRV creation bursts do not inflate non_read_queued / max_exec_lag.
-  // XNATIVE_REVIVE_COAL_CAP=0 = off. ti->jobs grows by doubling.
-  const uint32_t rcap = e->revive_coal_cap;
+  // Merge adjacent revive uploads within the job and byte caps when no intervening edit needs ordering.
+  const uint32_t rcap = EXEC_UPLOAD_BATCH_CAP;
   const uint64_t add_bytes = up_jobs_total_bytes(jobs, n);
   if (!xnrecOn() && n < rcap && add_bytes <= (64ull << 20)) {
     pthread_mutex_lock(&e->lock);
@@ -2507,11 +2438,10 @@ void execConvertMaintRevive(Exec *e, const ExecConvert *jobs, uint32_t n) {
 // b leaves the queue (or loses jobs): what it blocked is unknown again from b's place on.
 static uint32_t splice_unblock_locked(Exec *e, Item *b) {   // how many it was in the way of
   uint32_t n = 0;
-  if (__builtin_expect(e->splice_memo == 2, 0)) return 0;   // the --neg control: a missed unblock
   int passed = 0; Item *prev = NULL;   // passed: sp_cur stands before m
   for (Item *m = e->queue[MAINT].head; m; prev = m, m = m->next, e->sp_walked++) {
     if (m->sc_state == 2u && m->sc_blk == b) {
-      if (e->sp_cur && !n && !passed && e->splice_memo != 4) e->sp_cur = prev;   // 4: the --neg control, a place that is kept beyond an upload that is free again
+      if (e->sp_cur && !n && !passed) e->sp_cur = prev;
       m->sc_state = 0; m->sc_blk = NULL; n++;
     }
     if (m == e->sp_cur) passed = 1;
@@ -2608,7 +2538,6 @@ static int boost_item_locked(Exec *e, Item *it, ExecHandle h, int what, uint32_t
   hi->conv_scope = CONV_SCOPE_UPLOAD;
   hi->revive_prio = 1;
   hi->queued_by = it->queued_by;
-  if (__builtin_expect(g_conv_box_check, 0)) conv_box(it);
   uint32_t dst = 0, hdst = 0;
   for (uint32_t k = 0; k < it->n; k++) {
     if (it->jobs[k].texture == h) hjobs[hdst++] = it->jobs[k];
@@ -2652,7 +2581,6 @@ int execBoostMaintUploadForTex(Exec *e, ExecHandle h) {
       const uint32_t nh = e->up_nodes[x].n;
       boosted |= boost_item_locked(e, it, h, boost_by_list(it, h, rec_on, nh), nh);
     }
-    if (__builtin_expect(e->up_idx_check, 0)) up_lists_verify_locked(e);
   } else {   // unit tests only
     for (Item *it = e->queue[MAINT].head, *nx; it; it = nx) {
       nx = it->next;
@@ -2665,30 +2593,14 @@ int execBoostMaintUploadForTex(Exec *e, ExecHandle h) {
   xnStallEnd(XN_ST_UPWALK, st0);
   return boosted;
 }
-static int maint_queue_has_tex_locked(const Exec *e, ExecHandle h) {
-  for (const Item *it = e->queue[MAINT].head; it; it = it->next) {
-    if (it->kind != CONVERT || !it->n || !it->jobs) continue;
-    for (uint32_t k = 0; k < it->n; k++) {
-      if (!it->jobs[k].to_title && it->jobs[k].texture == h) {
-        return 1;
-      }
-    }
-  }
-  return 0;
-}
-// The counter answers what the walk would. XNATIVE_UP_IDX_CHECK=1 runs both and aborts on a difference.
-static int maint_has_tex_locked(const Exec *e, ExecHandle h) {
+static int maint_has_tex_locked(ExecHandle h) {
   const ExecObject *o = execObjectRaw(h);
   const int has = o && atomic_load_explicit(&o->maint_uploads, memory_order_relaxed) != 0u;
-  if (__builtin_expect(e->up_idx_check, 0) && has != maint_queue_has_tex_locked(e, h)) {
-    fprintf(stderr, "[UP_IDX] mismatch: tex %u counter=%d walk=%d\n", (unsigned)h, has, !has);
-    abort();
-  }
   return has;
 }
 static int tex_upload_pending_locked(const Exec *e, ExecHandle h, int allow_ooo, uint64_t *out_ticket) {
   uint64_t max_t = 0;
-  if (maint_has_tex_locked(e, h)) {
+  if (maint_has_tex_locked(h)) {
     if (out_ticket) *out_ticket = UINT64_MAX;
     return 1;
   }
@@ -3370,26 +3282,26 @@ static void up_report(Exec *e, const char *why) {
           why ? why : "destroy", e->n_hw, (unsigned long long)u.uploads, (unsigned long long)u.scoped,
           (unsigned long long)u.isolated, (unsigned long long)u.fallback_vis, (unsigned long long)u.fallback_src_gpu,
           (unsigned long long)u.fallback_alias, (unsigned long long)u.fallback_other, (unsigned long long)u.waits_saved,
-          (unsigned long long)u.waited_tickets, e->up_hw2, (unsigned long long)u.hw2_ok, (unsigned long long)u.hw2_fb_open,
+          (unsigned long long)u.waited_tickets, 1, (unsigned long long)u.hw2_ok, (unsigned long long)u.hw2_fb_open,
           (unsigned long long)u.hw2_fb_other, (unsigned long long)u.hw2_jobs, (double)u.hw2_bytes / 1048576.0);
 #define UQ(f) (unsigned long long)u.f
   // Every fallback by sub-reason (each fallback counts once; alias_multi_va / alias_unmapped are range bits).
   fprintf(stderr, "[UPLOAD_SCOPE_DETAIL] %s: iso_tickets=%llu scoped_nosave=%llu | vis row_pub=%llu ever_written=%llu "
           "uav_rt=%llu | alias multi_va=%llu unmapped=%llu scoped=%llu wait_rw=%llu wait_wb=%llu rw_disjoint=%llu "
           "outside=%llu host=%llu pages_cap=%llu no_fn=%llu | other shape=%llu noobj=%llu "
-          "demat=%llu rt_live=%llu mc2=%llu serial=%llu pending_sync=%llu first=%llu unstamped=%llu "
+          "demat=%llu mc2=%llu serial=%llu pending_sync=%llu first=%llu unstamped=%llu "
           "unassigned=%llu conv_pending=%llu | shadow=%d row_pub_level_disjoint=%llu | "
           "wait_rw_budget=%llu rowpub=%d row_pub_contract=%llu row_pub_contract_saved=%llu | "
           "vis_scope=%d vis_scoped=%llu | up_iso=%u iso_skip_off=%llu iso_skip_superseded=%llu iso_skip_no_waiter=%llu\n",
           why ? why : "destroy", UQ(iso_tickets), UQ(scoped_nosave), UQ(vis_row_pub), UQ(vis_ever_written), UQ(vis_uav_rt),
           UQ(alias_multi_va), UQ(alias_unmapped), UQ(alias_scoped), UQ(alias_wait_rw), UQ(alias_wait_wb), UQ(alias_rw_disjoint),
           UQ(alias_outside), UQ(alias_host), UQ(alias_pages_cap), UQ(alias_no_fn), UQ(other_shape),
-          UQ(other_noobj), UQ(other_demat), UQ(other_rt_live), UQ(other_mc2),
+          UQ(other_noobj), UQ(other_demat), UQ(other_mc2),
           UQ(other_serial), UQ(other_pending_sync), UQ(other_first), UQ(other_unstamped), UQ(other_unassigned),
           UQ(other_conv_pending), e->wsrc_on, UQ(row_pub_level_disjoint),
           UQ(alias_wait_rw_budget), e->up_rowpub, UQ(vis_row_pub_contract), UQ(row_pub_contract_saved),
-          e->up_vis_scope, UQ(vis_scoped),
-          e->up_iso_mode, UQ(iso_skip_off), UQ(iso_skip_superseded), UQ(iso_skip_no_waiter));
+          1, UQ(vis_scoped),
+          3u, UQ(iso_skip_off), UQ(iso_skip_superseded), UQ(iso_skip_no_waiter));
   {   // why scoped uploads missed the HW2 lane (sum == hw2_fb_other) and what the size floor kept on HW0.
     char wb[192]; size_t wl = 0;
     for (int k = 1; k < EXEC_UP2_N && wl < sizeof wb; k++) {
@@ -3398,7 +3310,7 @@ static void up_report(Exec *e, const char *why) {
       wl += (size_t)n;
     }
     fprintf(stderr, "[UPLOAD_SCOPE_HW2] %s: mode=%d min_bytes=%llu split_min=%llu mat_lazy=1 why=(%s) small_mib=%.1f small_lt64k=%llu member_small=%llu\n",
-            why ? why : "destroy", e->up_hw2, (unsigned long long)e->up_hw2_min, (unsigned long long)e->up_hw2_split_min,
+            why ? why : "destroy", 1, (unsigned long long)65536ull, (unsigned long long)524288ull,
             wb,
             (double)u.hw2_small_bytes / 1048576.0, UQ(hw2_small_lt64k), UQ(hw2_member_small));
   }
@@ -3406,12 +3318,12 @@ static void up_report(Exec *e, const char *why) {
   fprintf(stderr, "[UPLOAD_BATCH] %s: on=%d calls_in=%llu calls_out=%llu items_merged=%llu max_jobs=%llu cap=%u "
           "jobs=%llu split_cap=%llu split_hazard=%llu item_failures=%llu "
           "revive_cap=%u revive_coal_jobs=%llu up_hw2_min=%llu dep_invalidated=%llu\n",
-          why ? why : "destroy", e->up_batch_on && e->dev.jobs_multi, (unsigned long long)c.calls_in,
+          why ? why : "destroy", e->dev.jobs_multi != NULL, (unsigned long long)c.calls_in,
           (unsigned long long)c.calls_out, (unsigned long long)c.items_merged, (unsigned long long)c.max_jobs,
           (unsigned)EXEC_UPLOAD_BATCH_CAP, (unsigned long long)c.jobs, (unsigned long long)c.split_cap,
           (unsigned long long)c.split_hazard, (unsigned long long)c.item_failures,
-          e->revive_coal_cap, (unsigned long long)__atomic_load_n(&e->revive_coal_jobs, __ATOMIC_RELAXED),
-          (unsigned long long)e->up_hw2_min,
+          EXEC_UPLOAD_BATCH_CAP, (unsigned long long)__atomic_load_n(&e->revive_coal_jobs, __ATOMIC_RELAXED),
+          (unsigned long long)65536ull,
           (unsigned long long)__atomic_load_n(&e->faults.dep_invalidated, __ATOMIC_RELAXED));   // work left out behind anything that failed; item_failures has no upload that went alone
   // Uploads grouped / batches kept open past a blocked thread whose texture they do not hold; its flushes. ahead: uploads that ran ahead
   // of older work. kept: that kept their place because older queued work writes what they read. batch_wakes: exec woken inside an open
@@ -3875,7 +3787,6 @@ static uint32_t reclaim_why_locked(Exec *e, ExecHandle h, ExecObject *o) {
   if (atomic_load_explicit(&o->pending_uploads, memory_order_acquire)) why |= EXEC_RW_PENDING_UP;
   if (atomic_load_explicit(&o->pending_exports, memory_order_acquire)) why |= EXEC_RW_PENDING_EX;
   if (atomic_load_explicit(&o->queued_uploads, memory_order_acquire)) why |= EXEC_RW_QUEUED_UP;
-  if (atomic_load_explicit(&o->rt_live, memory_order_acquire)) why |= EXEC_RW_RT_LIVE;
   if (tex_upload_pending_locked(e, h, 0, NULL)) why |= EXEC_RW_UPLOAD_REF;
   return why;
 }
@@ -4405,15 +4316,14 @@ static uint32_t choose_convert_hw(Exec *e, uint32_t q, int *need_all_sync) {
   return cls < e->n_hw ? cls : 0u;
 }
 // Why an upload was not scoped (up_scoped_req, below).
-enum { UP_SUB_NONE = 0, UP_SUB_VIS_ROW_PUB, UP_SUB_VIS_EVER_WRITTEN, UP_SUB_VIS_UAV_RT,
-       UP_SUB_ALIAS_OUTSIDE, UP_SUB_ALIAS_HOST, UP_SUB_ALIAS_PAGES_CAP, UP_SUB_ALIAS_NO_FN,
-       UP_SUB_SHAPE, UP_SUB_NOOBJ, UP_SUB_DEMAT, UP_SUB_RT_LIVE, UP_SUB_MC2,
+enum { UP_SUB_NONE = 0, UP_SUB_ALIAS_OUTSIDE = 4, UP_SUB_ALIAS_HOST, UP_SUB_ALIAS_PAGES_CAP, UP_SUB_ALIAS_NO_FN,
+       UP_SUB_SHAPE, UP_SUB_NOOBJ, UP_SUB_DEMAT, UP_SUB_RESERVED, UP_SUB_MC2,
        UP_SUB_SERIAL, UP_SUB_PENDING_SYNC, UP_SUB_FIRST, UP_SUB_UNSTAMPED, UP_SUB_UNASSIGNED,
        UP_SUB_CONV_PENDING };
 // [UPLOAD_SCOPE_DETAIL]'s name of each UP_SUB_* (all=maint_up:<name> in PASS_PROF_T).
 static const char *const k_up_sub_name[] = {
   "conv", "row_pub", "ever_written", "uav_rt", "outside", "host", "pages_cap", "no_fn", "shape",
-  "noobj", "demat", "rt_live", "mc2", "serial", "pending_sync", "first", "unstamped", "unassigned",
+  "noobj", "demat", "reserved", "mc2", "serial", "pending_sync", "first", "unstamped", "unassigned",
   "conv_pending" };
 _Static_assert(sizeof k_up_sub_name / sizeof *k_up_sub_name == UP_SUB_CONV_PENDING + 1, "k_up_sub_name covers UP_SUB_*");
 _Static_assert(UP_SUB_CONV_PENDING < EXEC_P2_NARROW_WHY_SUBS, "map_jobs_narrow_why holds every UP_SUB_*");
@@ -6053,59 +5963,6 @@ static void p2_note_staged_join(Exec *e) {
   if (__builtin_expect(e->wsrc_on, 0))
     for (uint32_t h = 0; h < EXEC_HW_QUEUES; h++) if (e->req_src[h]) e->req_src[h] |= EXEC_WS_STAGED;
 }
-static void stream(Exec *e, Item *i) {
-  ExecStream *s = i->stream; ExecRefusal bad[4]; int dead = 0;
-  pthread_mutex_lock(&e->lock);
-  int maint_bad = i->maint_upload_failed || take_maint_fail_for_submit_locked(e, i);
-  int dep_bad = consume_dep_failed_for_submit_locked(e, i->queue) || maint_bad;
-  pthread_mutex_unlock(&e->lock);
-  if (dep_bad) {
-    __atomic_add_fetch(&e->faults.dep_invalidated, 1ull, __ATOMIC_RELAXED);
-    mark_queue_stream_failed(e, i->queue, s);
-    return;
-  }
-  uint32_t pop = 0; int pdead = 0; const char *pwhy = NULL;
-  if (!stream_pipelines_ok(s, &pop, &pdead, &pwhy)) {
-    execFault(e, pdead ? "dead-handle" : "refused-stream", "queue %u submission %llu: op %u: %s", i->queue, (unsigned long long)i->number, pop, pwhy);
-    mark_queue_stream_failed(e, i->queue, s);
-    return;
-  }
-  uint32_t n = execCheckAll(s, bad, 4, 1, &dead);
-  if (n) {
-    // Refused streams are always reported through execFault, never dropped with only a log line.
-    execFault(e, dead ? "dead-handle" : "refused-stream", "queue %u submission %llu: %u ops, the first %u: %s", i->queue, (unsigned long long)i->number, n, bad[0].op, bad[0].what);
-    mark_queue_stream_failed(e, i->queue, s);
-    return;
-  }
-  for (uint32_t k = 0; k < s->nops; k++) if (!addresses(e, s, k)) {
-    execFault(e, "refused-stream", "queue %u submission %llu: op %u: an address that is not reserved", i->queue, (unsigned long long)i->number, k);
-    mark_queue_stream_failed(e, i->queue, s);
-    return;
-  }
-  int no_merge = __atomic_load_n(&e->max_barriers, __ATOMIC_ACQUIRE);
-  uint32_t encoders = execPlanWithFlags(s, e->plan, e->plan_room, no_merge);
-  if (encoders > e->plan_room) { free(e->plan); e->plan = malloc((e->plan_room = encoders * 2) * sizeof *e->plan); if (!e->plan) abort(); execPlanWithFlags(s, e->plan, e->plan_room, no_merge); }
-  pthread_mutex_lock(&e->lock); int stop = e->stop.armed && e->stop.queue == i->queue && e->stop.submission == i->number; uint32_t at = stop ? e->stop.op : 0; pthread_mutex_unlock(&e->lock);
-  int has_map = 0; for (uint32_t k = 0; k < s->nops; k++) if (s->ops[k].op == EXEC_OP_MAP) { has_map = 1; break; }
-  if (e->n_hw > 1u && e->dev.has_ready_staged_views && e->dev.flush_staged_views &&
-      e->dev.has_ready_staged_views(e->dev.self) && !dead_load(e) && !submit_halted_load(e)) {
-    HwSync sreq = compute_all_hw_req_at(e, EXEC_ALL_SITE_STAGED, 0);
-    p2_note_staged_join(e);
-    if (begin(e, 0, &sreq)) {
-      e->dev.flush_staged_views(e->dev.self);
-      e->open_pub_global = 1;
-      commit(e, MAINT, NULL, 0, 0);
-    }
-  }
-  int need_all_sync = 0;
-  uint32_t hw = choose_hw(e, i->queue, s, has_map, stop, &need_all_sync);
-  uint64_t last_t = 0;
-  if (stop) { if (at > s->nops) at = s->nops; if (!range(e, i->queue, 0, need_all_sync, s, 0, at, encoders, i->number, &last_t)) { mark_queue_stream_failed_ex(e, i->queue, s, last_t); return; } hold(e); }
-  if (__atomic_load_n(&e->dead, __ATOMIC_ACQUIRE) || !range(e, i->queue, hw, need_all_sync, s, at, s->nops, encoders, i->number, &last_t)) { mark_queue_stream_failed_ex(e, i->queue, s, last_t); return; }
-  if (i->sum != sum(s)) { execFault(e, "stream-touched", "queue %u submission %llu", i->queue, (unsigned long long)i->number); mark_queue_stream_failed_ex(e, i->queue, s, last_t); return; }
-  pthread_mutex_lock(&e->lock); clear_queue_failed_locked(e, i->queue); pthread_mutex_unlock(&e->lock);
-  call_stream_done(s, 1, last_t);
-}
 static void wait_ended(Exec *e) { pthread_mutex_lock(&e->lock); while (!dead_load(e) && (e->ended < e->committed || e->finishing)) pthread_cond_wait(&e->moved, &e->lock); pthread_mutex_unlock(&e->lock); }
 static void wait_label_sync_locked(Exec *e, Queue *q, const Item *i) {
   uint64_t wt = i->pulsed ? i->pulse_ticket : 0;
@@ -6171,190 +6028,22 @@ static void item_run_tap(Exec *e, const Item *i) {
   if (xnrecOn()) rec_item_run(e, i);
   if (__builtin_expect(e->test_item_run != NULL, 0)) e->test_item_run(e->test_item_run_ctx, i->queue, i->arrival);
 }
-static void run(Exec *e, Item *i, uint64_t pending) {
+static void run_read(Exec *e, Item *i, uint64_t pending) {
   __attribute__((cleanup(item_submit_guard_end))) ItemSubmitGuard sub_guard = {e, e->cur_item_submit_ns};
   e->cur_item_submit_ns = i->submit_ns;
   e->at_arrival = i->arrival;
   item_run_tap(e, i);
-  Queue *q = &e->queue[i->queue];
-  switch (i->kind) {
-  case SUBMIT: stream(e, i); break;
-  case SIGNAL: {
-    Note *wake = NULL, **wake_tail = &wake;
-    int q_failed = 0, stale = 0;
-    pthread_mutex_lock(&e->lock);
-    if (i->queue == MAINT) {
-      stale = (i->reset_seq != i->fence->reset_seq);
-      if (take_maint_fail_for_signal_locked(e, i, stale)) {
-        q_failed = 1;
-        fail_fence_locked(e, i->fence, i->value, i->reset_seq, 0, &wake_tail);
-      }
-    } else if (q->producer_failed || q->dep_failed) {
-      q_failed = 1;
-      if (q->dep_failed) q->dep_signaled = 1;
-      fail_fence_locked(e, i->fence, i->value, i->reset_seq, 0, &wake_tail);
-    }
-    pthread_mutex_unlock(&e->lock);
-    if (stale) break;
-    if (q_failed) {
-      run_failed_notes(wake);
-      break;
-    }
-    due(e, (Due){.ticket = q->ticket, .value = i->value, .cpu_seq = i->cpu_seq, .reset_seq = i->reset_seq, .fence = i->fence, .queue = i->queue});
-    break;
+  ExecObject *o = execObject(i->texture);
+  HwSync req = compute_all_hw_req_at(e, EXEC_ALL_SITE_OTHER, EXEC_ALL_OTHER_READ);
+  int ok = o && o->kind == EXEC_TEXTURE && begin(e, 0, &req);
+  if (ok) {
+    ok = (i->plane && e->dev.read_plane)
+           ? e->dev.read_plane(e->dev.self, i->texture, i->level, i->slice, i->plane, i->region, i->bytes)
+           : e->dev.read(e->dev.self, i->texture, i->level, i->slice, i->region, i->bytes);
+    commit(e, MAINT, NULL, 0, 0); wait_ended(e);
+    if (ok && !__atomic_load_n(&e->dead, __ATOMIC_ACQUIRE)) e->dev.read_out(e->dev.self, i->out, i->bytes);
   }
-  case WAIT:
-    if (!i->failed) { pthread_mutex_lock(&e->lock); wait_fence_sync_locked(q, i); pthread_mutex_unlock(&e->lock); }
-    break; // what comes behind it in the queue is behind that work too, a signal included
-  case WAIT_LABEL:
-    if (!i->failed) {
-      pthread_mutex_lock(&e->lock);
-      wait_label_sync_locked(e, q, i);
-      pthread_mutex_unlock(&e->lock);
-    }
-    break;
-  case PRESENT: {
-    pthread_mutex_lock(&e->lock);
-    int p_bad = (i->queue < QUEUES && (e->queue[i->queue].producer_failed || e->queue[i->queue].dep_failed));
-    pthread_mutex_unlock(&e->lock);
-    if (p_bad) { __atomic_add_fetch(&e->faults.dep_invalidated, 1ull, __ATOMIC_RELAXED); break; }
-    uint32_t s = 0; ExecObject *o = execObject(i->image);
-    if (!o) {
-      pthread_mutex_lock(&e->lock); if (i->queue < QUEUES) e->queue[i->queue].producer_failed = 1; pthread_mutex_unlock(&e->lock);
-      execFault(e, "dead-handle", "present of %u", i->image); break;
-    }
-    if (e->c.layer) {
-      pthread_mutex_lock(&e->lock); while (e->shown_busy >> s & 1) s++; e->shown_busy |= 1u << s; pthread_mutex_unlock(&e->lock);
-      HwSync req = compute_submit_req(e, i->queue, 0, 0);
-      if (!begin(e, 0, &req)) {
-        pthread_mutex_lock(&e->lock); e->shown_busy &= ~(1u << s); if (i->queue < QUEUES) e->queue[i->queue].producer_failed = 1; pthread_cond_broadcast(&e->moved); pthread_mutex_unlock(&e->lock);
-        break;
-      }
-      consume_queue_barrier(e, i->queue);
-      int pok = e->dev.present(e->dev.self, i->image, i->src, i->interval, i->token, s);
-      commit(e, i->queue, NULL, 0, 0);
-      if (!pok) {
-        pthread_mutex_lock(&e->lock); e->shown_busy &= ~(1u << s); if (i->queue < QUEUES) e->queue[i->queue].producer_failed = 1; pthread_cond_broadcast(&e->moved); pthread_mutex_unlock(&e->lock);
-        break;
-      }
-    }
-    due(e, (Due){.ticket = q->ticket, .token = i->token, .queue = i->queue, .slot = s, .show = e->c.layer != NULL}); break;
-  }
-  case PRESENT2: break;
-  case CONVERT: {
-    // Explicit conversion home: either title queue i->queue (< MAPS, FIFO with causing submission)
-    // or MAINT (16, maintenance / DirectStorage / sync readback). t_jobs() emits full entry barriers itself.
-    pthread_mutex_lock(&e->lock);
-    int conv_dep_bad = (i->queue < MAPS && consume_dep_failed_for_submit_locked(e, i->queue)) ? 1 : 0;
-    if (conv_dep_bad) {
-      mark_convert_failed_locked(e, i);
-      int dropped_va = conv_vas_drop_tag_locked(e, i->conv_tag);
-      if (dropped_va) notify_va_progress_locked(e);
-    }
-    pthread_mutex_unlock(&e->lock);
-    if (conv_dep_bad) {
-      if (i->queue == MAINT) unqueue_uploads(i->jobs, i->n);
-      __atomic_add_fetch(&e->faults.dep_invalidated, 1ull, __ATOMIC_RELAXED);
-      if (i->on_commit) { i->on_commit(i->on_commit_ctx, 0); i->on_commit = NULL; }
-      if (i->done) { pthread_mutex_lock(&e->lock); *i->done = ~0ull; pthread_cond_broadcast(&e->moved); pthread_mutex_unlock(&e->lock); }
-      conv_h_dsts(e, i, 1);
-      break;
-    }
-    HwSync req = compute_all_hw_req_at(e, EXEC_ALL_SITE_MAINT_UP, UP_SUB_NONE);
-    int ok = begin(e, 0, &req);
-    uint64_t last_t = 0ull;
-    int jok = 0;
-    if (ok) {
-      g_exec_jobs_src = i->queued_by;
-      conv_h_dsts(e, i, 0);
-      jok = dev_jobs(e, i->jobs, i->n, i->arrival);
-      if (jok && e->dev.encode_failed && e->dev.encode_failed(e->dev.self)) jok = 0;
-      g_exec_jobs_src = NULL;
-      conv_h_dsts(e, i, 1);
-      if (i->queue == MAINT) {
-        unqueue_uploads(i->jobs, i->n);
-        if (ok && e->dev.flush_staged_views) e->dev.flush_staged_views(e->dev.self);
-      }
-      if (jok && (dead_load(e) || submit_halted_load(e))) jok = 0;
-      if (jok) __atomic_add_fetch(&e->n.converts, i->n, __ATOMIC_RELAXED);
-      if (ok) {
-        uint64_t ct = 0;
-        ExecConvertCommitFn oc = i->on_commit; void *octx = i->on_commit_ctx;
-        i->on_commit = NULL;
-        // Pass conv_tag directly when no prior split segment exists; when last_t > 0, keep VA pinned across
-        // commit_ex and stamp/prune with max(sub ? ct : 0, last_t) under e->lock immediately after.
-        uint64_t pass_tag = last_t ? 0 : i->conv_tag;
-        int sub = commit_ex(e, i->queue, NULL, 0, 0, jok, oc, octx, &ct, pass_tag);
-        if (sub && ct > last_t) last_t = ct;
-        if (!sub || !jok || !pass_tag) {
-          pthread_mutex_lock(&e->lock);
-          if (!sub || !jok) mark_convert_failed_locked(e, i);
-          if (!pass_tag) {
-            conv_vas_stamp_tag_locked(e, i->conv_tag, last_t);
-            if (conv_vas_prune_locked(e, e->ended)) notify_va_progress_locked(e);
-          }
-          pthread_mutex_unlock(&e->lock);
-        }
-      } else {
-        pthread_mutex_lock(&e->lock);
-        mark_convert_failed_locked(e, i);
-        int dropped_va = 0;
-        if (last_t) {
-          conv_vas_stamp_tag_locked(e, i->conv_tag, last_t);
-          dropped_va = conv_vas_prune_locked(e, e->ended);
-        } else {
-          dropped_va = conv_vas_drop_tag_locked(e, i->conv_tag);
-        }
-        if (dropped_va) notify_va_progress_locked(e);
-        pthread_mutex_unlock(&e->lock);
-      }
-    } else {
-      pthread_mutex_lock(&e->lock);
-      mark_convert_failed_locked(e, i);
-      int dropped_va = conv_vas_drop_tag_locked(e, i->conv_tag);
-      if (dropped_va) notify_va_progress_locked(e);
-      pthread_mutex_unlock(&e->lock);
-      conv_h_dsts(e, i, 1);
-      if (i->queue == MAINT) unqueue_uploads(i->jobs, i->n);
-    }
-    if (i->on_commit) { i->on_commit(i->on_commit_ctx, 0); i->on_commit = NULL; }
-    if (i->done) {
-      pthread_mutex_lock(&e->lock);
-      // Always wait for last_t (even on partial scoped failure) so any valid sibling to_title writeback finishes on GPU.
-      *i->done = last_t ? last_t : ~0ull;
-      pthread_cond_broadcast(&e->moved);
-      pthread_mutex_unlock(&e->lock);
-    }
-    break;
-  }
-  case READ: {
-    ExecObject *o = execObject(i->texture);
-    HwSync req = compute_all_hw_req_at(e, EXEC_ALL_SITE_OTHER, EXEC_ALL_OTHER_READ);
-    int ok = o && o->kind == EXEC_TEXTURE && begin(e, 0, &req);
-    if (ok) {
-      ok = (i->plane && e->dev.read_plane)
-             ? e->dev.read_plane(e->dev.self, i->texture, i->level, i->slice, i->plane, i->region, i->bytes)
-             : e->dev.read(e->dev.self, i->texture, i->level, i->slice, i->region, i->bytes);
-      commit(e, MAINT, NULL, 0, 0); wait_ended(e);
-      if (ok && !__atomic_load_n(&e->dead, __ATOMIC_ACQUIRE)) e->dev.read_out(e->dev.self, i->out, i->bytes);
-    }
-    pthread_mutex_lock(&e->lock); *i->answer = ok && !dead_load(e) ? 1 : -1; pthread_cond_broadcast(&e->moved); pthread_mutex_unlock(&e->lock); break;
-  }
-  case FAIL_PRODUCER:
-    pthread_mutex_lock(&e->lock);
-    if (i->queue < QUEUES) e->queue[i->queue].producer_failed = 1;
-    for (uint32_t k = 0; k < i->nfail_labels; k++) fail_label_locked(e, &i->fail_labels[k]);
-    pthread_mutex_unlock(&e->lock);
-    free(i->fail_labels);
-    i->fail_labels = NULL;
-    break;
-  case RESET_QUEUE:
-    pthread_mutex_lock(&e->lock);
-    clear_queue_failed_locked(e, i->queue);
-    pthread_mutex_unlock(&e->lock);
-    break;
-  }
-  if (i->kind == CONVERT) free(i->jobs);
+  pthread_mutex_lock(&e->lock); *i->answer = ok && !dead_load(e) ? 1 : -1; pthread_cond_broadcast(&e->moved); pthread_mutex_unlock(&e->lock);
   free(i);
   pthread_mutex_lock(&e->lock); __atomic_store_n(&e->running_arrival, pending, __ATOMIC_RELEASE);
   const int post_now = resolve_deferred(e, XN_TK_WALK_ITEM);
@@ -6419,12 +6108,6 @@ __attribute__((weak)) ExecHandle execTextureShared(Exec *e, const ExecTextureDes
   return 0;
 }
 __attribute__((weak)) int execTextureIsShared(ExecHandle h) { (void)h; return 0; }
-// Devices without RT placement-heap aliasing (unit-test mocks) return 0 so callers fall back to execTexture().
-__attribute__((weak)) ExecHandle execTexturePlaced(Exec *e, const ExecTextureDesc *x, uint64_t va,
-                                                   uint64_t guest_bytes, uint32_t d3d_flags) {
-  (void)e; (void)x; (void)va; (void)guest_bytes; (void)d3d_flags;
-  return 0;
-}
 // CPU-only unit-test mocks link exec.c without mem.m; mem.m's definitions are strong.
 __attribute__((weak)) int memHasPendingPromote(const Mem *m) { (void)m; return 0; }
 __attribute__((weak)) int memHasPendingDecoupleOps(const Mem *m) { (void)m; return 0; }
@@ -6645,7 +6328,7 @@ static uint64_t min_maint_conv_seq_locked(Exec *e) {
 // them hundreds of thousands of times a frame, and going through the jobs each time costs up to 7 ms. The jobs of a queued item change in
 // two places, item_append_jobs_locked and boost_item_locked: both drop the range.
 static const Item *conv_box(const Item *ci) {
-  if (__builtin_expect(ci->bx_n == ci->n && !g_conv_box_check, 1)) return ci;
+  if (__builtin_expect(ci->bx_n == ci->n, 1)) return ci;
   Item *i = (Item *)(uintptr_t)ci;
   uint64_t lo = UINT64_MAX, hi = 0, pages[4] = {0}, tex[2] = {0}; uint32_t tlo = UINT32_MAX, thi = 0;
   for (uint32_t k = 0; k < i->n; k++) {
@@ -6658,10 +6341,6 @@ static const Item *conv_box(const Item *ci) {
     if (t) { if (t < tlo) tlo = t; if (t > thi) thi = t; tex[t >> 6 & 1u] |= 1ull << (t & 63u); }
     if (b <= a || (b - a) / MEM_PAGE >= 256u) memset(pages, 0xff, sizeof pages);   // an empty range inside another one counts as met below
     else for (uint64_t p = a / MEM_PAGE; p < b / MEM_PAGE; p++) { const uint32_t x = (uint32_t)(p ^ p >> 8) & 255u; pages[x >> 6] |= 1ull << (x & 63u); }
-  }
-  if (__builtin_expect(g_conv_box_check, 0) && i->bx_n && (i->bx_lo != lo || i->bx_hi != hi || i->bx_tlo != tlo || i->bx_thi != thi)) {
-    fprintf(stderr, "exec: abort conv_box: %u jobs, kept for %u: 0x%llx to 0x%llx, now 0x%llx to 0x%llx\n", i->n, i->bx_n, (unsigned long long)i->bx_lo, (unsigned long long)i->bx_hi, (unsigned long long)lo, (unsigned long long)hi);
-    abort();
   }
   i->bx_lo = lo; i->bx_hi = hi; i->bx_tlo = tlo; i->bx_thi = thi; i->bx_n = i->n;
   memcpy(i->bx_pages, pages, sizeof pages); memcpy(i->bx_tex, tex, sizeof tex);
@@ -6736,7 +6415,6 @@ static int conv_overlaps_conv(const Item *a, const Item *b) {
   if (__atomic_load_n(&g_xn_choose_fast, __ATOMIC_RELAXED) & 2u) {
     if (va_box && !((a->bx_pages[0] & b->bx_pages[0]) | (a->bx_pages[1] & b->bx_pages[1]) | (a->bx_pages[2] & b->bx_pages[2]) | (a->bx_pages[3] & b->bx_pages[3]))) va_box = 0;
     if (tex_box && !((a->bx_tex[0] & b->bx_tex[0]) | (a->bx_tex[1] & b->bx_tex[1]))) tex_box = 0;
-    if (__builtin_expect(g_conv_box_check, 0) && !(va_box && tex_box) && jobs_overlap(a, b, 1, 1) != jobs_overlap(a, b, va_box, tex_box)) { fprintf(stderr, "exec: abort conv_overlaps_conv: the bits miss a common page or texture\n"); abort(); }
     if (!va_box && !tex_box) return 0;
   }
   return jobs_overlap(a, b, va_box, tex_box);
@@ -6908,25 +6586,7 @@ static int held_write_locked(Exec *e, uint64_t upto, const ExecConvert *jobs, ui
 }
 // Under e->lock: may MAINT's revive upload m not run now, ahead of everything queued before it? Yes if an older CONVERT
 // shares a page or a texture with it, an older map-only SUBMIT edits one of its pages, or an older SUBMIT writes one.
-static int revive_conflict_scan_locked(const Exec *e, const Item *m) {
-  UpReads r; r.jobs = m->jobs; r.njobs = m->n; r.n = 0; r.built = r.all = 0; r.writes = r.pages = 0;
-  for (uint32_t q = 0; q <= MAPS; q++) {
-    for (const Item *qi = e->queue[q].head; qi && qi->arrival < m->arrival; qi = qi->next) {
-      if (qi->kind == SUBMIT && map_only(qi->stream) && map_stream_overlaps_conv(qi->stream, m)) return 1;
-      if (qi->kind == SUBMIT && (stream_writes_reads(e, qi->stream, &r) || stream_maps_reads(e, qi->stream, &r))) return 1;
-      if (qi->kind == CONVERT && conv_overlaps_conv(qi, m)) return 1;
-    }
-  }
-  for (const Item *mi = e->queue[MAINT].head; mi != m; mi = mi->next)
-    if (mi->kind == CONVERT && conv_overlaps_conv(mi, m)) return 1;
-  return 0;
-}
-// The same answer, testing each (older item, m) pair once over m's queued life. next() and the upload coalescer ask for every revive
-// upload at every dequeue; rescanning is cubic in the backlog. Nothing new is ever queued before m but by a gated reorder or a deferred
-// item's return (splice_gen), and by the boost split, which puts part of `it` right before it, at its arrival (splice_unblock_locked
-// restarts there).
 static int revive_conflict_locked(Exec *e, Item *m) {
-  if (__builtin_expect(!e->splice_memo, 0)) return revive_conflict_scan_locked(e, m);
   if (m->sc_gen != e->splice_gen) { m->sc_gen = e->splice_gen; m->sc_state = 0; m->sc_q = 0; m->sc_from = 0; m->sc_blk = NULL; }
   // The page table has changed: an older write that was clear may reach this upload's pages now. One that is blocked stays so until its blocker leaves.
   if (m->sc_tab != e->splice_tab && m->sc_state != 2u) { m->sc_tab = e->splice_tab; m->sc_state = 0; m->sc_q = 0; m->sc_from = 0; }
@@ -6951,12 +6611,7 @@ static int revive_conflict_locked(Exec *e, Item *m) {
     if (blk) { m->sc_state = 2; m->sc_blk = blk; m->sc_from = blk->arrival; blk->sc_blocks = 1; }
     else m->sc_state = 1;
   }
-  const int conflict = m->sc_state == 2u;
-  if (__builtin_expect(e->up_idx_check, 0) && conflict != revive_conflict_scan_locked(e, m) && !(conflict && m->sc_tab != e->splice_tab)) {
-    fprintf(stderr, "exec: abort splice-memo state=%u arrival=%llu\n", m->sc_state, (unsigned long long)m->arrival);
-    abort();
-  }
-  return conflict;
+  return m->sc_state == 2u;
 }
 // Unit tests (test_exec_burst): what the queued revive uploads' questions to the older items of the title queues cost, each asked once.
 // what 0: only going from item to item. 1: the question as revive_conflict_locked asks it. 2: a table of the pages that copies, labels and page edits
@@ -7035,11 +6690,6 @@ static Item **revive_first_locked(Exec *e, int peek) {
     if (firm) cur = m;
   }
   e->sp_cur = keep ? cur : NULL; e->sp_gen = e->splice_gen;
-  if (__builtin_expect(e->up_idx_check, 0)) {
-    Item **at = &e->queue[MAINT].head;
-    while (*at && !revive_may_locked(e, *at, peek)) at = &(*at)->next;
-    if (*at != *pp) { fprintf(stderr, "exec: abort revive-place: arrival %llu, the walk takes %llu\n", *pp ? (unsigned long long)(*pp)->arrival : 0ull, *at ? (unsigned long long)(*at)->arrival : 0ull); abort(); }
-  }
   return *pp ? pp : NULL;
 }
 // RT_LATE (exec_rt_late.h). Everything here runs on exec's thread; _locked: under e->lock.
@@ -7240,7 +6890,6 @@ static Item *next(Exec *e, int maint_reads) {
   if (__builtin_expect(rl_on(), 0) && (i->kind == WAIT || i->kind == WAIT_LABEL) && i->queue < QUEUES) e->rl_waits[i->queue][e->rl_nwaits[i->queue]++ & 3u] = *i;
   if (__builtin_expect(rl_on(), 0) && i->kind == SUBMIT && i->queue < MAPS && !e->queue[i->queue].hw_class && rl_shadow(i->stream)) e->rl_shadows++;
   if (__builtin_expect(e->rl_item != NULL, 0) && i->kind == CONVERT) RL_INC(e, uploads);
-  if (__builtin_expect(e->up_idx_check, 0) && i->queue == MAINT) up_lists_verify_locked(e);
   if (i->kind == SUBMIT && i->stream->nmaps) e->map_taken = 1;   // in no queue now, and not in the page table yet
   if (i->queue == MAINT && e->maint_tail_item == i) e->maint_tail_item = NULL;
   if (i->queue == MAINT && i->kind == CONVERT) {
@@ -7311,8 +6960,8 @@ static int batch_flush_reason_for(const Exec *e, const TicketBatch *b, uint32_t 
   }
   return -1;
 }
-static uint32_t conv_jobs_cap(const Exec *e, const TicketBatch *b, int up_item);
-static uint32_t conv_items_cap(const Exec *e, const TicketBatch *b, int up_item);
+static uint32_t conv_jobs_cap(const TicketBatch *b, int up_item);
+static uint32_t conv_items_cap(const TicketBatch *b, int up_item);
 static int batch_needs_flush_for(const Exec *e, const TicketBatch *b, uint32_t hw, const HwSync *req) {
   return batch_flush_reason_for(e, b, hw, req) >= 0;
 }
@@ -7556,12 +7205,7 @@ static uint64_t flush_batch(Exec *e, TicketBatch *b, uint64_t pending, FlushReas
     int dropped_va = 0;
     for (uint32_t k = 0; k < b->nconvs; k++) {
       mark_convert_failed_locked(e, b->convs[k].it);
-      if (b->convs[k].prev_ticket) {
-        conv_vas_stamp_tag_locked(e, b->convs[k].it->conv_tag, b->convs[k].prev_ticket);
-        dropped_va |= conv_vas_prune_locked(e, e->ended);
-      } else {
-        dropped_va |= conv_vas_drop_tag_locked(e, b->convs[k].it->conv_tag);
-      }
+      dropped_va |= conv_vas_drop_tag_locked(e, b->convs[k].it->conv_tag);
     }
     // Aborted title SUBMITs in this batch fail anyway: prune unreachable MAINT failures.
     if (b->nsubs > 0) {
@@ -7596,8 +7240,7 @@ static uint64_t flush_batch(Exec *e, TicketBatch *b, uint64_t pending, FlushReas
     Item *ci = b->convs[k].it;
     if (ci->done) {
       pthread_mutex_lock(&e->lock);
-      // Wait for submitted ticket `t` (or prior split segment ticket) even on partial scoped failure so any valid sibling to_title writeback completes on GPU.
-      uint64_t wait_t = (submitted && t > 0) ? t : b->convs[k].prev_ticket;
+      uint64_t wait_t = submitted ? t : 0;
       *ci->done = wait_t ? wait_t : ~0ull;
       pthread_cond_broadcast(&e->moved);
       pthread_mutex_unlock(&e->lock);
@@ -8087,12 +7730,7 @@ static int rb_scoped_req(Exec *e, TicketBatch *b, Item *i, HwSync *out) {
 // can conflict with it only by
 // (a) using the destination storage through an explicit bind or a convert: every such encode bumps last_used_ticket of the handle
 //     (texture_mat also of the view's parent) and every convert is in conv_vas: waited on, exactly;
-// (b) reading it through a bindless view row: a row of the storage made before this item was put could be held by a SUBMIT put before it
-//     (and so possibly in flight). A row made after it only reaches SUBMITs put after it, and those wait on this upload (need_maint_seq +
-//     MAINT.sync). execMarkRowPublished stamps the first row's arrival bound: row_pub_arrival in (0, arrival] falls back (gate A, "vis");
-//     so do UAV rows (ever_written) and RT/UAV usage (the storage may be GPU-written: WAW). A descriptor slot an older reader may hold is
-//     gfx's case (gfx_desc.c waitForSvImage): it stages the new row (the slot keeps its old row until a ticket ordered after this upload,
-//     hw0 FIFO or MAINT.sync, patches it) or waits for the upload; a slot with no live row cannot be sampled legally;
+// (b) A published row can expose the texture to earlier shaders, so wait for the relevant readers and writers.
 // (c) writing the source bytes: a convert writing guest bytes (to_title) over them on another HW queue falls back (gate B, "src_gpu"; on
 //     HW0 it is FIFO-ordered and waited); guest SUBMITs do not: the CPU's write is ordered after any earlier GPU writer of those bytes
 //     (an unfenced one is a title race);
@@ -8111,15 +7749,14 @@ static int rb_scoped_req(Exec *e, TicketBatch *b, Item *i, HwSync *out) {
 // edit only mapped VAs that were unmapped (narrow map: the old mapping wrote nowhere). So the committed mappings name every physical page
 // an in-flight writer can still reach. Outside mem / host-memory entries / too many pages fall back ("alias").
 // Shader UAV writes to raw pages are not ordered here for any VA: they invalidate coherence by physical page only when their ticket ends
-// (gfx_rp_write_sink -> texInvalidateRawRange), so a part they write is uploaded again after them. Lazy-demat, read-through and core
-// lanes fall back ("other").
+// (gfx_rp_write_sink -> texInvalidateRawRange), so a later upload refreshes those parts.
 // The scoped wait: (a)'s tickets, the last page-edit ticket and pub_sync (device-global publications), clamped to hw_committed. Not
 // MAINT.sync (unrelated uploads; same-texture ones are in conv_vas). The ticket still joins MAINT.sync, so every later submit on any
 // queue waits for it (RAW unchanged). Sets ev->why = UP_FB_NONE with *out set, or the fallback reason (and ev->sub). Precondition
 // (caller): b is closed or open on HW0 (guest SUBMITs in it are fine: they and anything they write precede the upload in the same HW0
 // ticket, which the upload's t_jobs entry barriers order it after). ev->saved / ev->waited count the in-flight HW1/HW2 tickets the
 // effective wait skips / includes: the request merged with the open batch's own wait (an upload joining b waits on whatever b waits on).
-enum { UP_FB_NONE = 0, UP_FB_VIS, UP_FB_SRC_GPU, UP_FB_ALIAS, UP_FB_OTHER };
+enum { UP_FB_NONE = 0, UP_FB_SRC_GPU = 2, UP_FB_ALIAS, UP_FB_OTHER };
 enum { UP_PAGES_CAP = 1024u, UP_XLATE_CAP = 4096u };   // upload pages compared / writer pages translated per evaluation
 typedef struct {
   int why, sub;
@@ -8277,7 +7914,7 @@ static UpTkHit up_tk_phys_locked(Exec *e, uint64_t t, uint32_t nlb, uint32_t nrw
   }
   return h;
 }
-// tgt is the HW queue the upload will run on (0, or 2 with XNATIVE_UP_HW2). Every FIFO argument above ("on HW0") is made for tgt instead:
+// tgt is the HW queue the upload will run on (0 or 2). Every FIFO argument above ("on HW0") is made for tgt instead:
 // b must be closed or open on tgt; the open ticket (and its dequeued, unstamped converts) is skipped only because it is on tgt, and
 // ev->open_dep records that it was (the caller never moves such an upload to another queue with b still open); gate B lets an in-flight
 // source writer through only when it runs on tgt. The open ticket's own raw writes (e->rw_*) are not in tk_rw yet: an upload leaving an
@@ -8300,7 +7937,7 @@ static int up_row_pub_level_disjoint(const Item *i) {
   }
   return 1;
 }
-// vis_scope (map_jobs_narrow_req only): gate A ("vis": a published row, ever_written, UAV / RT usage) does not refuse. What gate A
+// Shader visibility: gate A ("vis": a published row, ever_written, UAV / RT usage) does not refuse. What gate A
 // protects is the twin's in-flight accessors that leave no last_used_ticket: a guest shader reading it through a bindless view row (WAR)
 // or writing it through a UAV row (WAW). Every such access is made by a ticket that encoded a PASS, DISPATCH or LIST op (dev_ops stamps
 // tk_shd at commit; guest shaders reach dev.ops only through dev_ops). Render-target writes (attachments, texture clears, blits) are
@@ -8400,7 +8037,7 @@ static uint32_t up_convs_locked(Exec *e, const UpConvAsk *q, UpConvs *c) {
   }
   return (uint32_t)(e->conv_idx.looked - looked) + e->conv_idx.ntitle;
 }
-static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32_t tgt, HwSync *out, UpEval *ev, int vis_scope, int record_stats) {
+static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32_t tgt, HwSync *out, UpEval *ev, int record_stats) {
   memset(ev, 0, sizeof *ev);
   const uint32_t neg = __atomic_load_n(&e->up_neg, __ATOMIC_RELAXED);
   enum { UP_VIS_READ = 1u, UP_VIS_UAV = 2u, UP_VIS_RT = 4u };
@@ -8426,7 +8063,6 @@ static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32
     for (int w = 0; w < 2; w++) {
       ExecObject *x = w ? r : o;
       if (x->was_demat) return up_fb(ev, UP_FB_OTHER, UP_SUB_DEMAT);
-      if (atomic_load_explicit(&x->rt_live, memory_order_acquire)) return up_fb(ev, UP_FB_OTHER, UP_SUB_RT_LIVE);
       if (!__atomic_load_n(&x->lazy, __ATOMIC_ACQUIRE) && !x->object) return up_fb(ev, UP_FB_OTHER, UP_SUB_NOOBJ);
       if (!(neg & EXEC_UP_NEG_VIS)) {
         const uint64_t pub = atomic_load(&x->row_pub_arrival);
@@ -8438,14 +8074,12 @@ static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32
             ev->row_pub_contract = 1;
           } else {
             if (__builtin_expect(e->wsrc_on, 0)) ev->lvl_disjoint = (uint8_t)up_row_pub_level_disjoint(i);
-            if (!vis_scope) return up_fb(ev, UP_FB_VIS, UP_SUB_VIS_ROW_PUB);
             vis_mask |= UP_VIS_READ;
           }
         }
-        if (x->ever_written) { if (!vis_scope) return up_fb(ev, UP_FB_VIS, UP_SUB_VIS_EVER_WRITTEN); vis_mask |= UP_VIS_UAV; }
+        if (x->ever_written) vis_mask |= UP_VIS_UAV;
         const uint32_t xusage = __atomic_load_n(&x->usage, __ATOMIC_ACQUIRE);
         if (xusage & (2u | 4u)) {
-          if (!vis_scope) return up_fb(ev, UP_FB_VIS, UP_SUB_VIS_UAV_RT);
           if (xusage & 2u) vis_mask |= UP_VIS_UAV;
           if (xusage & 4u) vis_mask |= UP_VIS_RT;
         }
@@ -8606,12 +8240,12 @@ static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32
     if (!h) { p_unassigned = 1; continue; }   // not on a HW queue yet: cannot be ordered against
     UP_ADD(t);
   }
-  // vis_scope: every in-flight guest-shader ticket off tgt may read (bindless row) or write (UAV row) the twin. committed - ended <
+  // Every in-flight guest-shader ticket off tgt may read (bindless row) or write (UAV row) the twin. committed - ended <
   // EXEC_FLIGHT, so every slot scanned is its ticket's. A shader ticket not on a HW queue yet cannot be ordered against: refused
   // (unassigned). EXEC_UP_NEG_MAP_VIS_SHD (tests only) plants the unsound skip --neg catches.
   HwSync others = req;   // without the readers
   if (vis_mask && !src_gpu) {
-    // vis_scope by hazard:
+    // Match each access to the shader queues that could conflict with it.
     // - UP_VIS_READ (a published row): WAR against any shader (tk_shd) on any queue;
     // - UP_VIS_UAV (ever_written or ShaderWrite): WAW against bindless UAV texture writers (tk_texw), skipping buffer-only compute
     //   shaders (tk_texw == 0) on HW1/HW0;
@@ -8678,7 +8312,7 @@ static int up_scoped_req_ex(Exec *e, const TicketBatch *b, const Item *i, uint32
   return UP_FB_NONE;
 }
 static int up_scoped_req(Exec *e, const TicketBatch *b, const Item *i, uint32_t tgt, HwSync *out, UpEval *ev) {
-  return up_scoped_req_ex(e, b, i, tgt, out, ev, e->up_vis_scope, 1);
+  return up_scoped_req_ex(e, b, i, tgt, out, ev, 1);
 }
 // The wait of a split conversion-jobs ticket (HW0) of a narrowed map run. The jobs are evaluated as a MAINT upload on HW0 by
 // up_scoped_req: every in-flight reader of a twin it tracks (last_used_ticket), every in-flight convert of the same twin or overlapping
@@ -8686,7 +8320,7 @@ static int up_scoped_req(Exec *e, const TicketBatch *b, const Item *i, uint32_t 
 // 1: *out is that exact wait (HW0 joins by FIFO); 0: refused (a readback job, a demat / live-RT twin, an unknown alias, staged views
 // ready, ...): the caller joins every HW queue. EXEC_UP_NEG_MAP_JOIN_DROP (tests): the HW1+ waits are dropped.
 // *why (optional) is set on a refusal to its EXEC_P2_NARROW_WHY_* slot (map_jobs_narrow_why).
-// A bindless-reachable twin (a published row, ever written, UAV / RT usage) is scoped by up_scoped_req_ex's vis_scope (every in-flight
+// A bindless-reachable twin (a published row, ever written, UAV / RT usage) is scoped by up_scoped_req_ex (every in-flight
 // HW1+ guest-shader ticket) instead of refusing; *vis_tk (optional, set on success) counts those tickets, and is UINT32_MAX when gate A
 // did not apply.
 static int map_jobs_narrow_req(Exec *e, const ExecConvert *jobs, uint32_t n, HwSync *out, int *why, uint32_t *vis_tk) {
@@ -8708,7 +8342,7 @@ static int map_jobs_narrow_req(Exec *e, const ExecConvert *jobs, uint32_t n, HwS
   memset(&nb, 0, sizeof nb);
   UpEval ev;
   HwSync req = {0};
-  if (up_scoped_req_ex(e, &nb, &it, 0u, &req, &ev, 1, 0) != UP_FB_NONE) {
+  if (up_scoped_req_ex(e, &nb, &it, 0u, &req, &ev, 0) != UP_FB_NONE) {
     if (why)
       *why = ev.why == UP_FB_SRC_GPU ? EXEC_P2_NARROW_WHY_SRC_GPU
            : (ev.sub > UP_SUB_NONE && ev.sub < EXEC_P2_NARROW_WHY_SUBS) ? ev.sub : EXEC_P2_NARROW_WHY_OTHER;
@@ -8722,8 +8356,7 @@ static int map_jobs_narrow_req(Exec *e, const ExecConvert *jobs, uint32_t n, HwS
 }
 #define UP_INC(e, f) __atomic_add_fetch(&(e)->up.f, 1ull, __ATOMIC_RELAXED)
 #define UP_ADDN(e, f, n) __atomic_add_fetch(&(e)->up.f, (uint64_t)(n), __ATOMIC_RELAXED)
-// A scoped upload (up_scoped_req proved its exact wait set) runs on HW2 (XNATIVE_UP_HW2, default 1) so HW0 never carries upload converts
-// and HW1 never waits on HW0 through MAINT.sync for one. Ordering:
+// A large enough upload can move to HW2 after checking its dependencies.
 // - the open batch: the upload leaves an open HW0 batch only when it does not depend on it (ev.open_dep == 0) and after flushing it and
 //   evaluating again with tgt 2 (the flushed ticket is then waited on explicitly if needed); an open HW2 batch (earlier HW2 uploads only:
 //   every other HW2 item commits at once) is joined: HW2 FIFO;
@@ -8734,18 +8367,8 @@ static int map_jobs_narrow_req(Exec *e, const ExecConvert *jobs, uint32_t n, HwS
 //   (has_ready_staged_views);
 // - tk_hw[T] = 3 and conv_vas stamped T at flush_batch, so later uploads, readbacks (rb_scoped_req) and converts of the same texture or
 //   bytes wait on HW2:T; consecutive HW2 uploads share a ticket (caps / up_group_run as on HW0).
-// up_hw2_why: the item-level preconditions (mode, three HW queues, size threshold, no ready staged patch: t_jobs would flush it into the
-// HW2 ticket, which then joins every queue), and the refusal reason (EXEC_UP2_*) for [UPLOAD_SCOPE_HW2]. A lazy destination (or root)
-// stays on HW0: texture_mat would materialize it inside the HW2 ticket (materialize_lazy re-points its view rows and queues device
-// patches).
-// member: i would join an already-open HW2 upload ticket (up_group_run, tgt 2): the size floor is a cost rule for opening a HW2 ticket
-// (one more commit, the HW0 batch it splits), not an ordering rule, so a member below it joins (unless XNATIVE_UP_HW2=3, the strict
-// floor); every member's own up_scoped_req(tgt 2) still proves its wait set.
-// When a scoped upload head is below up_hw2_min, peek consecutive queued MAINT upload items under e->lock: if the burst's combined
-// eligible bytes reach up_hw2_min, open a HW2 batch instead of putting the burst on HW0, which would switch between HW0 and HW2 tickets
-// on alternating small/large items. A lone small upload (or a burst whose total stays below up_hw2_min) stays on HW0.
+// Small uploads can share a ticket when the group meets the size threshold.
 static int up_hw2_burst_ready_locked(const Exec *e, uint64_t head_arrival, uint64_t head_bytes, uint64_t min_bytes) {
-  if (e->up_hw2 == 3) return 0;   // strict per-item floor
   // Only contiguous MAINT uploads arriving before the earliest pending non-MAINT item (title queues 0..MAPS-1 and MAPS) can coalesce with
   // this head on HW2. Skip already-held WAIT/WAIT_LABEL heads older than head_arrival (which next() already bypassed) and deferred
   // map_busy_wait heads.
@@ -8785,7 +8408,7 @@ static int up_hw2_burst_ready_locked(const Exec *e, uint64_t head_arrival, uint6
 }
 static int up_hw2_why(Exec *e, const Item *i, int member, uint64_t min_bytes, uint64_t *bytes_out) {
   if (bytes_out) *bytes_out = 0;
-  if (!e->up_hw2 || e->n_hw < 3u || !i->n || !i->jobs) return EXEC_UP2_OFF;
+  if (e->n_hw < 3u || !i->n || !i->jobs) return EXEC_UP2_OFF;
   // Pending host->GPU promotions must drain on HW0 (HW2 sets skip_decouple_ops=1), so uploads go to HW0 whenever
   // memHasPendingPromote(e->mem) is non-zero.
   if (e->mem && memHasPendingPromote(e->mem)) return EXEC_UP2_STAGED;
@@ -8798,13 +8421,10 @@ static int up_hw2_why(Exec *e, const Item *i, int member, uint64_t min_bytes, ui
     bytes += i->jobs[k].bytes;
   }
   if (bytes_out) *bytes_out = bytes;
-  if (bytes < min_bytes && !(member && e->up_hw2 != 3)) {
-    int burst = 0;
-    if (!member && e->up_hw2 != 3) {
-      pthread_mutex_lock(&e->lock);
-      burst = up_hw2_burst_ready_locked(e, i->arrival, bytes, min_bytes);
-      pthread_mutex_unlock(&e->lock);
-    }
+  if (!member && bytes < min_bytes) {
+    pthread_mutex_lock(&e->lock);
+    const int burst = up_hw2_burst_ready_locked(e, i->arrival, bytes, min_bytes);
+    pthread_mutex_unlock(&e->lock);
     if (!burst) return EXEC_UP2_SMALL;
   }
   if (e->dev.has_ready_staged_views && e->dev.has_ready_staged_views(e->dev.self)) return EXEC_UP2_STAGED;
@@ -8837,15 +8457,11 @@ static void up_count(Exec *e, const UpEval *ev) {
     if (ev->vis_scoped) UP_INC(e, vis_scoped);
     if (ev->for_readers) __atomic_add_fetch(&e->for_readers[ev->for_readers - 1], 1ull, __ATOMIC_RELAXED);
     return;
-  case UP_FB_VIS: UP_INC(e, fallback_vis); break;
   case UP_FB_SRC_GPU: UP_INC(e, fallback_src_gpu); break;
   case UP_FB_ALIAS: UP_INC(e, fallback_alias); break;
   default: UP_INC(e, fallback_other); break;
   }
   switch (ev->sub) {
-  case UP_SUB_VIS_ROW_PUB: UP_INC(e, vis_row_pub); break;
-  case UP_SUB_VIS_EVER_WRITTEN: UP_INC(e, vis_ever_written); break;
-  case UP_SUB_VIS_UAV_RT: UP_INC(e, vis_uav_rt); break;
   case UP_SUB_ALIAS_OUTSIDE: UP_INC(e, alias_outside); break;
   case UP_SUB_ALIAS_HOST: UP_INC(e, alias_host); break;
   case UP_SUB_ALIAS_PAGES_CAP: UP_INC(e, alias_pages_cap); break;
@@ -8853,7 +8469,6 @@ static void up_count(Exec *e, const UpEval *ev) {
   case UP_SUB_SHAPE: UP_INC(e, other_shape); break;
   case UP_SUB_NOOBJ: UP_INC(e, other_noobj); break;
   case UP_SUB_DEMAT: UP_INC(e, other_demat); break;
-  case UP_SUB_RT_LIVE: UP_INC(e, other_rt_live); break;
   case UP_SUB_MC2: UP_INC(e, other_mc2); break;
   case UP_SUB_SERIAL: UP_INC(e, other_serial); break;
   case UP_SUB_PENDING_SYNC: UP_INC(e, other_pending_sync); break;
@@ -8902,7 +8517,7 @@ static int up_iso_superseded_locked(const Exec *e, int *has_hw1_submit) {
     if (it->kind == CONVERT && it->conv_scope == CONV_SCOPE_UPLOAD) {
       uint64_t by = 0;
       if (it->jobs) for (uint32_t k = 0; k < it->n; k++) by += it->jobs[k].bytes;
-      if (by < e->up_hw2_min || !e->up_hw2) { a_up = it->arrival; break; }
+      if (by < 65536ull) { a_up = it->arrival; break; }
     }
   return a_up != UINT64_MAX && a_up < a_x;
 }
@@ -8913,21 +8528,16 @@ static void up_mark(Exec *e, TicketBatch *b, const UpEval *ev) {
   // never mark up_maint / iso_tickets on HW2.
   if (b->hw != 0u) return;
   if (!ev->saved) { UP_INC(e, scoped_nosave); return; }
-  if (e->up_iso_mode == 0u) { UP_INC(e, iso_skip_off); return; }
-  if (e->up_iso_mode >= 2u) {
-    int has_hw1 = 0;
-    burst_lock(e);
-    const int sup = up_iso_superseded_locked(e, &has_hw1);
-    pthread_mutex_unlock(&e->lock);
-    if (e->up_iso_mode >= 3u && !has_hw1) { UP_INC(e, iso_skip_no_waiter); return; }
-    if (sup) { UP_INC(e, iso_skip_superseded); return; }
-  }
+  int has_hw1 = 0;
+  burst_lock(e);
+  const int sup = up_iso_superseded_locked(e, &has_hw1);
+  pthread_mutex_unlock(&e->lock);
+  if (!has_hw1) { UP_INC(e, iso_skip_no_waiter); return; }
+  if (sup) { UP_INC(e, iso_skip_superseded); return; }
   if (!b->up_maint) UP_INC(e, iso_tickets);
   b->up_maint = 1;
 }
-// Back-to-back MAINT uploads in one t_jobs call (XNATIVE_UPLOAD_BATCH, dev.jobs_multi). it can join the call exactly as its own
-// run_batched would have run: an upload of guest bytes into dense textures (no memory check probe; no done / on_commit).
-// Exec-side fields only (callable under e->lock: no device call).
+// Only combine ordinary guest uploads without callbacks or extra checks.
 static int up_coalescable(const Item *it) {
   if (it->kind != CONVERT || it->queue != MAINT || it->conv_scope != CONV_SCOPE_UPLOAD || !it->n || !it->jobs ||
       it->n > EXEC_UPLOAD_BATCH_CAP || it->done || it->on_commit || it->rb_req || it->coh_hdst) return 0;
@@ -9027,11 +8637,11 @@ static void ub_root_reset(Exec *e) {
 }
 // The TicketBatch caps. A batch of uploads only (no guest SUBMIT, no readback) taking another MAINT upload may hold EXEC_UPLOAD_BATCH_CAP
 // jobs and 256 items (else 512 jobs, 64 items).
-static uint32_t conv_jobs_cap(const Exec *e, const TicketBatch *b, int up_item) {
-  return (up_item && e->up_batch_on && !b->nsubs && !b->has_conv_readback) ? (uint32_t)EXEC_UPLOAD_BATCH_CAP : 512u;
+static uint32_t conv_jobs_cap(const TicketBatch *b, int up_item) {
+  return (up_item && !b->nsubs && !b->has_conv_readback) ? (uint32_t)EXEC_UPLOAD_BATCH_CAP : 512u;
 }
-static uint32_t conv_items_cap(const Exec *e, const TicketBatch *b, int up_item) {
-  return (up_item && e->up_batch_on && !b->nsubs && !b->has_conv_readback) ? 256u : 64u;
+static uint32_t conv_items_cap(const TicketBatch *b, int up_item) {
+  return (up_item && !b->nsubs && !b->has_conv_readback) ? 256u : 64u;
 }
 // The call's scratch: `items` items, `jobs` jobs (never above EXEC_UPLOAD_BATCH_CAP but under a test's
 // EXEC_UP_NEG_CAP, which must be caught by the max_jobs check, not by memory). The root table holds one slot per
@@ -9117,8 +8727,8 @@ static int up_group_run(Exec *e, TicketBatch *b, Item *head, int up_iso,
       const uint32_t neg = __atomic_load_n(&e->up_neg, __ATOMIC_RELAXED);
       if (e->ub_nused + h->n > UB_HCAP / 2u) {   // the root table's bound (implied by the job cap; kept under a neg test)
         ok = 0; UB_INC(e, split_cap);
-      } else if (!(neg & EXEC_UP_NEG_CAP) && (total + h->n > EXEC_UPLOAD_BATCH_CAP || b->conv_jobs + total + h->n > conv_jobs_cap(e, b, 1) ||
-          b->items + nit + 1u > conv_items_cap(e, b, 1) || bytes + hb > (64ull << 20))) {
+      } else if (!(neg & EXEC_UP_NEG_CAP) && (total + h->n > EXEC_UPLOAD_BATCH_CAP || b->conv_jobs + total + h->n > conv_jobs_cap(b, 1) ||
+          b->items + nit + 1u > conv_items_cap(b, 1) || bytes + hb > (64ull << 20))) {
         ok = 0; UB_INC(e, split_cap);
       } else if (!(neg & EXEC_UP_NEG_HAZARD) && ub_root_hazard(e, h)) {
         ok = 0; UB_INC(e, split_hazard);
@@ -9149,7 +8759,7 @@ static int up_group_run(Exec *e, TicketBatch *b, Item *head, int up_iso,
       burst_materialize(e, h);
       (void)xnExPart(XN_EX_G_ASK);
     }
-    if (up_iso && (tgt == 0u || up_hw2_why(e, h, 1, e->up_hw2_min, &mbytes) == EXEC_UP2_OK)) (void)up_scoped_req(e, b, h, tgt, &mreq, &mev);
+    if (up_iso && (tgt == 0u || up_hw2_why(e, h, 1, 65536ull, &mbytes) == EXEC_UP2_OK)) (void)up_scoped_req(e, b, h, tgt, &mreq, &mev);
     (void)xnExPart(XN_EX_G_JOIN);
     const int mwhy = mev.why;
     if (tgt != 0u && mwhy != UP_FB_NONE) { *carry = h; break; }   // not a HW2 upload: its own run decides
@@ -9167,7 +8777,7 @@ static int up_group_run(Exec *e, TicketBatch *b, Item *head, int up_iso,
     wait_joins(e, b, &mreq);
     if (tgt != 0u) {
       up_hw2_count(e, h);
-      if (mbytes < e->up_hw2_min) UP_INC(e, hw2_member_small);
+      if (mbytes < 65536ull) UP_INC(e, hw2_member_small);
     }
     ub_reserve(e, nit + 1u, total + h->n);
     e->ub_items[nit] = h;
@@ -9210,7 +8820,7 @@ static int up_group_run(Exec *e, TicketBatch *b, Item *head, int up_iso,
     is_pure_ds_early_note(b, m);
     b->items++; b->conv_jobs += m->n;
     if (b->nconvs == b->cap_convs) { b->cap_convs = b->cap_convs ? b->cap_convs * 2 : 32; b->convs = realloc(b->convs, b->cap_convs * sizeof *b->convs); if (!b->convs) abort(); }
-    b->convs[b->nconvs++] = (BatchConv){m, mf, 0};
+    b->convs[b->nconvs++] = (BatchConv){m, mf};
   }
   if (e->ub_fail[0]) UB_INC(e, item_failures);
   return e->ub_fail[0] ? 0 : 1;
@@ -9424,7 +9034,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
   e->at_arrival = i->arrival;
   int max_bar = __atomic_load_n(&e->max_barriers, __ATOMIC_ACQUIRE);
   int force_flush = max_bar;
-  if (i->kind != READ && !i->map_resumed) item_run_tap(e, i);   // READ goes on to run(), which records it
+  if (i->kind != READ && !i->map_resumed) item_run_tap(e, i);   // READ goes on to run_read(), which records it
   if (__builtin_expect(__atomic_load_n(&g_xn_rt_late_log, __ATOMIC_RELAXED) != 0u, 0) && (i->kind == PRESENT || i->kind == PRESENT2)) {
     __atomic_store_n(&g_xn_rt_late_log, 0u, __ATOMIC_RELAXED);
     execRtLateReport(e, "asked");
@@ -9754,7 +9364,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
     if (up_iso) {
       // Materialize non-demat lazy upload targets outside e->lock before up_hw2_why so brand-new streaming textures go to HW2 instead of
       // falling back with EXEC_UP2_LAZY.
-      if (e->up_hw2 && e->n_hw >= 3u && e->dev.materialize_upload_targets &&
+      if (e->n_hw >= 3u && e->dev.materialize_upload_targets &&
           (!e->dev.pending_global_sync || !e->dev.pending_global_sync(e->dev.self))) {
         burst_materialize(e, i);
       }
@@ -9763,9 +9373,8 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
       // this item may join (member=1).
       hw2_member_open = (b->open && b->hw == 2u) ? 1 : 0;
       const uint64_t hw2_floor = (b->open && b->hw == 0u &&
-                                  (b->nsubs > 0 || (b->nconvs > 0 && !i->ds_early)) &&
-                                  e->up_hw2_split_min > e->up_hw2_min)
-          ? e->up_hw2_split_min : e->up_hw2_min;
+                                  (b->nsubs > 0 || (b->nconvs > 0 && !i->ds_early)))
+          ? 524288ull : 65536ull;
       pre2_why = up_hw2_why(e, i, hw2_member_open, hw2_floor, &pre2_bytes);
       const int pre2 = pre2_why == EXEC_UP2_OK;
       if (pre2_why == EXEC_UP2_SMALL) up_small_bytes = pre2_bytes;
@@ -9801,7 +9410,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
     const uint8_t all_sub = (uint8_t)(up_iso ? up_ev.sub : UP_SUB_NONE);
     HwSync req = rb_scoped ? rb_sync : up_why == UP_FB_NONE ? up_sync : conv_need_all ? compute_all_hw_req_at(e, EXEC_ALL_SITE_MAINT_UP, all_sub) : compute_submit_req(e, i->queue, conv_hw, 0);
     const int conv_req_reason = (!rb_scoped && b->open) ? batch_flush_reason_for(e, b, conv_hw, &req) : -1;
-    const int conv_cap_flush = (!rb_scoped && b->open && (b->items >= conv_items_cap(e, b, up_item) || b->conv_jobs + i->n > conv_jobs_cap(e, b, up_item))) ? 1 : 0;
+    const int conv_cap_flush = (!rb_scoped && b->open && (b->items >= conv_items_cap(b, up_item) || b->conv_jobs + i->n > conv_jobs_cap(b, up_item))) ? 1 : 0;
     if (!rb_scoped && b->open && (conv_req_reason >= 0 || conv_cap_flush || force_flush)) {
       const FlushReason c_reason = conv_req_reason == FLUSH_HW_SWITCH ? FLUSH_HW_SWITCH
                                  : conv_req_reason == FLUSH_MAP_SYNC ? FLUSH_MAP_SYNC
@@ -9824,7 +9433,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
         if (up_tgt == 2u && hw2_member_open) {
           hw2_member_open = 0;
           uint64_t re_bytes = 0;
-          const int re_why = up_hw2_why(e, i, 0, e->up_hw2_min, &re_bytes);
+          const int re_why = up_hw2_why(e, i, 0, 65536ull, &re_bytes);
           if (re_why != EXEC_UP2_OK) {
             pre2_why = re_why;
             if (re_why == EXEC_UP2_SMALL) up_small_bytes = re_bytes;
@@ -9843,10 +9452,10 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
       up_rowpub_sample(e, &up_ev, i);
     }
     const int up_on_hw2 = (up_why == UP_FB_NONE && conv_hw == 2u) ? 1 : 0;
-    if (up_iso && e->up_hw2 && e->n_hw >= 3u && up_why == UP_FB_NONE) {
+    if (up_iso && e->n_hw >= 3u && up_why == UP_FB_NONE) {
       if (up_on_hw2) {
         up_hw2_count(e, i);
-        if (hw2_member_open && pre2_bytes < e->up_hw2_min) UP_INC(e, hw2_member_small);
+        if (hw2_member_open && pre2_bytes < 65536ull) UP_INC(e, hw2_member_small);
       } else if (up_fb_open) UP_INC(e, hw2_fb_open);
       else {
         UP_INC(e, hw2_fb_other);
@@ -9875,11 +9484,9 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
     g_exec_jobs_src = i->queued_by;
     conv_h_dsts(e, i, 0);
     int jok = 1;
-    uint64_t last_submitted_t = 0ull;
-    // XNATIVE_UPLOAD_BATCH: this upload and compatible queued uploads (including spliced revive_prio) in one dev.jobs_multi call.
     Item *up_carry = NULL, *up_other = NULL;
     int up_grp_fail = 0, up_grp_revive = 0;
-    const int up_grp = (up_item && e->up_batch_on && e->dev.jobs_multi &&
+    const int up_grp = (up_item && e->dev.jobs_multi &&
                         !b->has_conv_readback && b->hw == (up_on_hw2 ? 2u : 0u) && !force_flush && !xnrecOn() &&
                         up_coalescable(i)) ? 1 : 0;
     if (up_grp) {
@@ -9917,8 +9524,8 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
     is_pure_ds_early_note(b, i);
     b->items++; b->conv_jobs += i->n;
     if (b->nconvs == b->cap_convs) { b->cap_convs = b->cap_convs ? b->cap_convs * 2 : 32; b->convs = realloc(b->convs, b->cap_convs * sizeof *b->convs); if (!b->convs) abort(); }
-    b->convs[b->nconvs++] = (BatchConv){i, !jok, last_submitted_t};
-    const int conv_post_cap = b->conv_jobs >= conv_jobs_cap(e, b, up_item) ? 1 : 0;
+    b->convs[b->nconvs++] = (BatchConv){i, !jok};
+    const int conv_post_cap = b->conv_jobs >= conv_jobs_cap(b, up_item) ? 1 : 0;
     if (i->done || force_flush || conv_post_cap || !jok || up_grp_fail ||
         up_waiters_flush(e, b, i->revive_prio || up_grp_revive))
       // The item up_group_run handed back is in no queue any more: it stays the running one, or "is anything older left?" is answered too early.
@@ -10150,7 +9757,7 @@ static void run_batched(Exec *e, TicketBatch *b, Item *i) {
   }
   case READ:
     flush_batch(e, b, i->arrival, FLUSH_OTHER);
-    run(e, i, 0);
+    run_read(e, i, 0);
     return;
   case FAIL_PRODUCER:
     pthread_mutex_lock(&e->lock);
@@ -10172,7 +9779,7 @@ static void hold(Exec *e) { // execStopAt: everything before has ended, tools ma
   e->stop.held = 1; e->stop.armed = 0; pthread_cond_broadcast(&e->moved);
   while (!e->stop.resume && !quit_load(e) && !dead_load(e)) {
     Item *i = NULL; for (Item **at = &e->queue[MAINT].head; *at; at = &(*at)->next) if ((*at)->kind == READ) { i = *at; if (!(*at = i->next)) e->queue[MAINT].tail = at; at_set(at); (void)item_left_locked(e, i); break; }
-    if (i) { rb_note_locked(e, i->arrival); if (!e->running_arrival || i->arrival < e->running_arrival) __atomic_store_n(&e->running_arrival, i->arrival, __ATOMIC_RELEASE); pthread_mutex_unlock(&e->lock); run(e, i, outer_arrival); pthread_mutex_lock(&e->lock); continue; }
+    if (i) { rb_note_locked(e, i->arrival); if (!e->running_arrival || i->arrival < e->running_arrival) __atomic_store_n(&e->running_arrival, i->arrival, __ATOMIC_RELEASE); pthread_mutex_unlock(&e->lock); run_read(e, i, outer_arrival); pthread_mutex_lock(&e->lock); continue; }
     e->sleeping = 1; { XN_EX_SCOPE(XN_EX_IDLE); g_poke_wk.who = 0; XN_WT_SCOPE(XN_WT_EXEC_IDLE, 0, &g_poke_wk); pthread_cond_wait(&e->work, &e->lock); } e->sleeping = 0;
   }
   __atomic_store_n(&e->running_arrival, outer_arrival, __ATOMIC_RELEASE);
@@ -10216,7 +9823,7 @@ static void cap_hold(Exec *e, ExecCaptureHoldFn fn, void *ctx, int before, uint3
     Item *i = NULL;
     for (Item **at = &e->queue[MAINT].head; *at; at = &(*at)->next)
       if ((*at)->kind == READ) { i = *at; if (!(*at = i->next)) e->queue[MAINT].tail = at; at_set(at); (void)item_left_locked(e, i); break; }
-    if (i) { rb_note_locked(e, i->arrival); if (!e->running_arrival || i->arrival < e->running_arrival) __atomic_store_n(&e->running_arrival, i->arrival, __ATOMIC_RELEASE); pthread_mutex_unlock(&e->lock); run(e, i, outer_arrival); pthread_mutex_lock(&e->lock); continue; }
+    if (i) { rb_note_locked(e, i->arrival); if (!e->running_arrival || i->arrival < e->running_arrival) __atomic_store_n(&e->running_arrival, i->arrival, __ATOMIC_RELEASE); pthread_mutex_unlock(&e->lock); run_read(e, i, outer_arrival); pthread_mutex_lock(&e->lock); continue; }
     e->sleeping = 1; { XN_EX_SCOPE(XN_EX_IDLE); g_poke_wk.who = 0; XN_WT_SCOPE(XN_WT_EXEC_IDLE, 0, &g_poke_wk); pthread_cond_wait(&e->work, &e->lock); } e->sleeping = 0;
   }
   if (dead_load(e) || quit_load(e)) {
@@ -10453,8 +10060,8 @@ static void *loop(void *ctx) {
       // Coalesce bursty streaming-thread revive / HW2 ds_early uploads into one CB (at most 400 us linger; wakes on any put(), drain,
       // gate, or shutdown). No linger on an idle hw0 (hw0_out == 0), which would starve it; HW2 ds_early bursts may linger when hw0 is
       // busy (hw0_out >= 1).
-      const uint32_t rev_items_cap = conv_items_cap(e, b, 1);
-      const uint32_t rev_jobs_cap = conv_jobs_cap(e, b, 1);
+      const uint32_t rev_items_cap = conv_items_cap(b, 1);
+      const uint32_t rev_jobs_cap = conv_jobs_cap(b, 1);
       const int allow_linger = (b->only_revive_uploads || b->only_ds_early) &&
           xnBatchIdleAllowUploadLinger(b->hw, b->only_revive_uploads, b->only_ds_early,
                                        hw_outstanding_count(e, 0u));
@@ -10750,11 +10357,11 @@ static void up_test_item(Exec *e, const ExecConvert *jobs, uint32_t n, uint64_t 
   it->jobs = (ExecConvert *)jobs; it->n = n; it->cpu_authored = (uint8_t)(cpu_authored != 0);
   pthread_mutex_lock(&e->lock); it->arrival = e->arrivals; pthread_mutex_unlock(&e->lock);
 }
-static void up_test_eval(Exec *e, uint32_t tgt, int vis, int stats, UpTestRes *r) {
+static void up_test_eval(Exec *e, uint32_t tgt, int stats, UpTestRes *r) {
   static const TicketBatch closed;
   memset(r, 0, sizeof *r);
   memset(&r->out, 0xa5, sizeof r->out);
-  r->rc = up_scoped_req_ex(e, &closed, &g_up_test_item, tgt, &r->out, &r->ev, vis, stats);
+  r->rc = up_scoped_req_ex(e, &closed, &g_up_test_item, tgt, &r->out, &r->ev, stats);
   pthread_mutex_lock(&e->lock);
   memcpy(r->src, e->req_src, sizeof r->src);
   r->edit = e->req_edit; r->sole = e->req_edit_sole; r->site = e->req_all_site; r->sub = e->req_all_sub;
@@ -10773,21 +10380,17 @@ static int up_test_same(const UpTestRes *a, const UpTestRes *b, int no_stats) {
   if (no_stats) return x->saved == 0u && x->waited == 0u;
   return x->saved == y->saved && x->waited == y->waited;
 }
-// execTestUpPrepMatrix: every (tgt 0 / 2) x (vis_scope 0 / 1) evaluation of one fresh item, first each uncached (up_prep_bypass: a fresh
-// prep per evaluation), then from one cached prep (forward, then reverse order; each also with record_stats = 0), compared field by
-// field. out[0] evaluations compared, out[1] prep hits, out[2] prep misses, out[3] mismatches, out[4] the reference return of (tgt 0, vis
-// 0), out[5] OR of 1 << each reference return, out[6] the references' saved + waited, out[7] their abits (OR). flags bit 0: cpu_authored.
-// Returns out[3].
+// Compare cached and uncached requests on both target queues in both orders.
 uint32_t execTestUpPrepMatrix(Exec *e, const ExecConvert *jobs, uint32_t n, uint32_t flags, uint64_t *out, uint32_t nout) {
   uint64_t o[8] = {0};
   if (!e || !jobs || !n) return UINT32_MAX;
   pthread_mutex_lock(&e->lock); const uint64_t tag = ++e->conv_tag_next; pthread_mutex_unlock(&e->lock);
   up_test_item(e, jobs, n, tag, (int)(flags & 1u));
-  enum { NC = 4 };
+  enum { NC = 2 };
   UpTestRes ref[NC], r;
   e->up_prep_bypass = 1;
   for (uint32_t c = 0; c < NC; c++) {
-    up_test_eval(e, (c & 1u) ? 2u : 0u, (int)((c >> 1) & 1u), 1, &ref[c]);
+    up_test_eval(e, (c & 1u) ? 2u : 0u, 1, &ref[c]);
     o[5] |= 1ull << (uint32_t)ref[c].rc;
     o[6] += ref[c].ev.saved + ref[c].ev.waited;
     o[7] |= ref[c].ev.abits;
@@ -10798,10 +10401,10 @@ uint32_t execTestUpPrepMatrix(Exec *e, const ExecConvert *jobs, uint32_t n, uint
   for (uint32_t pass = 0; pass < 2u; pass++) {
     for (uint32_t k = 0; k < NC; k++) {
       const uint32_t c = pass ? NC - 1u - k : k;
-      const uint32_t tgt = (c & 1u) ? 2u : 0u; const int vis = (int)((c >> 1) & 1u);
-      up_test_eval(e, tgt, vis, 1, &r);
+      const uint32_t tgt = (c & 1u) ? 2u : 0u;
+      up_test_eval(e, tgt, 1, &r);
       o[0]++; if (!up_test_same(&r, &ref[c], 0)) o[3]++;
-      up_test_eval(e, tgt, vis, 0, &r);
+      up_test_eval(e, tgt, 0, &r);
       o[0]++; if (!up_test_same(&r, &ref[c], 1)) o[3]++;
     }
   }
@@ -10812,7 +10415,7 @@ uint32_t execTestUpPrepMatrix(Exec *e, const ExecConvert *jobs, uint32_t n, uint
   for (uint32_t k = 0; out && k < nout && k < 8u; k++) out[k] = o[k];
   return (uint32_t)o[3];
 }
-// execTestUpPrepEval: one evaluation (tgt 0, the exec's vis_scope) of the item of jobs with conv_tag *io_tag
+// execTestUpPrepEval: one evaluation (tgt 0) of the item of jobs with conv_tag *io_tag
 // (0: a fresh one, returned; the same jobs array and tag reuse the cached prep). mode bit 0: uncached (up_prep_bypass);
 // bit 1: bump up_prep_gen first (what begin_ex_map does after memGpuSubmitEx); bit 2: record_stats = 0; bit 3:
 // cpu_authored; bit 4 / 5: UP_PREP_NEG_GEN / UP_PREP_NEG_ROOT for this evaluation. out[0..EXEC_HW_QUEUES) the request
@@ -10825,7 +10428,7 @@ int execTestUpPrepEval(Exec *e, const ExecConvert *jobs, uint32_t n, uint64_t *i
   e->up_prep_bypass = (uint8_t)(mode & 1u);
   e->up_prep_neg = (uint8_t)((mode & 16u ? UP_PREP_NEG_GEN : 0u) | (mode & 32u ? UP_PREP_NEG_ROOT : 0u));
   UpTestRes r;
-  up_test_eval(e, 0u, e->up_vis_scope, (mode & 4u) ? 0 : 1, &r);
+  up_test_eval(e, 0u, (mode & 4u) ? 0 : 1, &r);
   e->up_prep_bypass = 0; e->up_prep_neg = 0;
   pthread_mutex_lock(&e->lock); pthread_mutex_unlock(&e->lock);   // publish the prep state to the exec thread
   uint64_t o[EXEC_HW_QUEUES + 7u] = {0};
@@ -11312,17 +10915,6 @@ Exec *execMake(const ExecDev *dev, Mem *mem, const ExecConfig *c, ExecErr *why) 
   e->obs_hub = xnObserverHubCreate();
   if (!e->rows || !e->plan || !e->obs_hub) { xnObserverHubDestroy(e->obs_hub); free(e->rows); free(e->plan); free(e); return NULL; }
   e->n_hw = (dev->hw_queues >= 1u && dev->hw_queues <= EXEC_HW_QUEUES) ? dev->hw_queues : 1u;
-  { const char *ub = getenv("XNATIVE_UPLOAD_BATCH"); e->up_batch_on = ub && *ub ? (atoi(ub) != 0) : 1; }
-  { const char *rc = getenv("XNATIVE_REVIVE_COAL_CAP"); unsigned long v = rc && *rc ? strtoul(rc, NULL, 0) : (unsigned long)EXEC_UPLOAD_BATCH_CAP;
-    e->revive_coal_cap = v > 4096ul ? 4096u : (uint32_t)v; }
-  // XNATIVE_UP_HW2: 1 on, 2 the same as 1 (no SYNC upload is ever scoped: a CONV_SCOPE_SYNC item carries `done`, a CPU waiter), 3 with
-  // the strict size floor for HW2 group members too (up_hw2_why).
-  { const char *uh = getenv("XNATIVE_UP_HW2"); int m = uh && *uh ? atoi(uh) : 1; e->up_hw2 = m < 0 ? 0 : m > 3 ? 3 : m;
-    const char *um = getenv("XNATIVE_UP_HW2_MIN_BYTES"); e->up_hw2_min = um && *um ? strtoull(um, NULL, 0) : 65536ull;
-    const char *sm = getenv("XNATIVE_UP_HW2_SPLIT_MIN_BYTES");
-    e->up_hw2_split_min = sm && *sm ? strtoull(sm, NULL, 0) : (e->up_hw2_min ? 524288ull : 0ull); }
-  { const char *ui = getenv("XNATIVE_UP_ISO"); int m = ui && *ui ? atoi(ui) : 3; e->up_iso_mode = (uint32_t)(m < 0 ? 0 : m > 3 ? 3 : m); }
-  { const char *vs = getenv("XNATIVE_UP_VIS_SCOPE"); e->up_vis_scope = vs && *vs ? (atoi(vs) != 0) : 1; }
   { const char *rp = getenv("XNATIVE_UP_ROWPUB"); e->up_rowpub = atoi(xnProdOr(rp, XN_PROD_UP_ROWPUB)) != 0; }   // default 1
   {
     const char *pp = getenv("XNATIVE_PASS_PROF"); e->wsrc_on = (pp && *pp && strtoll(pp, NULL, 0) > 0) ? 1 : 0;
@@ -11333,12 +10925,9 @@ Exec *execMake(const ExecDev *dev, Mem *mem, const ExecConfig *c, ExecErr *why) 
     const int timers = mg && mg[0] == '3';
     __atomic_store_n(&g_jobs_on, timers, __ATOMIC_RELAXED);          // [JOBS_F]
     xnExFrames(timers);                                           // [EX_F]
-    const char *sm = getenv("XNATIVE_SPLICE_MEMO"); e->splice_memo = sm && *sm ? atoi(sm) : 1;   // 2 to 4: --neg only
     const char *cf = getenv("XNATIVE_CHOOSE_FAST"); if (cf && *cf) { g_xn_choose_fast = (uint32_t)atoi(cf) & 3u; fprintf(stderr, "[SWITCHES] CHOOSE_FAST %u\n", g_xn_choose_fast); }
     const char *rl = getenv("XNATIVE_RT_LATE"); if (rl && *rl) { g_xn_rt_late = atoi(rl) != 0; fprintf(stderr, "[SWITCHES] RT_LATE %u\n", g_xn_rt_late); }
-    const char *uc = getenv("XNATIVE_UP_IDX_CHECK"); e->up_idx_check = uc && *uc ? (atoi(uc) != 0) : 0;
-    e->up_walk_check = e->up_idx_check || (mg && mg[0] == '2');
-    g_conv_box_check = e->up_idx_check;
+    e->up_walk_check = (mg && mg[0] == '2');
   }
   e->rb_open_lo = UINT64_MAX;
   for (int q = 0; q <= MAINT; q++) e->queue[q].tail = &e->queue[q].head;

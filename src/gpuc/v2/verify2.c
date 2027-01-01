@@ -408,35 +408,3 @@ int gpuc2Verify(const V2Func *fn, char *err, size_t err_sz) {
   free(ord);
   return 0;
 }
-
-static inline uint64_t fnvMix(uint64_t h, uint64_t x) {
-  h ^= x;
-  return h * 1099511628211ull;
-}
-
-uint64_t gpuc2Hash(const V2Func *fn) {
-  uint64_t h = 14695981039346656037ull;
-  h = fnvMix(h, fn->nblock);
-  for (uint32_t b = 0; b < fn->nblock; b++) {
-    const V2Block *bk = &fn->blocks[b];
-    if (!bk->reachable) continue;
-    h = fnvMix(h, b);
-    h = fnvMix(h, bk->nsucc);
-    for (uint8_t s = 0; s < bk->nsucc; s++) h = fnvMix(h, (uint64_t)(uint32_t)bk->succ[s]);
-    for (uint32_t k = 0; k < bk->nphi; k++) {
-      const V2Inst *in = &fn->insts[bk->phis[k]];
-      if (in->flags & V2_F_DEAD) continue;
-      h = fnvMix(h, ((uint64_t)in->kind << 32) | ((uint64_t)in->type << 24) | in->nargs);
-      for (uint32_t a = 0; a < in->nargs; a++) h = fnvMix(h, fn->args[in->arg_off + a]);
-    }
-    for (uint32_t k = 0; k < bk->ninst; k++) {
-      const V2Inst *in = &fn->insts[bk->insts[k]];
-      if (in->flags & V2_F_DEAD) continue;
-      h = fnvMix(h, ((uint64_t)in->kind << 32) | ((uint64_t)in->type << 24) | ((uint64_t)in->flags << 8) | in->nargs);
-      h = fnvMix(h, ((uint64_t)in->aux0 << 32) | in->aux1);
-      h = fnvMix(h, in->imm64);
-      for (uint32_t a = 0; a < in->nargs; a++) h = fnvMix(h, fn->args[in->arg_off + a]);
-    }
-  }
-  return h;
-}

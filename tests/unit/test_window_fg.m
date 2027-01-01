@@ -3,7 +3,7 @@
 #include <assert.h>
 // In the game they are in gfx_queue.c, which this test does not link.
 uint32_t g_xn_show_even, g_xn_show_hold, g_xn_show_sync = 1u;
-uint32_t g_xn_frame_gen_ran, g_xn_anr_fast, g_xn_frame_gen, g_xn_frame_gen_can = 1u, g_xn_upscaler, g_xn_upscaler_can = 1u, g_xn_upscaler_ran;
+uint32_t g_xn_frame_gen_ran, g_xn_frame_gen, g_xn_frame_gen_can = 1u, g_xn_upscaler, g_xn_upscaler_can = 1u, g_xn_upscaler_ran;
 static int g_scene; static uint64_t g_seen[3];
 int gfxShowEvenKeeps(uint32_t even) { return even != 0u && (even < GFX_SHOW_AT_SUBMIT || g_scene); }
 void gfxShowSeen(uint64_t f, uint64_t r, uint64_t s) { g_seen[0] = f; g_seen[1] = r; g_seen[2] = s; }
@@ -94,7 +94,7 @@ static void fill(XnHud *hud, int heavy) {   // two very different moments
   }
   const XnHudStats one = xnHudStats(f, HUD_PICS, 1000000);
   xnHudPanel(&hud->panel, &one, &x, &gm);
-  XnHudReading calm = {.fps = 38, .real = 38, .ms = 26.3, .frame = 991}, busy = {.fps = 24, .real = 24, .ms = 41.7, .frame = 48210, .inflight = 3, .progress = .5, .compiling = 3};
+  XnHudReading calm = {.fps = 38, .real = 38, .ms = 26.3, .frame = 991}, busy = {.fps = 24, .real = 24, .ms = 41.7, .frame = 48210, .compiling = 3};
   [hud update:heavy ? busy : calm frameGen:NO];
 }
 // One element, one size a mode: two moments that differ in every number, state and line take the same place. Below the game's stars, and the number stays where it is when the panel opens.
@@ -146,17 +146,10 @@ static void testHud(void) {
   assert(r.fps == 52 && r.real == 26 && fabs(r.ms - 1000.0 / 26) < 1e-3);
   assert(xnHudMs10(r.ms) == 385 && xnHudMs10(0) == 0 && xnHudMs10(5000) == 9999);
   assert(xnHudClampCount(52) == 52 && xnHudClampCount(1200) == 999);
-  assert(r.inflight == 3 && r.progress == .25);
   assert(xnHudAccent(30) == 0x34d399 && xnHudAccent(29) == 0xfbbf24 &&
          xnHudAccent(20) == 0xfbbf24 && xnHudAccent(19) == 0xf87171);
   r = xnHudSample(&state, 2000000001, 62, (XnOverlayStats){62, 0, 4, 0, 0});
-  assert(r.fps == 31 && fabs(r.ms - 1000.0 / 31) < 1e-3 && !r.inflight);
-  r = xnHudSample(&state, 2250000001, 65, (XnOverlayStats){65, 1, 4, 0, 0});
-  assert(r.progress == .8);
-  xnHudSample(&state, 2500000001, 70, (XnOverlayStats){70, 0, 5, 0, 0});
-  xnHudSample(&state, 4000000001, 75, (XnOverlayStats){75, 0, 5, 0, 0});
-  r = xnHudSample(&state, 4250000001, 80, (XnOverlayStats){80, 2, 5, 0, 0});
-  assert(r.progress == 0);
+  assert(r.fps == 31 && fabs(r.ms - 1000.0 / 31) < 1e-3);
   // Loading against compiling: only a real compile, under way or begun since the last sample, says "Compiling", and for 1.5 s after it.
   XnHudState cs = {0};
   assert(!xnHudSample(&cs, 1000000000, 0, (XnOverlayStats){1, 40, 0, 0, 0}).compiling);
@@ -177,7 +170,7 @@ static void testHud(void) {
   // No jitter: the frame is bit-identical across values (fps 0 = no sample yet) and shader states, with and without frame generation.
   static const unsigned fpsSeq[] = {120, 52, 9, 1, 0};
   static const double msSeq[] = {8.3, 19.2, 111.1, 1000.0, 0};
-  static const uint64_t frameSeq[] = {1, 99, 12345, 9999999, 0}, jobSeq[] = {0, 1, 14, 99999, 0};
+  static const uint64_t frameSeq[] = {1, 99, 12345, 9999999, 0};
   for (int mode = XN_HUD_DETAILED; mode <= XN_HUD_MEDIUM; mode++) {
     view->hud.mode = mode;
     CGFloat width[2];
@@ -186,7 +179,7 @@ static void testHud(void) {
       const NSRect ref = view->hud.frame;
       width[fg] = NSWidth(ref);
       for (unsigned i = 0; i < 5; i++) {
-        [view->hud update:(XnHudReading){fpsSeq[i], fpsSeq[i] / 2, msSeq[i], frameSeq[i], jobSeq[i], 0.5, i == 3 ? 2 : 0} frameGen:fg];
+        [view->hud update:(XnHudReading){fpsSeq[i], fpsSeq[i] / 2, msSeq[i], frameSeq[i], i == 3 ? 2 : 0} frameGen:fg];
         const NSRect h = view->hud.frame;
         assert(memcmp(&ref, &h, sizeof h) == 0);
       }

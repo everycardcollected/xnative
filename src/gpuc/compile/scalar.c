@@ -10,13 +10,6 @@ static int sconstVal(C *c, unsigned code, uint32_t *v) {
   if (code < R_SCC && code != R_NULL && c->sconstOk[code]) { *v = c->sconst[code]; return 1; }
   return 0;
 }
-static uint32_t rev32(uint32_t x) {
-  x = ((x & 0x55555555u) << 1) | ((x >> 1) & 0x55555555u);
-  x = ((x & 0x33333333u) << 2) | ((x >> 2) & 0x33333333u);
-  x = ((x & 0x0f0f0f0fu) << 4) | ((x >> 4) & 0x0f0f0f0fu);
-  x = ((x & 0x00ff00ffu) << 8) | ((x >> 8) & 0x00ff00ffu);
-  return (x << 16) | (x >> 16);
-}
 static int wantN(const C *c, unsigned r) {
   if (c->pass == PASS_REGS || c->whole || r >= R_SCC || r == R_NULL) return 1;
   return regHas(&c->wantNum, r) || (c->wave64 && r + 1 < R_SCC && regHas(&c->wantNum, r + 1));
@@ -24,27 +17,6 @@ static int wantN(const C *c, unsigned r) {
 static int wantM(const C *c, unsigned r) {
   if (c->pass == PASS_REGS || c->whole || r >= R_SCC || r == R_NULL) return 1;
   return regHas(&c->wantMask, r) || (c->wave64 && r + 1 < R_SCC && regHas(&c->wantMask, r + 1));
-}
-static int isIdChar(char ch) {
-  return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
-}
-static const char *wrapAtom(C *c, const char *s) {
-  // Atomic identifiers, hex literals, function calls (no top-level spaces/operators) need no outer parens.
-  int depth = 0, need = 0;
-  for (const char *p = s; *p; p++) {
-    if (*p == '(' || *p == '[') depth++;
-    else if (*p == ')' || *p == ']') depth--;
-    else if (depth == 0 && !isIdChar(*p) && *p != '<' && *p != '>') { need = 1; break; }
-  }
-  if (!need && s[0] == '(') {
-    // Check if outer parens wrap the whole string (not a C cast like "(uint)scc")
-    depth = 0;
-    for (const char *p = s; *p; p++) {
-      if (*p == '(') depth++;
-      else if (*p == ')') { depth--; if (depth == 0 && p[1] != 0) { need = 1; break; } }
-    }
-  }
-  return need ? tmp(c, "(%s)", s) : s;
 }
 static const char *scalarSubst(C *c, const char *expr, const char *va, const char *vb, const char *vd) {
   int cnt[4] = {0};
@@ -80,8 +52,8 @@ static int table(C *c) {
   code[0] = sopk ? dst : F_(0, 8), code[1] = e == E_SOP2 ? F_(8, 8) : e == E_SOPC ? F_(8, 8) : 0;
   int wideOut = r->type[0] == 'U' || r->type[0] == 'L';
   if (c->pass == PASS_TEXT) {
-    if (!r->expr && !sccLive(c)) { wrScc(c, ""); return 1; }
-    if (r->expr && !wideOut && dst != R_NULL && !liveAfter(c, dst) && (!r->scc || !sccLive(c)) &&
+    if (!r->expr && !liveAfter(c, R_SCC)) { wrScc(c, ""); return 1; }
+    if (r->expr && !wideOut && dst != R_NULL && !liveAfter(c, dst) && (!r->scc || !liveAfter(c, R_SCC)) &&
         !(c->wave64 && c->kind[dst ^ 1] == KIND_M && liveAfter(c, dst ^ 1))) {
       c->sconstOk[dst] = 0; c->version[dst] = ++c->versions;
       if (r->scc) wrScc(c, "");
@@ -119,7 +91,7 @@ static int table(C *c) {
       cok = 1;
     }
   }
-  if (c->pass == PASS_TEXT && cok && (!r->scc || !sccLive(c))) {
+  if (c->pass == PASS_TEXT && cok && (!r->scc || !liveAfter(c, R_SCC))) {
     wrN(c, dst, tmp(c, "0x%xu", cres));
     c->sconst[dst] = cres; c->sconstOk[dst] = 1;
     if (r->scc) wrScc(c, "");
@@ -136,7 +108,7 @@ static int table(C *c) {
   int old = uses ? (rdN(c, dst), 1) : 0;
   // Compact single-line emission for compare-only or dead-SCC 32-bit scalar ALU ops.
   if (c->pass == PASS_TEXT && !wideOut) {
-    if (!strcmp(r->name, "s_bfe_u32") && hasB && (!r->scc || !sccLive(c))) {
+    if (!strcmp(r->name, "s_bfe_u32") && hasB && (!r->scc || !liveAfter(c, R_SCC))) {
       uint32_t sh = cb & 31u, wd = (cb >> 16) & 127u;
       const char *va = scalarTyped(c, 'u', x[0]);
       const char *re = wd == 0u ? "0u"
@@ -147,7 +119,7 @@ static int table(C *c) {
       if (r->scc) wrScc(c, "");
       return 1;
     }
-    if (!strcmp(r->name, "s_bfe_i32") && hasB && (!r->scc || !sccLive(c))) {
+    if (!strcmp(r->name, "s_bfe_i32") && hasB && (!r->scc || !liveAfter(c, R_SCC))) {
       uint32_t sh = cb & 31u, wd = (cb >> 16) & 127u;
       const char *va = scalarTyped(c, 'i', x[0]);
       const char *re = wd == 0u ? "0u"
@@ -163,7 +135,7 @@ static int table(C *c) {
     if (!r->expr && r->scc) {
       const char *se = scalarSubst(c, r->scc, va, vb, vd);
       if (se) { wrScc(c, se); return 1; }
-    } else if (r->expr && (!r->scc || !sccLive(c))) {
+    } else if (r->expr && (!r->scc || !liveAfter(c, R_SCC))) {
       const char *re = scalarSubst(c, r->expr, va, vb, vd);
       if (re) {
         const char *res = r->type[0] == 'i' ? tmp(c, "uint(%s)", re) : re;
@@ -179,7 +151,7 @@ static int table(C *c) {
   if (old) emit(c, "uint d = s%u;", dst);
   emit(c, "(void)a;");
   if (r->expr) emit(c, "%s r = %s; %s = as_type<%s>(r);", typeName(r->type[0]), r->expr, wideOut ? "_tU" : "_tu", wideOut ? "ulong" : "uint");
-  if (r->scc && sccLive(c)) emit(c, "scc_ = %s;", r->scc);
+  if (r->scc && liveAfter(c, R_SCC)) emit(c, "scc_ = %s;", r->scc);
   emit(c, "}");
   if (r->scc) wrScc(c, "scc_");
   if (r->expr) {
@@ -299,7 +271,7 @@ static int logical(C *c) {
   int fa = lanes && isFull(c, a), fb = lanes && isFull(c, b), f = !strcmp(op, "and") ? fa && fb : !strcmp(op, "or") ? fa || fb : 0, fe = lanes && c->full[R_EXEC];
   if (maskForm(c, a, b, lanes)) {
     const char *ma = srcM(c, a), *mb = srcM(c, b);
-    if (c->pass == PASS_TEXT && !exec && !wrexec && !sccLive(c)) {
+    if (c->pass == PASS_TEXT && !exec && !wrexec && !liveAfter(c, R_SCC)) {
       if (to != R_NULL && !liveAfter(c, to) && (!c->wave64 || !liveAfter(c, to + 1))) {
         c->full[to] = 0; c->sconstOk[to] = 0; c->version[to] = ++c->versions;
         if (c->wave64) { c->full[to + 1] = 0; c->sconstOk[to + 1] = 0; c->version[to + 1] = ++c->versions; }
@@ -332,7 +304,7 @@ static int logical(C *c) {
                   (b == 128u || b == 193u || (b < R_SCC && b != R_NULL && c->uniMask[b])));
     const uint32_t loopAt = c->block[c->cur].laneLoopAt;
     if (loopAt && c->now == &c->op[loopAt] && c->pass == PASS_TEXT) wrScc(c, "_tb");   // each lane for itself (flow.c computeLaneExecBranches)
-    else if (sccLive(c)) wrScc(c, uniRes ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")); else wrScc(c, "");
+    else if (liveAfter(c, R_SCC)) wrScc(c, uniRes ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")); else wrScc(c, "");
     return 1;
   }
   const char *x = w ? src64(c, a) : src(c, a), *y = w ? src64(c, b) : src(c, b);
@@ -355,7 +327,7 @@ static int logical(C *c) {
     else if (!strcmp(op, "and") && ((hasA && ca == 0u) || (hasB && cb == 0u))) { cres = 0u; cok = 1; }
     else if (!strcmp(op, "or") && ((hasA && ca == ~0u) || (hasB && cb == ~0u))) { cres = ~0u; cok = 1; }
   }
-  if (c->pass == PASS_TEXT && !w && !exec && !wrexec && !sccLive(c)) {
+  if (c->pass == PASS_TEXT && !w && !exec && !wrexec && !liveAfter(c, R_SCC)) {
     if (to != R_NULL && !liveAfter(c, to) && !(c->wave64 && c->kind[to ^ 1] == KIND_M && liveAfter(c, to ^ 1))) {
       c->sconstOk[to] = 0; c->version[to] = ++c->versions;
       wrScc(c, "");
@@ -403,19 +375,19 @@ static int more(C *c) {
   if (!strcmp(n, "s_not_b32") || !strcmp(n, "s_not_b64")) {
     if (w == c->wave64 && a < R_SCC && isMask(c, a)) {
       const char *m = srcM(c, a);
-      if (c->pass == PASS_TEXT && !sccLive(c)) { wrM(c, dst, tmp(c, "!%s", m)); wrScc(c, ""); return 1; }
+      if (c->pass == PASS_TEXT && !liveAfter(c, R_SCC)) { wrM(c, dst, tmp(c, "!%s", m)); wrScc(c, ""); return 1; }
       if (c->dual) emitDual(c, "_tb2[h_] = !%s;", m);
       else emit(c, "_tb = !%s;", m);
       wrM(c, dst, c->dual ? "_tb2[h_]" : "_tb");
       int uniRes = (c->pass == PASS_TEXT && !c->whole && !c->tg64 && c->hasUniform &&
                     (a == 128u || a == 193u || (a < R_SCC && a != R_NULL && c->uniMask[a])));
-      wrScc(c, sccLive(c) ? (uniRes ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")) : "");
+      wrScc(c, liveAfter(c, R_SCC) ? (uniRes ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")) : "");
       return 1;
     }
     uint32_t ca = 0;
     int cok = !w && dst < R_SCC && dst != R_NULL && sconstVal(c, a, &ca);
     const char *x = w ? src64(c, a) : src(c, a);
-    if (c->pass == PASS_TEXT && !w && !sccLive(c)) {
+    if (c->pass == PASS_TEXT && !w && !liveAfter(c, R_SCC)) {
       if (cok) { wrN(c, dst, tmp(c, "0x%xu", ~ca)); c->sconst[dst] = ~ca; c->sconstOk[dst] = 1; }
       else wrN(c, dst, tmp(c, "~%s", x));
       wrScc(c, "");
@@ -462,7 +434,7 @@ static int more(C *c) {
       int uniWqm = (c->pass == PASS_TEXT && !c->whole && !c->tg64 && c->hasUniform &&
                     ((c->p->stage == GPU_PIXEL && a < R_SCC && a != R_NULL && (c->entryExec[a] || c->allAct[a])) ||
                      (a == 128u || a == 193u || (a < R_SCC && a != R_NULL && c->uniMask[a]))));
-      wrScc(c, sccLive(c) ? (uniWqm ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")) : "");
+      wrScc(c, liveAfter(c, R_SCC) ? (uniWqm ? (c->dual ? "_tb2[0]" : "_tb") : anyOf(c, c->dual ? "_tb2" : "_tb")) : "");
       return 1;
     }
     const char *x = w ? src64(c, a) : src(c, a);

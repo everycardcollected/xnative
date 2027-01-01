@@ -32,27 +32,23 @@ static uint32_t g_tw_req;   // TWICE: pass_twice_live, xnative_d3d12_bridge.inc
 
 // Switches a script may set. The place that reads one must take each frame's value once, or the arms mix.
 typedef struct { const char *name; uint32_t *v; double lo, hi; } XnCtlSwitch;
-extern uint32_t g_xn_fixed_check, g_xn_fixed_wrong, g_xn_bind_check, g_xn_quick_bind, g_xn_form_facts, g_xn_rt_fix, g_xn_ray_own, g_xn_fixed_shaders, g_xn_text_facts, g_xn_fixed_lo, g_xn_fixed_hi, g_xn_write_view;       // exec_metal.m
-extern uint32_t g_xn_hang_names, g_xn_waves, g_xn_rt_split, g_xn_boom_jobs, g_xn_boom_skip, g_xn_boom_list, g_xn_boom_dice, g_xn_boom_thin, g_xn_lamp_turns, g_xn_lamp_min;                                                                          // exec_waves.inc
+extern uint32_t g_xn_bind_check, g_xn_quick_bind, g_xn_form_facts, g_xn_rt_fix, g_xn_ray_own, g_xn_fixed_shaders, g_xn_text_facts, g_xn_write_view;       // exec_metal.m
+extern uint32_t g_xn_waves, g_xn_rt_split, g_xn_boom_skip, g_xn_boom_list, g_xn_boom_dice, g_xn_lamp_turns, g_xn_lamp_min;                                                                          // exec_waves.inc
 extern uint32_t g_xn_edit_runs;   // xnative_run.m
-extern uint32_t g_xn_as_check;   // gfx_queue.c
 extern const uint32_t *_Atomic g_xn_rt_off_words; extern uint64_t g_xn_rt_off_slim, g_xn_rt_counted[4];   // exec_rt.m
 extern uint32_t g_xn_rt_health, g_xn_rt_places, g_xn_rt_off, g_xn_rt_off_min, g_xn_rt_evict_less, g_xn_rt_limit_mb, g_xn_rt_full_pct;                             // exec_rt.m
 extern uint32_t g_xn_screen_gamma;   // xnative_window.m
-extern uint32_t g_xn_free_waits, g_xn_shader_alt, g_xn_wires, g_xn_smooth_road, g_xn_wires_dark, g_xn_wires_left, g_xn_wires_price, g_xn_wires_guide, g_xn_skin_look, g_xn_mark_look, g_xn_mark_save;   // exec_metal.m
+extern uint32_t g_xn_free_waits, g_xn_shader_alt, g_xn_wires, g_xn_smooth_road, g_xn_wires_dark, g_xn_wires_left, g_xn_wires_guide;   // exec_metal.m
 extern int execShaderAltLoad(uint32_t set);
 extern uint32_t execShaderAltWaiting(void), execShaderAltMade(void);   // xn_shader_alt.inc
 extern uint32_t g_xn_rows_sleep;   // exec_metal.m
 extern uint32_t g_xn_gap_hold;   // exec_metal.m
 extern uint32_t g_xn_full_masks, g_xn_mask_first;   // gfx_cmdlist.c
-extern uint32_t g_xn_twice_arm, g_xn_twice_kind, g_xn_twice_every, g_xn_twice_auto, g_xn_twice_turns;   // xn_pass_twice.inc
-extern uint32_t g_xn_draw_list;    // gfx_cmdlist.c
-extern uint32_t g_xn_masks_last;   // xn_masks_last.inc
+extern uint32_t g_xn_twice_arm, g_xn_twice_kind, g_xn_twice_every;   // xn_pass_twice.inc
 extern uint32_t g_xn_pass_rec;     // xn_pass_trace.c
 extern uint32_t g_xn_rt_late, g_xn_rt_late_log;   // exec_rt_late.h
-extern uint32_t g_xn_grid_layers, g_xn_grid_check;   // xn_grid_layers.inc, xn_grid_check.inc
-extern uint32_t g_xn_copy_again;   // exec_waves.inc
-extern uint32_t g_xn_tiles, g_xn_twice_tiles;     // exec_metal.m
+extern uint32_t g_xn_grid_layers;   // xn_grid_layers.inc
+extern uint32_t g_xn_tiles;     // exec_metal.m
 extern uint32_t g_xn_ready_at_frame;              // exec_metal.m
 extern uint32_t g_xn_plain_targets;               // xn_plain_targets.inc
 extern uint32_t g_xn_wait_check;     // xn_wait_check.inc
@@ -65,19 +61,17 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"DARK_WATCH", &g_xn_dark_watch, 0, 4800},                // exec_dark_watch.inc: cells (16x16 pixels of 1080p) that must go black together for one to three pictures to be saved; 0 off
     {"PLAIN_TARGETS", &g_xn_plain_targets, 0, 1},             // xn_plain_targets.inc: the targets of the passes that small tiles shorten, 1 without the GPU's own compression
     {"TILES", &g_xn_tiles, 0, 9},                             // exec_metal.m tile_size: tiles of the drawing passes, 0 the GPU's choice, 1 32x32, 2 32x16, 3 16x16, 4 16x16 where it helps, 5 decals only, 6 16x16 only for passes without any target (the light and fog grids); 7 = 6 and 4 together, 8 the same with 32x16, 9 only on targets without the GPU's compression; NOT the same bits with 2 to 5 and 7
-    {"FRAME_GEN", &g_xn_frame_gen, 0, 4}, {"ANR_FAST", &g_xn_anr_fast, 0, 1}, {"NSS_TEST", &g_xn_nss_test, 0, 63}, {"APPLE_LAMPS", &g_xn_apple_lamps, 0, 7000}, {"COLOUR_LOG", &g_xn_colour_log, 0, 1}, {"COLOUR_DUMP", &g_pd_bad, 0, 20}, {"UPSCALER", &g_xn_upscaler, 0, 4},   // xn_picture.h, both in the graphics menu: frame generation, 0 off, 1 Apple's, 2 ANR; 0 FSR 4, 1 Apple's, 2 and 3 FSR 4 with the full network, 4 Arm's
+    {"FRAME_GEN", &g_xn_frame_gen, 0, 4}, {"APPLE_LAMPS", &g_xn_apple_lamps, 0, 7000}, {"COLOUR_LOG", &g_xn_colour_log, 0, 1}, {"COLOUR_DUMP", &g_pd_bad, 0, 20}, {"UPSCALER", &g_xn_upscaler, 0, 4},   // xn_picture.h, both in the graphics menu: frame generation, 0 off, 1 Apple's, 2 ANR; 0 FSR 4, 1 Apple's, 2 and 3 FSR 4 with the full network, 4 Arm's
     {"GRID_LAYERS", &g_xn_grid_layers, 0, 16},   // xn_grid_layers.inc: the light and fog grid passes drawn in so many layers (2 to 16; 0 and 1 as always), same memory
-    {"GRID_CHECK", &g_xn_grid_check, 0, 3},                   // xn_grid_check.inc: measuring only: a grid pass runs both ways in one frame and what it wrote is compared; 2 with a planted fault, 3 twice as always
     {"READY_AT_FRAME", &g_xn_ready_at_frame, 0, 1},          // exec_ready_at_frame.h: 1 a further version of a pipeline counts from the start of a picture, 0 from the moment it is ready
-    {"WAIT_CHECK", &g_xn_wait_check, 0, 4},                   // xn_wait_check.inc: measuring only: one pass at a time is drawn as in play and again behind full waits, and the pictures are compared; 4 and 5 planted faults
-    {"MASKS_LAST", &g_xn_masks_last, 0, 2},                   // xn_masks_last.inc: in each pass, draws with a fade mask after the plain ones
-    {"TWICE", &g_tw_req, 0, 1000000}, {"TWICE_ARM", &g_xn_twice_arm, 0, 7}, {"TWICE_TILES", &g_xn_twice_tiles, 1, 5}, {"TWICE_KIND", &g_xn_twice_kind, 0, 2}, {"TWICE_EVERY", &g_xn_twice_every, 1, 64}, {"TWICE_AUTO", &g_xn_twice_auto, 0, 1000}, {"TWICE_TURNS", &g_xn_twice_turns, 0, 2},   // xn_pass_twice.inc: passes drawn again with changed shaders, compared bit for bit
+    {"WAIT_CHECK", &g_xn_wait_check, 0, 4},   // Mode 4 skips the last draw to test the comparison.
+    {"TWICE", &g_tw_req, 0, 1000000}, {"TWICE_ARM", &g_xn_twice_arm, 0, 7}, {"TWICE_KIND", &g_xn_twice_kind, 0, 2}, {"TWICE_EVERY", &g_xn_twice_every, 1, 64},   // xn_pass_twice.inc: passes drawn again with changed shaders, compared bit for bit
     {"MASK_FIRST", &g_xn_mask_first, 0, 2},                   // gfx_pso.c buildMaskFirst, needs XNATIVE_MASK_FIRST=1 at the start: masked draws that write memory in two steps
     {"FULL_MASKS", &g_xn_full_masks, 0, 2},                   // 1 draws faded objects whole, as WinMac does, 2 only the ground: WRONG picture, only to price the fade masks
     {"SHADER_ALT", &g_xn_shader_alt, 0, 3},                    // xn_shader_alt.inc: changed copies of shaders instead of the shaders
     {"WIRES", &g_xn_wires, 0, 3},                              // xn_shader_alt.inc, the menu's row "Power lines": NOT the exact picture above 0. 3: xn_wires_after.inc, drawn after the upscaler
     {"SMOOTH_ROAD", &g_xn_smooth_road, 0, 1},                  // xn_shader_alt.inc, the menu's row "Smooth road near cars": NOT the exact picture at 1
-    {"WIRES_DARK", &g_xn_wires_dark, 0, 400}, {"WIRES_LEFT", &g_xn_wires_left, 1, 100}, {"WIRES_GUIDE", &g_xn_wires_guide, 0, 1}, {"WIRES_PRICE", &g_xn_wires_price, 0, 3},   // xn_wires_after.inc, percent: how much of a wire shows, and the light left behind it
+    {"WIRES_DARK", &g_xn_wires_dark, 0, 400}, {"WIRES_LEFT", &g_xn_wires_left, 1, 100}, {"WIRES_GUIDE", &g_xn_wires_guide, 0, 1},   // xn_wires_after.inc, percent: how much of a wire shows, and the light left behind it
     {"SHADER_ALT_TURNS", &g_alt_turns, 0, 100000},             // N: sets 1 and 2 by turns, N frames each, so that one drive times both; frames where 3D frame / N is even have set 1. 0: stays where it is
     {"LOOK_DETAIL", &g_look_detail, 30, 100},                 // xnative_looks.inc, a look switch: NOT the exact picture below 100. Percent of the game's own detail scale of the world
     {"BLAST_FORCE", &g_blast_force, 0, 1},                    // dyn_blast_hook
@@ -87,32 +81,22 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"LAMP_TURNS", &g_xn_lamp_turns, 0, 2}, {"LAMP_TURNS_MIN", &g_xn_lamp_min, 1, 100000},   // exec_lamp_turns.inc, a look switch: NOT the exact picture. 1: shadow maps of standing lamps with many draws are made anew in every second frame; 2 only counts
     {"BOOM_LIST", &g_xn_boom_list, 0, 7},                     // exec_boom_list.inc: 1 joins a row of those jobs into one dispatch of the thread groups in reach, 2 checks, 3 with a planted fault, 4 and 5 the same for BOOM_SKIP alone
     {"BOOM_DICE", &g_xn_boom_dice, 0, 1},                     // exec_boom_skip.inc: BOOM_LIST also leaves out the thread groups whose triangles win no particle by the shaders' own random rule
-    {"BOOM_THIN", &g_xn_boom_thin, 0, 7},                     // exec_boom_skip.inc: a look, NOT the exact picture: so many of 8 thread groups make no particles
-    {"HANG_NAMES", &g_xn_hang_names, 0, 100},                 // exec_hang_names.inc: the sizes, live counts and emitter records of so many particle tickets
-    {"BOOM_JOBS", &g_xn_boom_jobs, 0, 99},                    // exec_boom_jobs.inc, measuring only: writes down what the particle jobs over mesh triangles read
     {"PASS_DUMP", &g_pd_ask, 0, 1000000},                     // xnative_d3d12_bridge.inc: one frame, pass by pass, on disk
     {"RT_FIX", &g_xn_rt_fix, 0, 4294967295.0},                // exec_metal.m: which of kXnRtNative (xn_rt_shaders.h) see the scene, one bit each
     {"RAY_OWN", &g_xn_ray_own, 0, 1023},                       // exec_metal.m: which of kXnRtOwn (xn_rt_shaders.h) run our own version instead of the pack's, one bit each
     {"BIND_CHECK", &g_xn_bind_check, 0, 2},                   // exec_metal.m: 1 compares every reused bind with a fresh one, 2 counts what differs in the others
     {"QUICK_BIND", &g_xn_quick_bind, 0, 3},                   // exec_quick_bind.inc: 1 tables straight from the descriptors, 2 and each compared with the old way, 3 with planted faults
-    {"FIXED_LO", &g_xn_fixed_lo, 0, 4294967295.0}, {"FIXED_HI", &g_xn_fixed_hi, 0, 4294967295.0},
-    {"FIXED_CHECK", &g_xn_fixed_check, 0, 2}, {"FIXED_WRONG", &g_xn_fixed_wrong, 0, 1},   // exec_fixed_check.inc
     {"FIXED_SHADERS", &g_xn_fixed_shaders, 0, 5},            // exec_metal.m: shaders with their formats fixed, where the cache has them
     {"TEXT_FACTS", &g_xn_text_facts, 0, 2},                  // exec_metal.m: our own Metal text made with facts; 2 = every bind fails the check
     {"FORM_FACTS", &g_xn_form_facts, 0, 3},                  // exec_form_facts.h: fast forms of compute shaders only where their facts hold; 2 = no check holds, 3 = only count
     {"RT_OFF", &g_xn_rt_off, 0, 2},                           // exec_rt.m: empty triangles are left out of the ray objects built from now on; 2 = with a reserve of 8, a test
     {"RT_OFF_MIN", &g_xn_rt_off_min, 1, 1000000},             // exec_rt.m: from how many triangles on an object can be built without its empty ones
     {"LOOK_NO_MARKS", &g_xn_look_marks.mode, 0, 3},           // xn_look_marks.h, a look switch: NOT the exact picture. 1 the second drawing of damaged cars and marked bodies is left out, 2 only the cars', 3 only the bodies'
-    {"MARK_SAVE", &g_xn_mark_save, 0, 2},                     // exec_mark_save.inc: measuring only, writes two frames of the second drawing and of the two steps that read it into a file
-    {"MARK_LOOK", &g_xn_mark_look, 0, 3},                     // exec_mark_look.inc: the second drawing of people and damaged cars: 1 counts the draws without marks and fire, 2 leaves them out, 3 also those with an empty set
-    {"SKIN_LOOK", &g_xn_skin_look, 0, 1},                     // exec_skin_look.inc: measuring only, which skinning jobs would write what they wrote in the frame before
     {"FREE_WAITS", &g_xn_free_waits, 0, 2},   // exec_metal.m: waits between compute jobs asked for by an aliasing barrier although the jobs share no memory: 0 kept, 1 kept and counted, 2 left out
     {"RT_HEALTH", &g_xn_rt_health, 0, 1},                     // exec_rt_health.h: measuring only, counts ray objects built while their points lie on one spot and updated in place afterwards
     {"RT_PLACES", &g_xn_rt_places, 0, 1},                     // exec_rt_places.h: the big ray scenes are updated in place
     {"RT_EVICT_LESS", &g_xn_rt_evict_less, 0, 2}, {"RT_FULL_PCT", &g_xn_rt_full_pct, 1, 100},   // exec_rt_prebuild.h, execRtPlanEvictionLess, execRtKeepLimit
-    {"AS_CHECK", &g_xn_as_check, 0, 1},                       // exec_as_check.inc: measuring only, what AS_HOME 1 changes in the vertices of the builds
     {"RT_LIMIT_MB", &g_xn_rt_limit_mb, 0, 8192},              // exec_rt.m: 0 = the usual limit for ray geometry
-    {"TM_MOVE", &g_xn_places_move, 0, 1},                     // exec.h: textures move to empty shared heaps
     {"HDR_PAPER", &g_xn_hdr_paper, 80, 500},                  // xn_hdr.h: nits of the game that are as bright as white; only with XNATIVE_HDR=1
     {"SHOW_EVEN", &g_xn_show_even, 0, 8},                     // gfx_show_even.h: pictures stay 33.3 ms, finished ones wait; 7 and 8 with no more reserve than needed
     {"SCREEN_GAMMA", &g_xn_screen_gamma, 0, 24},              // xnative_window.m: 0 the sRGB curve, 22 or 24 gamma 2.2 or 2.4
@@ -129,8 +113,6 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"TM_DIRECT", &g_xn_tm_direct_ask, 0, 1},                 // xn_tm_direct.h
     {"WRITE_VIEW", &g_xn_write_view, 0, 1},                   // exec_metal.m: msc_typeview_id for written images
     {"FG_KEEP_ANCHOR", &g_xn_fg_keep_anchor, 0, 1},           // exec_metal.m scale_guides: Redstone keeps its history when the camera's anchor moves (every 512 m); 0 leaves one in-between picture out there
-    {"DRAW_LIST", &g_xn_draw_list, 0, 2},                     // gfx_cmdlist.c: a line for every draw recorded now
-    {"COPY_AGAIN", &g_xn_copy_again, 0, 2047},                 // exec_waves.inc: measuring only, steps of the lighting run twice (same picture): what do they cost
     {"SCENE_SMOOTH", &g_scene_smooth, 0, 3},                  // above
     {"DUMP_NEXT", &g_ctl_dump_left, 0, 2000},                // above
     {"LOCK_SPIN", &g_xn_lock_spin, 0, 1000}, {"LOCK_METER", &g_xn_lock_meter, 0, 1},   // xn_lockmeter.h

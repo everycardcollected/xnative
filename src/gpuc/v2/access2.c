@@ -1,4 +1,4 @@
-// access2.c: Rank 1 Phase 1 — symbolic resource-access program recovery on post-opt V2Func.
+// Recover resource accesses from the optimized shader.
 #include "v2.h"
 #include "access2.h"
 #include "tables2.h"
@@ -15,24 +15,6 @@ void gpuc2BindPlanFree(BindPlan *p) {
   if (!p) return;
   free(p->uses);
   memset(p, 0, sizeof *p);
-}
-
-int gpuc2BindPlanCopy(BindPlan *dst, const BindPlan *src) {
-  if (!dst || !src) return 0;
-  gpuc2BindPlanInit(dst);
-  *dst = *src;
-  dst->uses = NULL;
-  dst->cap_uses = 0u;
-  if (src->nuses > 0u) {
-    dst->uses = (BindUse *)malloc((size_t)src->nuses * sizeof *dst->uses);
-    if (!dst->uses) {
-      gpuc2BindPlanInit(dst);
-      return 0;
-    }
-    memcpy(dst->uses, src->uses, (size_t)src->nuses * sizeof *dst->uses);
-    dst->cap_uses = src->nuses;
-  }
-  return 1;
 }
 
 // ---- Affine 32-bit address expression tracer ----
@@ -148,8 +130,6 @@ static int isUserParam(const V2Func *fn, V2Val v, uint16_t *out_word) {
   }
   return 0;
 }
-
-static V2Val unwrapVal(const V2Func *fn, V2Val v);
 
 static int a2IsConstU32(const V2Func *fn, V2Val v, uint32_t *out) {
   v = unwrapVal(fn, v);
@@ -632,9 +612,7 @@ static int isDescConsumerArg(const V2Inst *u, uint32_t arg_idx) {
   }
 }
 
-// R86-24b (L2): BindPlan.img_wr_static (see access2.h). Positive-only: anything not recognised gives 0. The view
-// operand must be defined directly by a live V2_OP_RESOLVE_VIEW (a phi of views, a select, anything else: 0), and that
-// definition's BindUse must be static, slotted and not dynamic / escaped.
+// Claim static image writes only when every live image store or atomic has a known view slot.
 static uint32_t a2ImgWritesStatic(const V2Func *fn, const BindPlan *bp) {
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];

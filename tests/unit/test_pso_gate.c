@@ -741,10 +741,6 @@ uint32_t texSync(Tex *t, GpuConvertJob *j, uint32_t max) {
 }
 void texHanded(Tex *t) {}
 uint32_t texEnded(Tex *t, uint64_t ticket, GpuConvertJob *j, uint32_t max) { return 0; }
-uint32_t texEndedEmit(Tex *t, uint64_t ticket, void (*emit)(void *, const ExecConvert *, uint32_t), void *ctx) {
-  (void)t; (void)ticket; (void)emit; (void)ctx; return 0;
-}
-void texSetWaitTicket(Tex *t, void (*wait_ticket)(void *ctx, uint64_t ticket), void *ctx) {}
 void texSetExplicitWrite(Tex *t, int enable) {}
 void texActivate(Tex *t, TexId i) {
   uint64_t sq = next_seq();
@@ -2907,38 +2903,8 @@ static void test_j_stage_cache_key_f4(const char *self_exe) {
   gfxStageCacheKeyHex(kb, SHADER_STAGE_COMPUTE, &pb, tc1, blob, sizeof blob);
   CHECK(strcmp(ka, kb) == 0, "F4 padding must not affect stage-cache key (%s vs %s)", ka, kb);
 
-  // No mesh is sent to our own Metal text by default; XNATIVE_R65_MESH_FALLBACK=1 turns the rules for it on.
-  uint64_t vehicle = 0x760d54e01171e71dull;
-  static const uint64_t kR65[4] = {0x760d54e01171e71dull, 0x90f9b8f025e7b4e0ull, 0x0c3798fa2b9c67b4ull, 0x840e647ea69fffe3ull};
   ShaderCompileOpts opt5 = {.extra_attr_l_mask = 0x1542u, .extra_attr_h_mask = 0x1542u};
-  ShaderCompileOpts opt4 = {.extra_attr_l_mask = 0x0542u, .extra_attr_h_mask = 0x0542u};
-  const char *saved_r65 = getenv("XNATIVE_R65_MESH_FALLBACK");
-  char saved_r65_buf[64] = {0};
-  if (saved_r65) snprintf(saved_r65_buf, sizeof saved_r65_buf, "%s", saved_r65);
-  unsetenv("XNATIVE_R65_MESH_FALLBACK");
-  for (int i = 0; i < 4; i++)
-    CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, kR65[i]) == 0, "R65 mesh %016llx eligible for MSC by default", (unsigned long long)kR65[i]);
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, vehicle ^ 1, &opt5) == 0, "5-pair mesh eligible for MSC by default");
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, vehicle, &opt5) == 0, "R65 body with 5 pairs eligible for MSC by default");
-  setenv("XNATIVE_R65_MESH_FALLBACK", "0", 1);
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, vehicle, &opt5) == 0, "XNATIVE_R65_MESH_FALLBACK=0 keeps MSC");
-  // With the switch: every rule applies, exactly.
-  setenv("XNATIVE_R65_MESH_FALLBACK", "1", 1);
-  uint32_t route = gfxStageRouteFlags(SHADER_STAGE_MESH, vehicle);
-  CHECK(route == SHADER_OPT_NO_MSC, "R65 fallback: vehicle tangent mesh must use MSL");
-  CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, 0x90f9b8f025e7b4e0ull) == route, "R65 fallback: vehicle trim must use MSL");
-  CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, 0x0c3798fa2b9c67b4ull) == route, "R65 fallback: alternate wheel container must use MSL");
-  CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, 0x840e647ea69fffe3ull) == route, "R65 fallback: wheel must use MSL");
-  CHECK(!gfxStageRouteFlags(SHADER_STAGE_MESH, vehicle ^ 1), "R65 fallback: unrelated mesh still eligible for MSC");
-  CHECK(!gfxStageRouteFlags(SHADER_STAGE_PIXEL, vehicle), "R65 fallback: mesh rule does not change pixel shaders");
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, vehicle ^ 1, &opt5) == SHADER_OPT_NO_MSC,
-        "R80 fallback: 5-pair dual-basis vehicle mesh variant must route to MSL");
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, vehicle ^ 1, &opt4) == 0,
-        "R80 fallback: 4-pair non-vehicle mesh stays eligible for MSC");
-  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_PIXEL, vehicle ^ 1, &opt5) == 0,
-        "R80 fallback: 5-pair rule applies strictly to mesh stage");
-  if (saved_r65) setenv("XNATIVE_R65_MESH_FALLBACK", saved_r65_buf, 1);
-  else unsetenv("XNATIVE_R65_MESH_FALLBACK");
+  CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, 0x760d54e01171e71dull, &opt5) == 0, "mesh with five pairs stays eligible for MSC");
   // XNATIVE_RT_SHADOW_FIX: each leak-plug shader alone, both, the two plain ones, all four, or none; only under --hw-rt only, only compute.
   {
     const char *saved = getenv("XNATIVE_RT_SHADOW_FIX");
@@ -3019,9 +2985,8 @@ static void test_j_stage_cache_key_f4(const char *self_exe) {
     g_test_hw_rt = XN_HW_RT_OFF;
     for (int i = 0; i < 2; i++) if (had[i]) setenv(names[i], keep[i], 1); else unsetenv(names[i]);
   }
-  // Both routes must coexist in a warm cache (the kill switch's MSL stage never reuses the MSC stage or its classes).
   gfxStageCacheKeyHex(ka, SHADER_STAGE_MESH, &pa, tc1, blob, sizeof blob);
-  pa.flags |= route;
+  pa.flags |= SHADER_OPT_NO_MSC;
   gfxStageCacheKeyHex(kb, SHADER_STAGE_MESH, &pa, tc1, blob, sizeof blob);
   CHECK(strcmp(ka, kb) != 0, "MSL fallback must not reuse the MSC stage or its slot classes");
 
@@ -8055,9 +8020,6 @@ int main(int argc, char **argv) {
   return 0;
 }
 
-// AS_CHECK (src/exec/exec_as_check.inc) is off here: gfx_queue.c only names these.
-uint32_t g_xn_as_check;
-void execAsHomeNote(const XnAsHomeJob *j, uint32_t n) { (void)j; (void)n; }
 // As in gfx_mock_backend.c, which this test doesn't link.
 __attribute__((weak)) uint32_t execNbLearnInto(const char *path) { (void)path; return 0u; }
 __attribute__((weak)) int shaderReadsFormats(const uint8_t *code, size_t len) { (void)code; (void)len; return 0; }

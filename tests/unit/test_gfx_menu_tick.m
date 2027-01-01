@@ -197,7 +197,7 @@ int main(void) {
     testAgain(XN_GM_P_AUTO);
     testAgain(XN_GM_P_AUTO30);
     testStick();
-    snprintf(g_dir, sizeof g_dir, "%s/xn_menu_file.XXXXXX", getenv("TMPDIR") ?: "/tmp");
+    snprintf(g_dir, sizeof g_dir, XN_TEST_TMP "/xn_menu_file.XXXXXX");
     if (!mkdtemp(g_dir)) return 2;
     snprintf(g_path, sizeof g_path, "%s/graphics.txt", g_dir);
     snprintf(g_old, sizeof g_old, "%s.unreadable", g_path);

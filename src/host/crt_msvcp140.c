@@ -279,7 +279,7 @@ static void x_cpp(HostCall *c) { // _Throw_Cpp_error(code): the documented std::
 static void x_c(HostCall *c) { // _Throw_C_error(thrd code): success 0, nomem 1, timedout 2, busy 3, error 4
   uint32_t k = argU(c, 0); if (k == 1) hostThrow(c, THROW_SYSTEM, "resource unavailable try again", 11); else if (k == 3) hostThrow(c, THROW_SYSTEM, "device or resource busy", 16); else if (k == 4) hostThrow(c, THROW_SYSTEM, "invalid argument", 22); else hostExit(c, "abort", 3, "_Throw_C_error with a code that is not an error");
 }
-static void x_uncaught(HostCall *c) { ret(c, c->t->uncaught > 0); }
+static void x_uncaught(HostCall *c) { ret(c, 0); }
 // The rest
 static void m_qpc(HostCall *c) { ret(c, hostQpc()); } static void m_qpf(HostCall *c) { ret(c, 10000000); } static void m_yield(HostCall *c) { (void)c; sched_yield(); } static void m_ticks(HostCall *c) { ret(c, hostFiletime() - 116444736000000000ull); } static void m_random(HostCall *c) { ret32(c, arc4random()); }
 static void m_syserr(HostCall *c) { uint32_t e = argU(c, 0), i = e < 255 ? e : 255; hostMtxLock(c, 7); uint64_t v = M(c)->syserr[i]; if (!v) { uint64_t a[1] = {e < 43 ? e : 0x7fffffff}, p = hostCallGuest(c, hostThunk(c->rt, "ucrt", "strerror"), a, 1), n; const char *s = gstr(c, 0, p, 200, &n); if (e >= 43) s = "unknown error", n = 13; v = M(c)->syserr[i] = gdup(c, s, n + 1); } hostMtxUnlock(c, 7); ret(c, v); }

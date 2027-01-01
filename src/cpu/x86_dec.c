@@ -211,7 +211,6 @@ static unsigned canon(unsigned map, unsigned op) {
         if (op >= 0x80 && op <= 0x8F) return 0x80;
         if (op >= 0x90 && op <= 0x9F) return 0x90;
         if (op >= 0xC8 && op <= 0xCF) return 0xC8;
-        if (op >= 0x18 && op <= 0x18) return 0x18;
     }
     return op;
 }
@@ -407,7 +406,6 @@ trunc:
     in->len = (uint8_t)(avail < 15 ? avail : 15);
     return DEC_TRUNCATED;
 fail:
-    if (vex && map == 0) map = 1;
     /* FMA3 family: VEX.66.0F38 96..BF, regular encoding */
     if (vex && map == 2 && pp == 1 && b >= 0x96 && b <= 0xBF && (b & 15) >= 6 && !r) {
         unsigned lo = b & 15;

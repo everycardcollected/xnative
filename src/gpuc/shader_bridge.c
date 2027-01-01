@@ -61,9 +61,9 @@ void shaderBuildGpuOptions(const ShaderCompileOpts *opts, gpuOptions *gopt) {
     .disable_hw_rt = (eflags & SHADER_OPT_NO_HW_RT) && !(opts && (opts->flags & SHADER_OPT_RT_NATIVE)) ? 1u : 0u,
     .rawpages = (eflags & SHADER_OPT_RAWPAGES) ? ((eflags & SHADER_OPT_RAWPAGES_W) ? 2u : 1u) : 0u,
     .readthrough = (eflags & SHADER_OPT_READTHROUGH) ? ((eflags & SHADER_OPT_READTHROUGH_COUNT) ? 2u : 1u) : 0u,
-    .rx_mode = ((eflags & SHADER_OPT_READTHROUGH) && opts && (opts->flags & SHADER_OPT_READTHROUGH_INLINE) ? 4u /* RX_M_INLINE */ : 0u) |
-               ((eflags & SHADER_OPT_READTHROUGH) && (eflags & SHADER_OPT_READTHROUGH_DESC) ? 8192u /* RX_M_DESC */ : 0u) |
-               ((eflags & SHADER_OPT_READTHROUGH) && (eflags & SHADER_OPT_READTHROUGH_POISON) ? 16384u /* RX_M_POISON */ : 0u),
+    .rx_mode = ((eflags & SHADER_OPT_READTHROUGH) && opts && (opts->flags & SHADER_OPT_READTHROUGH_INLINE) ? RX_M_INLINE : 0u) |
+               ((eflags & SHADER_OPT_READTHROUGH) && (eflags & SHADER_OPT_READTHROUGH_DESC) ? RX_M_DESC : 0u) |
+               ((eflags & SHADER_OPT_READTHROUGH) && (eflags & SHADER_OPT_READTHROUGH_POISON) ? RX_M_POISON : 0u),
     .native_bind = (opts && (opts->flags & SHADER_OPT_NATIVE_BIND)) ? 1u : 0u,
     .variant_proof = NULL,
     .has_ps_rt_mask = (opts && (opts->flags & SHADER_OPT_PS_RT_MASK)) ? 1u : 0u,

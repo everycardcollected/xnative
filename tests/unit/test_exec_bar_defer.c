@@ -426,7 +426,7 @@ static void t_conflict(void) {
   CHECK(xn_bd_conflict(&p, &c) == XN_BD_F_RAW, "last element overlap found by the sweep");
   // union: inexact absorbs, alias / alias_src propagate
   XnBdAcc u; xn_bd_acc_clear(&u); XnBdAcc s; xn_bd_acc_clear(&s);
-  s.alias = 1u; s.alias_cb = 1u; xn_bd_acc_union(&u, &s);
+  s.alias = 1u; s.alias_cb = 1u; xn_bd_acc_union_in_place(&u, &s);
   CHECK(u.alias && u.alias_cb == 1u, "union keeps alias and its source");
   // stats: alias_src counted once per consumer that fails on alias
   XnBdState st; memset(&st, 0, sizeof st); xn_bd_reset(&st);
@@ -814,12 +814,12 @@ static void t17_merged(void) {
   xn_bd_acc_buf_r(&a, 5000u, 5010u);
   CHECK(a.nbr == XN_BD_NRANGE && a.merged, "t17: the 33rd range merges: merged");
   XnBdAcc u; xn_bd_acc_clear(&u);
-  xn_bd_acc_union(&u, &a);
+  xn_bd_acc_union_in_place(&u, &a);
   CHECK(u.merged, "t17: union keeps merged");
   XnBdAcc x, y; xn_bd_acc_clear(&x); xn_bd_acc_clear(&y);
   for (uint64_t i = 0; i < 20u; i++) { xn_bd_acc_buf_w(&x, i * 100u, i * 100u + 10u); xn_bd_acc_buf_w(&y, i * 100u + 50u, i * 100u + 60u); }
   CHECK(!x.merged && !y.merged, "t17: 20 + 20 apart");
-  xn_bd_acc_union(&x, &y);
+  xn_bd_acc_union_in_place(&x, &y);
   CHECK(x.merged && x.nbw == XN_BD_NRANGE, "t17: union overflow merges: merged");
   // the RAW split (diag): buf RAW with a merged producer, tex RAW
   XnBdState st; memset(&st, 0, sizeof st); xn_bd_reset(&st); st.diag = 1u;
@@ -989,7 +989,6 @@ static void t_random(int mode, int iters) {
   }
 }
 
-// The BUF_BIG cache (xn_bd_big_get / xn_bd_buf_phys_cached).
 static int acc_same_bufs(const XnBdAcc *a, const XnBdAcc *b) {
   if (a->nbr != b->nbr || a->nbw != b->nbw || a->buf_r_all != b->buf_r_all || a->buf_w_all != b->buf_w_all) return 0;
   for (uint32_t i = 0; i < a->nbr; i++) if (a->br[i].lo != b->br[i].lo || a->br[i].hi != b->br[i].hi) return 0;
@@ -1328,13 +1327,13 @@ static void t21_sl_widen(void) {
 // Validator-proven global_ro_proven for packed GLOBAL_HEAP CS dispatches.
 static void t22_pack_global_ro(void) {
   // 1. Exhaustive predicate check: fail-closed unless (pack_ro_proven && !abi_may_write && split_on).
-  CHECK(xn_bd_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
-  CHECK(xn_bd_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
-  CHECK(xn_bd_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
-  CHECK(xn_bd_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
-  CHECK(xn_bd_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
-  CHECK(xn_bd_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
-  CHECK(xn_bd_global_may_write(1, 1, 0, 0, 1) == 1, "unpacked GLOBAL_WRITE blocked");
+  CHECK(xn_access_global_may_write(0, 0, 1, 0, 1) == 0, "non-global never blocked");
+  CHECK(xn_access_global_may_write(1, 0, 1, 0, 1) == 1, "pack_runs + global_ro_proven=0 MUST fail closed");
+  CHECK(xn_access_global_may_write(1, 0, 1, 1, 1) == 0, "pack_runs + global_ro_proven=1 preserves GLOBAL_RO_PROVEN");
+  CHECK(xn_access_global_may_write(1, 1, 1, 1, 1) == 1, "pack_runs + abi_may_write=1 still fails closed");
+  CHECK(xn_access_global_may_write(1, 0, 1, 1, 0) == 1, "split_on=0 disables GLOBAL_HEAP split");
+  CHECK(xn_access_global_may_write(1, 0, 0, 0, 1) == 0, "unpacked GLOBAL_RO_PROVEN allowed when split_on=1");
+  CHECK(xn_access_global_may_write(1, 1, 0, 0, 1) == 1, "unpacked GLOBAL_WRITE blocked");
 
   // 2. A packed GLOBAL_HEAP shader that writes BUF(1) and reads no global texture, against a writer of T(10). (a) global_ro_proven=0 -> inexact ->
   // must flush.
@@ -1342,7 +1341,7 @@ static void t22_pack_global_ro(void) {
     Eng *e = &g_e; eng_init(e, XN_BD_MODE_ALL);
     Op pt = d_tex(10, 1);
     Op c_unv = d_buf(BUF(1), BUF(1) + KB, 1);
-    int gbad = xn_bd_global_may_write(1, 0, 1, 0, 1);
+    int gbad = xn_access_global_may_write(1, 0, 1, 0, 1);
     CHECK(gbad == 1, "unverified pack is glob_bad");
     (void)xn_bd_apply_global_flags(&c_unv.a, 1, gbad, 0, 1);
     CHECK(c_unv.a.inexact == 1u, "unverified pack marks inexact");
@@ -1357,7 +1356,7 @@ static void t22_pack_global_ro(void) {
     Eng *e = &g_e; eng_init(e, XN_BD_MODE_ALL);
     Op pt = d_tex(10, 1);
     Op c_ro = d_buf(BUF(1), BUF(1) + KB, 1);
-    int gbad = xn_bd_global_may_write(1, 0, 1, 1, 1);
+    int gbad = xn_access_global_may_write(1, 0, 1, 1, 1);
     CHECK(gbad == 0, "proven RO pack is not glob_bad");
     CHECK(xn_bd_apply_global_flags(&c_ro.a, 1, gbad, 0, 1) == 1, "proven RO pack preserves exact writes");
     CHECK(!c_ro.a.inexact && c_ro.a.buf_r_all && !c_ro.a.buf_w_all && !c_ro.a.tex_r_all && !c_ro.a.tex_w_all,
@@ -1699,23 +1698,23 @@ static void t25_hdr_only(void) {
     w23_poison_tail(dp, fbr ? pbr : XN_BD_NRANGE, fbw ? pbw : XN_BD_NRANGE, rz2->ntr, rz2->ntw);
     xn_bd_acc_union_in_place(dp, sp);
     w23_unpoison(dp); w23_unpoison(sp);
-    xn_bd_acc_union(dz, sz);
+    xn_bd_acc_union_in_place(dz, sz);
     CHECK(w23_acc_eq(dp, rz2) && w23_acc_eq(dz, rz2), "W23 it=%d: union == the sequential union (fast=%d)", it, fast);
     // self union == the reference self union
     XnBdAcc *su = w23_new(1), *sr = w23_new(0);
     xn_bd_acc_copy(su, sz); xn_bd_acc_copy(sr, sz);
-    xn_bd_acc_union(su, su); w23_ref_union(sr, sr);
+    xn_bd_acc_union_in_place(su, su); w23_ref_union(sr, sr);
     CHECK(w23_acc_eq(su, sr), "W23 it=%d: self union == reference", it);
     // the in-place inexact / global helpers == the long forms
     XnBdAcc *g1 = w23_new(1), *g2 = w23_new(0);
     xn_bd_acc_copy(g1, sz); xn_bd_acc_copy(g2, sz);
     const int tr = (int)w23_rnd(2), so = (int)w23_rnd(2);
-    CHECK(xnBdAccSetGlobal(g1, tr, so) == xn_bd_apply_global_flags(g2, 1, 0, tr, so) && w23_acc_eq(g1, g2), "W23 it=%d: set_global", it);
+    CHECK(xn_bd_acc_set_global(g1, tr, so) == xn_bd_apply_global_flags(g2, 1, 0, tr, so) && w23_acc_eq(g1, g2), "W23 it=%d: set_global", it);
     const uint16_t w1 = XN_BD_WHY(w23_rnd(XN_BD_WHY_N)), w2 = sz->why;
     xn_bd_acc_reset_inexact(g1, w1, w2);
     memset(g2, 0, sizeof *g2); xn_bd_set_inexact(g2, w1); g2->why |= w2;
     CHECK(w23_acc_eq(g1, g2), "W23 it=%d: reset_inexact == clear + set_inexact + why", it);
-    xnBdAccCopy(g2, pre_u); xnBdAccUnionInPlace(g2, sz);
+    xn_bd_acc_copy(g2, pre_u); xn_bd_acc_union_in_place(g2, sz);
     CHECK(w23_acc_eq(g2, rz2), "W23 it=%d: the W23 aliases", it);
     w23_free(dz); w23_free(dp); w23_free(sz); w23_free(sp); w23_free(cp); w23_free(rz2); w23_free(su); w23_free(sr);
     w23_free(g1); w23_free(g2); w23_free(pre_u);
@@ -1733,7 +1732,7 @@ static void t25_hdr_only(void) {
     }
     xn_bd_acc_buf_r(s1, 150, 160); xn_bd_acc_buf_r(s1, 700, 800);
     CHECK(!xn_bd_ranges_canonical(d1->br, d1->nbr), "W23: crafted list %d is not canonical", c);
-    xn_bd_acc_union(d1, s1); w23_ref_union(d2, s1);
+    xn_bd_acc_union_in_place(d1, s1); w23_ref_union(d2, s1);
     CHECK(w23_acc_eq(d1, d2), "W23: non-canonical list %d unions like the reference", c);
     w23_free(d1); w23_free(d2); w23_free(s1);
   }

@@ -14,8 +14,7 @@ enum { XN_UP_FSR4 = 0, XN_UP_APPLE = 1, XN_UP_FSR4_BIG = 2, XN_UP_FSR4_MAX = 3, 
                                                                                      // (4.1.1) on the same reduced grid; MAX: the full one on the full grid. ARM: Arm's (exec_nss.h)
 enum { XN_RAN_NONE = 0, XN_RAN_FSR4 = 1, XN_RAN_APPLE = 2, XN_RAN_PLAIN = 3, XN_RAN_FSR4_BIG = 4, XN_RAN_FSR4_MAX = 5, XN_RAN_ARM = 6 };  // g_xn_upscaler_ran: the last picture's. PLAIN: only enlarged
 enum { XN_FG_KIND_APPLE = 1, XN_FG_KIND_ANR = 2, XN_FG_KIND_REDSTONE = 3, XN_FG_KIND_LITE = 4 };      // LITE: Redstone with a smaller network. g_xn_frame_gen besides 0 = off, and g_xn_frame_gen_ran: who made the last pair. exec_anr.h, exec_redstone.h (AMD)
-extern uint32_t g_xn_nss_test;                                                  // exec_nss.m
-extern uint32_t g_xn_frame_gen_ran, g_xn_anr_fast;                              // exec_metal.m; anr_fast: ANR and Redstone do not pause in fast movement (kRedNet in exec_metal.m); 0: by the choice
+extern uint32_t g_xn_frame_gen_ran;
 extern uint32_t g_xn_frame_gen, g_xn_frame_gen_can;                            // exec_metal.m
 extern uint32_t g_xn_upscaler, g_xn_upscaler_can, g_xn_upscaler_ran;           // exec_metal.m; can: FSR 4 was set up
 

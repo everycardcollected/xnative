@@ -51,7 +51,7 @@ int xnRuntimeMetal(const char *text, size_t n, int fast_math, int preserve_inv, 
       MTLMeshRenderPipelineDescriptor *q = [MTLMeshRenderPipelineDescriptor new]; q.meshFunction = f; q.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float; ok = [a addMeshRenderPipelineFunctionsWithDescriptor:q error:&e];
     } else if (f.functionType == MTLFunctionTypeVertex) {
       MTLRenderPipelineDescriptor *q = [MTLRenderPipelineDescriptor new]; q.vertexFunction = f; q.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float; ok = [a addRenderPipelineFunctionsWithDescriptor:q error:&e];
-    } else if (f.functionType == MTLFunctionTypeFragment) {   // the file then holds two libraries in one: the pixel function is told apart below
+    } else if (f.functionType == MTLFunctionTypeFragment) {
       step = "partner"; NSString *p = xnPixelPartner(t); id<MTLLibrary> v = p ? [d newLibraryWithSource:p options:nil error:&e] : nil; if (!v) break;
       MTLRenderPipelineDescriptor *q = [MTLRenderPipelineDescriptor new]; q.vertexFunction = [v newFunctionWithName:@"partner"]; q.fragmentFunction = f; q.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
       step = "pipeline"; ok = [a addRenderPipelineFunctionsWithDescriptor:q error:&e];

@@ -13,6 +13,11 @@
 #define OS_STATUS_PENDING      0x00000103ull
 #define OS_STATUS_CANCELLED    0xC0000120ull
 
+static inline OsFileTime timespec_to_filetime(struct timespec ts) {
+  uint64_t ticks = 116444736000000000ull + (uint64_t)ts.tv_sec * 10000000ull + (uint64_t)(ts.tv_nsec / 100);
+  return (OsFileTime){(OS_DWORD)ticks, (OS_DWORD)(ticks >> 32)};
+}
+
 typedef enum {
   OS_HT_NONE = 0,
   OS_HT_FILE = 1,
@@ -122,7 +127,6 @@ typedef struct {
   uint64_t pos;
   pthread_mutex_t io_lock;
   char host_path[OS_WIN32_PATH_MAX];
-  char win_path[OS_WIN32_PATH_MAX];
   int delete_on_close;
   int overlapped_mode;
   int io_signaled; // Protected by rt->wait_lock
@@ -165,7 +169,6 @@ struct OsWin32Runtime {
   pthread_mutex_t thread_list_lock;
   pthread_cond_t live_threads_cv;
   OsThreadObj *thread_list;
-  uint32_t next_tid;
   uint32_t live_guest_threads;
   int threads_closed;
 

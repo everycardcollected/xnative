@@ -72,16 +72,14 @@ static void run_all(void) {
   CHECK(xnBarWarEdgeOk(EXEC_STAGE_COMPUTE | EXEC_BARRIER_WAR_ONLY | EXEC_BARRIER_EXPLICIT_ALIAS,
                        EXEC_BARRIER_WAR_ONLY, bad_alias) == 0,
         "WAR_ONLY + EXPLICIT_ALIAS rejected");
-  // Barriers on linear memory shared with a texture carry EXEC_BARRIER_NEEDS_ALIAS (from gfxBarrierIncludeCls) or touch memLinPagePinned pages
-  // (memGpuRangeAliased() == 1), or both. Neither XNATIVE_BAR_WAR_NONE nor XNATIVE_LEAN_VIS may drop MTL4VisibilityOptionResourceAlias there.
+  // Keep alias visibility for shared linear textures.
   {
     const uint32_t sl_war_after = EXEC_STAGE_COMPUTE | EXEC_BARRIER_TEX_ONLY | EXEC_BARRIER_WAR_ONLY | EXEC_BARRIER_NEEDS_ALIAS;
     CHECK(xnBarWarEdgeOk(sl_war_after, EXEC_BARRIER_WAR_ONLY, bad_alias) == 0,
           "SharedLinear WAR+NEEDS_ALIAS never uses XNATIVE_BAR_WAR_NONE");
     CHECK(xnBarScopeReason(2u, 1, 9u, sl_war_after, EXEC_STAGE_COMPUTE, EXEC_BARRIER_NEEDS_ALIAS, EXEC_STAGE_COPY,
                            mock_range_aliased_no, NULL) == XN_BS_NEEDS_ALIAS,
-          "SharedLinear NEEDS_ALIAS never drops ResourceAlias under XNATIVE_LEAN_VIS");
-    // Even for a raw-buffer barrier without NEEDS_ALIAS, memGpuRangeAliased() == 1 (m->lin.pin != 0) vetoes LEAN_VIS.
+          "SharedLinear NEEDS_ALIAS never drops ResourceAlias");
     const uint32_t buf_after = EXEC_STAGE_COMPUTE | EXEC_BARRIER_BUFFER_ONLY | EXEC_BARRIER_AFTER_WRITES;
     CHECK(xnBarScopeReason(2u, 1, 9u, buf_after, EXEC_STAGE_COMPUTE, EXEC_BARRIER_NEEDS_ALIAS, EXEC_STAGE_COPY,
                            mock_range_aliased_yes, NULL) == XN_BS_ALIASED,
@@ -144,10 +142,10 @@ static void run_all(void) {
     {
       uint64_t sl_enc = W_DISP | W_BLIT;
       // Non-VIS barrier never clears sl_enc.
-      CHECK(xnBarSlClearStages(sl_enc, W_DISP, 0) == (W_DISP | W_BLIT),
+      CHECK(xnBarClearStages(sl_enc, W_DISP, 0) == (W_DISP | W_BLIT),
             "f: Device/None barrier must not clear slEncDirty");
       // Dispatch VIS barrier clears W_DISP even while diverted W_BLIT stays dirty in encDirtyForDisp.
-      sl_enc = xnBarSlClearStages(sl_enc, W_DISP, 1);
+      sl_enc = xnBarClearStages(sl_enc, W_DISP, 1);
       CHECK(sl_enc == W_BLIT, "f: Dispatch VIS barrier clears W_DISP while preserving W_BLIT");
     }
     // (h) bar_vis_settle (xnBarXaMaskSettle) after dead-bit stripping clears stuck XA_DISP without touching XA_GEOM.
@@ -258,46 +256,46 @@ static void run_all(void) {
     {
       // (l1) An MTLStageBlit that has not been flushed in an open compute+blit encoder must not block the downgrade of Dispatch->Dispatch.
       uint64_t enc_ad = W_BLIT;
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 0,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 0,
             "(l1): encAliasDirty=BLIT does NOT block Dispatch->Dispatch VIS->Device downgrade");
-      CHECK(xnBarAliasDirtyForBarEx(W_BLIT, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
+      CHECK(xnBarDirtyForBarEx(W_BLIT, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
             "(l1): encAliasDirty=BLIT DOES keep Blit->Dispatch VIS");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP | W_BLIT, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP | W_BLIT, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
             "(l1): encAliasDirty=BLIT DOES keep (Dispatch|Blit)->Dispatch VIS");
       // Copy kernel on Dispatch sets W_DISP alongside unflushed W_BLIT; Dispatch VIS clears W_DISP without dropping W_BLIT.
       enc_ad |= W_DISP;
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 1,
             "(l1): encAliasDirty=(DISP|BLIT) keeps Dispatch->Dispatch VIS");
-      CHECK(xnBarAliasClearStages(enc_ad, W_DISP, 0) == (W_DISP | W_BLIT),
+      CHECK(xnBarClearStages(enc_ad, W_DISP, 0) == (W_DISP | W_BLIT),
             "(l1): Device/None barrier must not clear encAliasDirty");
-      enc_ad = xnBarAliasClearStages(enc_ad, W_DISP, 1);
+      enc_ad = xnBarClearStages(enc_ad, W_DISP, 1);
       CHECK(enc_ad == W_BLIT,
             "(l1): Dispatch VIS barrier clears W_DISP while preserving unflushed W_BLIT");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 0,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0, enc_ad, enc_ad, enc_ad, 0ull, 0ull, 0ull) == 0,
             "(l1): subsequent Dispatch->Dispatch downgrades to Device even while W_BLIT stays dirty");
       // (l2) prevAliasDirtyForBlit that has not been flushed does not hold Dispatch.
       uint64_t prev_d = W_DISP | W_BLIT, prev_b = W_DISP | W_BLIT, prev_r = W_DISP | W_BLIT;
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
             "(l2): fw Dispatch->Dispatch sees prevAliasDirtyForDisp");
-      prev_d = xnBarAliasClearStages(prev_d, W_DISP, 1);
+      prev_d = xnBarClearStages(prev_d, W_DISP, 1);
       CHECK(prev_d == W_BLIT && prev_b == (W_DISP | W_BLIT),
             "(l2): fw VIS clears W_DISP from prevAliasDirtyForDisp only");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_PREV, 1, W_BLIT, W_BLIT, W_BLIT, prev_d, prev_b, prev_r) == 0,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_PREV, 1, W_BLIT, W_BLIT, W_BLIT, prev_d, prev_b, prev_r) == 0,
             "(l2): prev_d Dispatch->Dispatch downgrades despite unflushed prevAliasDirtyForBlit & enc W_BLIT");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP | XN_BV_BLIT, XN_BV_K_FW, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP | XN_BV_BLIT, XN_BV_K_FW, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
             "(l2): combined Disp|Blit consumer checks prevAliasDirtyForBlit too");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_PREV, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_PREV, 1, 0ull, 0ull, 0ull, prev_d, prev_b, prev_r) == 1,
             "(l2): Blit consumer checks prevAliasDirtyForBlit");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1, 0ull, 0ull, 0ull, 0ull, 0ull, prev_r) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1, 0ull, 0ull, 0ull, 0ull, 0ull, prev_r) == 1,
             "(l2): Render consumer checks prevAliasDirtyForRender");
-      prev_r = xnBarAliasClearStages(prev_r, W_DISP, 1);
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1, 0ull, 0ull, 0ull, W_DISP, W_DISP, prev_r) == 0,
+      prev_r = xnBarClearStages(prev_r, W_DISP, 1);
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1, 0ull, 0ull, 0ull, W_DISP, W_DISP, prev_r) == 0,
             "(l2): cleared prevAliasDirtyForRender ignores Disp/Blit domains");
       // Copy-kernel pre-mark (enc_ad = W_DISP) keeps queue-scope fw/prev Dispatch->Dispatch VIS even when prev_d == 0.
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1, W_DISP, W_DISP, W_DISP, 0ull, 0ull, 0ull) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1, W_DISP, W_DISP, W_DISP, 0ull, 0ull, 0ull) == 1,
             "(l2): pre-marked encAliasDirty=DISP keeps queue-scope fw VIS");
       // Fail-closed on empty/unknown consumer stage class for queue-scope barriers.
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, 0u, XN_BV_K_PREV, 1, 0ull, 0ull, 0ull, 0ull, W_DISP, 0ull) == 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, 0u, XN_BV_K_PREV, 1, 0ull, 0ull, 0ull, 0ull, W_DISP, 0ull) == 1,
             "(l2): unknown before_cls on queue-scope barrier fails closed across all domains");
       // (l3) Full xnBarVisDecide + xnBarVisKeepReason integration check.
       XnBarVisQ vq = {
@@ -354,18 +352,18 @@ static void run_all(void) {
       int sl_untr = 1;
 
       // 1. First Dispatch->Dispatch barrier sees both sl_touched=1 and alias_dirty=1 -> keeps VIS.
-      CHECK(xnBarSlTouchedForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                    sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r) == 1,
             "a: Dispatch->Dispatch sees slEncDirtyForDisp before VIS");
-      CHECK(xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                     ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r) == 1,
             "a: Dispatch->Dispatch sees encAliasDirtyForDisp before VIS");
 
       // 2. A VIS for Dispatch alone clears only the Disp masks and slEncDispUntracked. Those of Blit and Render stay (also while
       // encDirtyForBlit/dirtyForGeom/dirtyForFrag hold W_DISP).
-      sl_enc_d = xnBarSlClearStages(sl_enc_d, W_DISP, 1);
+      sl_enc_d = xnBarClearStages(sl_enc_d, W_DISP, 1);
       if (!(sl_enc_d & W_DISP)) sl_untr = 0;
-      ad_enc_d = xnBarAliasClearStages(ad_enc_d, W_DISP, 1);
+      ad_enc_d = xnBarClearStages(ad_enc_d, W_DISP, 1);
       CHECK(sl_enc_d == 0ull && ad_enc_d == 0ull && sl_untr == 0,
             "b: Dispatch-only VIS clears Disp masks and slEncDispUntracked");
       CHECK(sl_enc_b == W_DISP && sl_enc_r == W_DISP && ad_enc_b == W_DISP && ad_enc_r == W_DISP,
@@ -381,9 +379,9 @@ static void run_all(void) {
       XnBarVisQ vq_next = {
         .mode = XN_BV_MODE_DISPATCH, .kind = XN_BV_K_ENC_D,
         .after = XN_BV_DISP, .before = XN_BV_DISP, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                                         ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r),
-        .sl_touched = (uint8_t)xnBarSlTouchedForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+        .sl_touched = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                                       sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r),
       };
       CHECK(vq_next.alias_dirty == 0u && vq_next.sl_touched == 0u && xnBarVisDecide(&vq_next) == XN_BV_DOWNGRADE,
@@ -404,16 +402,16 @@ static void run_all(void) {
       XnBarVisQ vq_blit = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_ENC_B,
         .after = XN_BV_DISP, .before = XN_BV_BLIT, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
                                                         ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r),
-        .sl_touched = (uint8_t)xnBarSlTouchedForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
+        .sl_touched = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
                                                       sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r),
       };
       CHECK(vq_blit.alias_dirty == 1u && vq_blit.sl_touched == 1u && xnBarVisDecide(&vq_blit) == XN_BV_KEEP_EXPLICIT,
             "a: later Blit in same encoder STILL keeps VIS after Dispatch-only VIS");
       // Blit VIS clears only Blit masks, leaving Render intact.
-      sl_enc_b = xnBarSlClearStages(sl_enc_b, W_DISP, 1);
-      ad_enc_b = xnBarAliasClearStages(ad_enc_b, W_DISP, 1);
+      sl_enc_b = xnBarClearStages(sl_enc_b, W_DISP, 1);
+      ad_enc_b = xnBarClearStages(ad_enc_b, W_DISP, 1);
       CHECK(sl_enc_b == 0ull && ad_enc_b == 0ull && sl_enc_r == W_DISP && ad_enc_r == W_DISP,
             "a: Blit VIS clears only Blit masks and leaves Render masks intact");
 
@@ -430,16 +428,16 @@ static void run_all(void) {
       XnBarVisQ vq_rend = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_FR,
         .after = XN_BV_DISP, .before = XN_BV_RASTER, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
                                                         ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r),
-        .sl_touched = (uint8_t)xnBarSlTouchedForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
+        .sl_touched = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
                                                       sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r),
       };
       CHECK(vq_rend.alias_dirty == 1u && vq_rend.sl_touched == 1u && xnBarVisDecide(&vq_rend) == XN_BV_KEEP_EXPLICIT,
             "a: later Render pass after shut(d) STILL keeps VIS");
-      CHECK(xnBarSlTouchedForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1,
+      CHECK(xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1,
                                    sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r) == 0 &&
-            xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1,
+            xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_FW, 1,
                                     ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r) == 0,
             "b: next compute encoder Dispatch sees 0 despite unflushed Render prev masks");
 
@@ -501,43 +499,43 @@ static void run_all(void) {
       XnBarVisQ q_dd = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_ENC_D,
         .after = XN_BV_DISP, .before = XN_BV_DISP, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                                         ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r),
       };
       CHECK(q_dd.alias_dirty == 1u && xnBarVisDecide(&q_dd) == XN_BV_KEEP_EXPLICIT &&
             xnBarVisKeepReason(&q_dd) == XN_BV_KE_AD,
             "mode 3 Dispatch->Dispatch preserves ResourceAlias on non-SL alias");
       // Clear Disp VIS, shut(d) -> Render (first_render, mode 3) must still keep VIS.
-      ad_enc_d = xnBarAliasClearStages(ad_enc_d, W_DISP, 1);
+      ad_enc_d = xnBarClearStages(ad_enc_d, W_DISP, 1);
       ad_prev_d |= ad_enc_d; ad_prev_b |= ad_enc_b; ad_prev_r |= ad_enc_r;
       ad_enc_d = ad_enc_b = ad_enc_r = 0ull;
       XnBarVisQ q_dr = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_FR,
         .after = XN_BV_DISP, .before = XN_BV_RASTER, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
                                                         ad_enc_d, ad_enc_b, ad_enc_r, ad_prev_d, ad_prev_b, ad_prev_r),
       };
       CHECK(q_dr.alias_dirty == 1u && xnBarVisDecide(&q_dr) == XN_BV_KEEP_EXPLICIT &&
             xnBarVisKeepReason(&q_dr) == XN_BV_KE_AD,
             "mode 3 Dispatch->Render (first_render) preserves ResourceAlias on non-SL alias");
-      ad_prev_r = xnBarAliasClearStages(ad_prev_r, W_DISP, 1);
+      ad_prev_r = xnBarClearStages(ad_prev_r, W_DISP, 1);
       // Render -> Dispatch (PIXEL->COMPUTE on non-SL alias, mode 3) must keep VIS without pinning unrelated stages.
       ad_prev_d |= R_FRAG;
       XnBarVisQ q_rd = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_FW,
         .after = XN_BV_RASTER, .before = XN_BV_DISP, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(R_FRAG, XN_BV_DISP, XN_BV_K_FW, 1,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(R_FRAG, XN_BV_DISP, XN_BV_K_FW, 1,
                                                         0ull, 0ull, 0ull, ad_prev_d, 0ull, 0ull),
       };
       CHECK(q_rd.alias_dirty == 1u && xnBarVisDecide(&q_rd) == XN_BV_KEEP_EXPLICIT &&
             xnBarVisKeepReason(&q_rd) == XN_BV_KE_AD,
             "mode 3 Render->Dispatch preserves ResourceAlias on non-SL alias");
-      ad_prev_d = xnBarAliasClearStages(ad_prev_d, R_FRAG, 1);
+      ad_prev_d = xnBarClearStages(ad_prev_d, R_FRAG, 1);
       // Control: normal non-aliased Dispatch->Render in mode 3 still downgrades VIS -> Device.
       XnBarVisQ q_clean = {
         .mode = XN_BV_MODE_ALIAS_ONLY, .kind = XN_BV_K_FR,
         .after = XN_BV_DISP, .before = XN_BV_RASTER, .base_alias = 1u,
-        .alias_dirty = (uint8_t)xnBarAliasDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
+        .alias_dirty = (uint8_t)xnBarDirtyForBarEx(W_DISP, XN_BV_RASTER, XN_BV_K_FR, 1,
                                                         0ull, 0ull, 0ull, ad_prev_d, 0ull, ad_prev_r),
       };
       CHECK(q_clean.alias_dirty == 0u && xnBarVisDecide(&q_clean) == XN_BV_DOWNGRADE,
@@ -692,16 +690,16 @@ static void run_all(void) {
       uint64_t sl_enc_d = W_DISP, sl_enc_b = W_DISP, sl_enc_r = W_DISP;
       uint64_t sl_prev_d = R_FRAG, sl_prev_b = R_FRAG, sl_prev_r = R_FRAG;
       // Dispatch-only VIS clears only Disp masks:
-      sl_enc_d = xnBarSlClearStages(sl_enc_d, W_DISP, 1);
-      sl_prev_d = xnBarSlClearStages(sl_prev_d, R_FRAG, 1);
+      sl_enc_d = xnBarClearStages(sl_enc_d, W_DISP, 1);
+      sl_prev_d = xnBarClearStages(sl_prev_d, R_FRAG, 1);
       // Blit consumer still sees SL-dirty W_DISP (enc) and R_FRAG (prev) -> Mode 3 keeps VIS.
-      int blit_sl_enc = xnBarSlTouchedForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
+      int blit_sl_enc = xnBarDirtyForBarEx(W_DISP, XN_BV_BLIT, XN_BV_K_ENC_B, 0,
                                                sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r);
-      int blit_sl_prev = xnBarSlTouchedForBarEx(R_FRAG, XN_BV_BLIT, XN_BV_K_FW, 1,
+      int blit_sl_prev = xnBarDirtyForBarEx(R_FRAG, XN_BV_BLIT, XN_BV_K_FW, 1,
                                                 sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r);
-      int render_sl_prev = xnBarSlTouchedForBarEx(R_FRAG, XN_BV_RASTER, XN_BV_K_FR, 1,
+      int render_sl_prev = xnBarDirtyForBarEx(R_FRAG, XN_BV_RASTER, XN_BV_K_FR, 1,
                                                   sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r);
-      int disp_sl_clean = xnBarSlTouchedForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
+      int disp_sl_clean = xnBarDirtyForBarEx(W_DISP, XN_BV_DISP, XN_BV_K_ENC_D, 0,
                                                  sl_enc_d, sl_enc_b, sl_enc_r, sl_prev_d, sl_prev_b, sl_prev_r);
       CHECK(blit_sl_enc == 1 && blit_sl_prev == 1 && render_sl_prev == 1 && disp_sl_clean == 0,
             "Mode 3 per-consumer SL masks keep Blit/Render VIS while Disp downgrades cleanly");

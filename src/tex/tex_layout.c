@@ -525,26 +525,3 @@ static const char source[] =
 "  }\n"
 "}\n";
 const char *texKernelSource(void) { return source; }
-// For include/tex_rt.h: the plane's layout and equation row, read from texAll.
-#include "tex_rt.h"
-TexErr texRtPlane(const TexDesc *d, uint32_t plane, XnRtPlane *out, char why[96]) {
-  TexAll a;
-  memset(out, 0, sizeof *out);
-  const TexErr err = texAll(d, &a, why);
-  if (err) return err;
-  if (plane >= a.planes) return no(why, "plane", plane);
-  const TexPlane *p = &a.plane[plane];
-  *out = (XnRtPlane){.at = p->at, .slab = p->slab, .bytes = p->bytes, .eq = p->eq, .e = p->e, .log2 = p->log2, .bw = p->bw, .bh = p->bh,
-                     .bd = p->bd, .levels = p->levels, .tail = p->tail, .slabs = p->slabs, .block = p->block, .planes = a.planes, .d3 = a.d3};
-  for (uint32_t k = 0; k < p->levels && k < 15; k++) {
-    const TexLevel *v = &p->level[k];
-    out->lbase[k] = v->base, out->lbytes[k] = v->bytes, out->pitch[k] = v->pitch, out->w[k] = v->w, out->h[k] = v->h, out->d[k] = v->d;
-  }
-  if (p->eq != TEX_LINEAR) {  // the bits in_block reads: x and y below nxy, z below 8
-    const TexEq *q = &equations[p->eq];
-    const uint32_t nxy = p->log2 <= 8 ? 4 : p->log2 <= 12 ? 8 : p->log2 <= 16 ? 9 : 12;
-    for (uint32_t i = 0; i < 12; i++) out->ax[i] = i < nxy ? q->axis[0][i] : 0, out->ay[i] = i < nxy ? q->axis[1][i] : 0;
-    for (uint32_t i = 0; i < 8; i++) out->az[i] = q->axis[2][i];
-  }
-  return TEX_OK;
-}

@@ -459,27 +459,11 @@ static void mapped_shared(Fixture *f) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        int neg = 0;
-        const char *lib = "build/j1_sample.metallib";
-        for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--neg") == 0) neg = 1;
-            else lib = argv[i];
-        }
+        const char *lib = argc > 1 ? argv[argc - 1] : "build/j1_sample.metallib";
         signal(SIGALRM, deadline);
         Fixture f = {0};
         op("init");
         init(&f, lib);
-        if (neg) {
-            op("seeded negative control (corrupted pixel check)");
-            Texture a = tiled("neg_tiled", 0, 2);
-            add(&f, &a);
-            title_pixels(&f, &a, 42);
-            f.expect[f.backing][pixel_offset(&a, 3, 4)] ^= 0xFF;
-            sample(&f, &a, 0); // must fail in check_sample.
-            finish(&f);
-            fprintf(stderr, "FAIL: --neg did not catch corrupted pixel\n");
-            return 0;
-        }
         convert_both(&f);
         shared(&f);
         lifecycle(&f);

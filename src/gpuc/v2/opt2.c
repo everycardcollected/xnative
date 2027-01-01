@@ -87,14 +87,6 @@ static int v2IsConstBool(const V2Func *fn, V2Val v, bool *out) {
   return 0;
 }
 
-static uint32_t v2Rev32(uint32_t x) {
-  x = ((x & 0x55555555u) << 1) | ((x >> 1) & 0x55555555u);
-  x = ((x & 0x33333333u) << 2) | ((x >> 2) & 0x33333333u);
-  x = ((x & 0x0f0f0f0fu) << 4) | ((x >> 4) & 0x0f0f0f0fu);
-  x = ((x & 0x00ff00ffu) << 8) | ((x >> 8) & 0x00ff00ffu);
-  return (x << 16) | (x >> 16);
-}
-
 static int quadsEnv(void) {   // for measuring: 1 the proven pixel forms without the option, 2 more tells, 4 more only the quads
   static int on = -1;
   if (on < 0) { const char *e = getenv("XNATIVE_DEAD_QUADS"); on = e ? atoi(e) : 0; }
@@ -228,7 +220,7 @@ static void optConstAndUniform(V2Func *fn) {
           }
         } else if (in->aux0 < (uint32_t)V2_NSCALAR_ROWS) {
           const char *sn = v2ScalarRows[in->aux0].name;
-          if (!strcmp(sn, "s_brev_b32") && ha) { res = v2Rev32(ca); folded = 1; }
+          if (!strcmp(sn, "s_brev_b32") && ha) { res = rev32(ca); folded = 1; }
           else if (ha && hb) {
             if (!strcmp(sn, "s_add_u32") || !strcmp(sn, "s_add_i32") || !strcmp(sn, "s_addk_i32")) { res = ca + cb; folded = 1; }
             else if (!strcmp(sn, "s_sub_u32") || !strcmp(sn, "s_sub_i32")) { res = ca - cb; folded = 1; }
@@ -512,10 +504,10 @@ static void optConstAndUniform(V2Func *fn) {
   optFwdFlushAndFree(&of, fn);
 }
 
-// R86-61 diagnostics (XNATIVE_GPUC_OPT_DIAG=1): counters only, never change the IR.
+// The diagnostic counters have no effect on the generated shader.
 typedef struct {
   uint32_t widen, widen_true, none_psel, dem_iters, dem_conv, dem_max, bnd_conv;
-  uint32_t psel_pre_b, psel_elim_b, surv_true, surv_part, nphi_arm, sidefx_fix;
+  uint32_t psel_pre_b, psel_elim_b, surv_true, surv_part, sidefx_fix;
 } OptDiag;
 static _Thread_local OptDiag g_od;
 static int optDiagOn(void) { const char *e = getenv("XNATIVE_GPUC_OPT_DIAG"); return e && e[0] == '1'; }
@@ -570,11 +562,7 @@ static BddId v2GetBdd(V2Func *fn, V2Val v) {
   return r;
 }
 
-// R86-61 (XNATIVE_GPUC_EXEC_DEMAND, default 0 = off, see shader.h): optDemandOr widened any union that created more than 16 BDD nodes to
-// its top 5 decisions (sound: f => widen(f)), which over-approximated demand and kept PSELs/PHIs whose old arm no lane
-// observes (e7d662cd 2000->1984 B, 3b51c4f5 1344->1312 B G17S stack when lifted). With the option the threshold is
-// 2048 nodes while the table holds < 600k nodes (BDD_MAX_NODES is 1M); past that it falls back to 16. Deterministic: it
-// depends only on the IR. Widening itself is unchanged, so every demand set stays a sound over-approximation.
+// Allow larger demand sets when requested and revert to the smaller limit as the decision table fills.
 static _Thread_local uint32_t g_demand_grow = 16u;
 static inline BddId optDemandOr(BddTab *t, BddId cur, BddId add) {
   if (cur == BDD_TRUE || add == BDD_TRUE || add == BDD_NONE) return BDD_TRUE;
@@ -691,10 +679,7 @@ static int optEdgeHasAny(V2Func *fn, uint32_t pred, uint32_t dst, V2Val ev, BddI
   return 0;
 }
 
-// R86-47b: lane condition every lane satisfies on the CFG edge pred -> dst. The only source is a uniform branch on
-// ANY(m) (s_cbranch_execz / execnz / vccz / vccnz, or SCC = ANY(m) from s_and_saveexec): on the edge taken when
-// ANY(m) is false, m is false in every lane, so the lane condition is !m. BDD_TRUE when nothing is known. Not used
-// in the pixel stage: there ANY ignores helper lanes (SM 6.6 wave ops), and a helper lane may still hold m.
+// A false wave test rules out the mask in every lane except in pixel shaders where the test can ignore helpers.
 static BddId optEdgeLaneCond(V2Func *fn, uint32_t pred, uint32_t dst) {
   if (pred >= fn->nblock) return BDD_TRUE;
   const V2Block *pb = &fn->blocks[pred];
@@ -1303,10 +1288,7 @@ static void optBddAndPsel(V2Func *fn) {
               need_helpers = 1;
           }
           arg_d = need_helpers ? BDD_TRUE : (eb != BDD_NONE ? eb : BDD_TRUE);
-          // R86-61 soundness: a side-effecting op with a result (returning atomics: buffer / global / image / LDS rtn)
-          // consumes its operands on every exec lane whether or not its result is observed, so its operand demand is
-          // exec, never exec & demand(result). Before R86-61 an unused (or narrowly used) atomic return let a PSEL
-          // feeding the atomic's data/address collapse to one arm on lanes the atomic still executes.
+          // An atomic operation needs its inputs in every executing lane even when only some lanes read the result.
           if (in->dst < fn->nval && d_out != BDD_NONE && arg_d != BDD_TRUE) {
             if (!(in->flags & V2_F_SIDE_FX)) arg_d = bddAnd(&fn->bdd, arg_d, d_out);
             else if (d_out != BDD_TRUE && !bddImplies(&fn->bdd, arg_d, d_out)) g_od.sidefx_fix++;
@@ -1341,7 +1323,7 @@ static void optBddAndPsel(V2Func *fn) {
           if (av >= fn->nval) continue;
           uint32_t pb = fn->phi_blks[in->arg_off + a];
           BddId d_edge = (has_back_edge && (pb >= fn->nblock || fn->blocks[pb].rpo >= bk->rpo)) ? d_back : d_out;
-          // R86-47b: predecessor-edge demand. The arm is only observed on lanes that can arrive along this edge.
+          // Only lanes that can take the incoming edge observe this operand.
           if (!is_pixel && d_edge != BDD_FALSE) {
             BddId ec = optEdgeLaneCond(fn, pb, b);
             if (ec != BDD_TRUE) {
@@ -1396,10 +1378,7 @@ static void optBddAndPsel(V2Func *fn) {
     }
     optFwdFlushAndFree(&of2, fn);
   }
-  // Step B2 (R86-47b): PHI arms no lane can observe. An arm whose edge demand is empty (e.g. the old value on the
-  // s_cbranch_execz skip edge around a predicated body whose result is only read under the body's mask) is replaced
-  // by the constant 0, so the old value no longer has to stay live across the body just to reach this edge. If every
-  // other arm then carries one value that dominates the join, the PHI is that value. 32/64-bit scalar PHIs only.
+  // Replace unobserved scalar phi inputs with zero so their values need not stay live across the branch.
   if (!is_pixel && dem_conv && fn->nrpo > 0u) {
     uint32_t nval0 = fn->nval;
     V2Val zero32 = V2_VAL_NONE, zero64 = V2_VAL_NONE;
@@ -1670,24 +1649,7 @@ static void optMemCse(V2Func *fn, int ro_shader, int has_barrier) {
   free(mc);
 }
 
-// R86-61 (XNATIVE_GPUC_CB_RAW_REUSE, default 1): exact component-level reuse of uniform V2_OP_CB_LOAD dwords.
-// A CB_LOAD (s_buffer_load_dword*, promoted to a compact CB) returns, per dword k, a pure function of
-// (cb handle, dword byte address A_k, buffer size, memory bytes): mem[A_k] when the dword lies inside the buffer, else 0.
-// Both DXIL lowerings (dxEmitCbLoad: legacy CB rows for constant offsets, raw loads for dynamic ones) and the MSL one
-// compute A_k and the in-bounds test from (cb, so, imm64, k) only. So a later load L2 may take dword j from a
-// dominating load L1's dword i when:
-//   - same cb SSA value and same lowering class: either
-//       dynamic (so is not a V2 CONST, aux1 == 0): same so SSA value AND identical imm64 -> i = j (same addresses, same
-//         u32 arithmetic; offsets that differ are NOT reused: bo = (so+off)&~3 can wrap near 2^32 differently), or
-//       static (aux1 == 1 or so is a V2 CONST, as dxTryConstU32 decides): exact constant byte bases b1, b2 with
-//         b1 == b2 (mod 4), b2 >= b1, i = j + (b2-b1)/4, no u32 overflow, and both on the same side of the legacy-CB
-//         limit dxEmitCbLoad uses (end <= 0x3fffff00), so both take the same lowering;
-//   - both non-coherent (no GLC/DLC) and eligible for the existing optMemCse CB rule (ro_shader or CONST_SPACE);
-//   - L1 dominates L2 and NO memory clobber (any side-effecting op other than LDS / KILL: stores, atomics, image
-//     writes, exports, barriers, fences, sendmsg) lies on ANY CFG path from L1 to L2 (checked per pair, including
-//     cycles through L2's block that avoid L1's block);
-//   - every live dword of L2 maps to a live value of L1 (L1.dst or an existing RESULT_PART of L1 that dominates L2).
-// LDS ops are not clobbers: LDS is threadgroup memory and cannot hold device buffer bytes.
+// Reuse a uniform constant buffer word only when the earlier load dominates the use and no intervening write can change it.
 typedef struct { uint32_t loads, pairs, reused_loads, reused_dwords, rej_clob, rej_parts, rej_off, dyn, stat, mat_parts; } OptCbDiag;
 static _Thread_local OptCbDiag g_cbd;
 
@@ -1712,12 +1674,7 @@ static void optCbLoadClass(const V2Func *fn, const V2Inst *in, int *is_static, u
 
 static void optCbCompReuse(V2Func *fn, int ro_shader) {
   memset(&g_cbd, 0, sizeof g_cbd);
-  // MSC (DXIL) route, non-pixel stages only. The gpuc2-MSL route already gets constant-space load merging from the
-  // Metal compiler (reuse only stretched live ranges: 5e7f8c1a 80->112 B, 63837d69 576->608 B stack), and on MSC pixel
-  // stages it gained nothing and pushed 9b418a8d across the G17S 56-register cliff (R86-61 offline eval).
-  // Size gate (empirical, R86-61 offline G17S): below ~16K guest words the reuse only moved G17S spill around
-  // (+16..+48 B stack on 6d0f0a85 / 9b6fe400 / bd0df7e2 / b4eb1228, words 3760..8928); every stack win was on
-  // >= 17376-word material shaders already spilling 1.3-2 KB. Distance caps did not separate the two.
+  // Restrict reuse to large non-pixel shaders on the converter path to limit register pressure.
   if (!fn || fn->oom || !fn->nrpo || !fn->msc_route || fn->c->p->stage == GPU_PIXEL || fn->c->p->words < 16384u ||
       (shaderGpucR61OffMask() & V2_R61_CB_RAW_REUSE)) return;
   uint32_t nb = fn->nblock, ni = fn->ninst;
@@ -2464,12 +2421,11 @@ static void optResources(V2Func *fn) {
   // Step C: Dominator-tree GVN/CSE on LOAD_CB, CB_LOAD, LOAD_WB, WB_LOAD, LOAD_BD, RESULT_PART, RESOLVE_VIEW & RESOLVE_SAMP!
   // Respects VIEW_PATCH_DEMAT (exec_metal.m:7205): caches ONLY validated ViewRow indices (uint row), NEVER raw MTLResourceID!
   {
-    // C1: Second CSE pass catches promoted LOAD_CB/CB_LOAD/LOAD_WB/WB_LOAD/LOAD_BD!
+    // Look for redundant loads again after promoting buffer descriptors.
     optMemCse(fn, ro_shader, has_barrier);
-    // R86-61: component-level CB_LOAD reuse (exact; see optCbCompReuse).
     optCbCompReuse(fn, ro_shader);
 
-    // C2: Hash-indexed dedup + LICM loop hoisting of V2_OP_RESOLVE_VIEW & V2_OP_RESOLVE_SAMP!
+    // Reuse resolved views and samplers and move invariant lookups outside loops.
     typedef struct { V2Val w[8]; uint32_t aux0; V2Val dst; uint32_t blk; uint8_t kind; uint32_t next; } ResCache;
     ResCache *rc = NULL;
     uint32_t nrc = 0, cap_rc = 0;
@@ -2593,7 +2549,7 @@ static void optResources(V2Func *fn) {
 }
 
 // Pass 4: Iterated Dead Code Elimination (DCE)
-static void optDce(V2Func *fn) {
+void v2DropUnread(V2Func *fn) {
   if (!fn->ninst) return;
   uint8_t *live = (uint8_t *)calloc(fn->ninst, 1u);
   uint32_t *wl = (uint32_t *)malloc((size_t)fn->ninst * sizeof *wl);
@@ -2627,8 +2583,7 @@ static void optDce(V2Func *fn) {
   free(live);
   free(wl);
   v2ComputeUseCounts(fn);
-  // R86-69 (Neon #4 Bug 3A): demote dead-return 64-bit image atomics (glc=1 with zero uses of dst / RESULT_PART)
-  // to exact void atomics so both MSC (dxil_emit.c) and gpuc2 (emit2.c) lower them losslessly.
+  // Discard a 64-bit image atomic's return value only if neither word is read.
   for (uint32_t i = 0; i < fn->ninst; i++) {
     V2Inst *in = &fn->insts[i];
     if ((in->flags & V2_F_DEAD) || in->kind != V2_OP_IMG_OP || in->type == V2_T_VOID) continue;
@@ -2648,18 +2603,16 @@ static int optWfPairs(const V2Func *fn) { return optProvenPixel(fn) || (fn->msc_
 static int optWfParseAnd(const V2Func *fn, uint32_t b, V2Val v,
                          const V2Val *rem_phis, uint32_t nrem,
                          const V2Val *rfl_dst, const V2Val *rfl_src, uint32_t nrfl,
-                         uint32_t *saw_rem, uint32_t *saw_eq_mask,
-                         V2Val *dead_vs, uint32_t *ndead, uint32_t max_dead, int depth) {
+                         uint32_t *saw_rem, uint32_t *saw_eq_mask, int depth) {
   if (depth > 8 || v >= fn->nval) return 0;
   for (uint32_t i = 0; i < nrem; i++) if (v == rem_phis[i]) { *saw_rem = 1u; return 1; }
   const V2Inst *in = &fn->insts[fn->def_inst[v]];
   if ((in->flags & V2_F_DEAD) || in->block != b) return 0;
   if (in->kind == V2_OP_BOOL_AND && in->nargs == 2u) {
-    if (*ndead < max_dead) dead_vs[(*ndead)++] = v;
     return optWfParseAnd(fn, b, fn->args[in->arg_off], rem_phis, nrem, rfl_dst, rfl_src, nrfl,
-                         saw_rem, saw_eq_mask, dead_vs, ndead, max_dead, depth + 1) &&
+                         saw_rem, saw_eq_mask, depth + 1) &&
            optWfParseAnd(fn, b, fn->args[in->arg_off + 1u], rem_phis, nrem, rfl_dst, rfl_src, nrfl,
-                         saw_rem, saw_eq_mask, dead_vs, ndead, max_dead, depth + 1);
+                         saw_rem, saw_eq_mask, depth + 1);
   }
   if (in->kind == V2_OP_CMP && in->aux0 == 2u && in->nargs == 2u) {
     char tc = (char)(in->aux1 & 0xffu);
@@ -2680,14 +2633,12 @@ static int optWfParseAnd(const V2Func *fn, uint32_t b, V2Val v,
         if (i < nrfl) saw |= 1u << i;
       }
       *saw_eq_mask |= saw;
-      if (*ndead < max_dead) dead_vs[(*ndead)++] = v;
       return 1;
     }
     if ((tc != 'u' && tc != 'i') || !plain) return 0;
     for (uint32_t i = 0; i < nrfl; i++) {
       if ((a0 == rfl_dst[i] && a1 == rfl_src[i]) || (a1 == rfl_dst[i] && a0 == rfl_src[i])) {
         *saw_eq_mask |= (1u << i);
-        if (*ndead < max_dead) dead_vs[(*ndead)++] = v;
         return 1;
       }
     }
@@ -2831,7 +2782,6 @@ static void optDeWaterfall(V2Func *fn) {
 
     // Collect all READFIRSTLANE keys in block `b`
     V2Val rfl_dst[4], rfl_src[4];
-    uint32_t rfl_id[4];
     uint32_t nrfl = 0u;
     int all_uni = 1, ok = 1;
     for (uint32_t k = 0; k < bk->ninst && ok; k++) {
@@ -2849,7 +2799,6 @@ static void optDeWaterfall(V2Func *fn) {
         if (si->uni < (fn->c->tg64 ? V2_UNI_WAVE : V2_UNI_SIMD32)) all_uni = 0;
         rfl_dst[nrfl] = in->dst;
         rfl_src[nrfl] = sv;
-        rfl_id[nrfl] = bk->insts[k];
         nrfl++;
       }
     }
@@ -2857,11 +2806,10 @@ static void optDeWaterfall(V2Func *fn) {
     fn->stat_wf_found++;
 
     // Verify `m_val` is `rem_phi && (idx_0 == vidx_0) && ...` covering ALL nrfl keys
-    uint32_t saw_rem = 0u, saw_eq = 0u, ndead = 0u;
-    V2Val dead_vs[16];
+    uint32_t saw_rem = 0u, saw_eq = 0u;
     int wf_diag = (getenv("XNATIVE_GPUC2_DIAG") && getenv("XNATIVE_GPUC2_DIAG")[0] == '2');
     if (!optWfParseAnd(fn, b, m_val, rem_phis, nrem, rfl_dst, rfl_src, nrfl,
-                       &saw_rem, &saw_eq, dead_vs, &ndead, 16u, 0) ||
+                       &saw_rem, &saw_eq, 0) ||
         !saw_rem || saw_eq != ((1u << nrfl) - 1u)) {
       if (wf_diag) fprintf(stderr, "  [wf b%u] bail parseAnd saw_rem=%u saw_eq=%u nrfl=%u\n", b, saw_rem, saw_eq, nrfl);
       continue;
@@ -2991,10 +2939,8 @@ static void optDeWaterfall(V2Func *fn) {
       optFwdReplace(&of, merge_phi[m], merge_init[m]);
     }
     for (uint32_t i = 0; i < nrfl; i++) {
-      (void)rfl_id[i];
       optFwdReplace(&of, rfl_dst[i], rfl_src[i]);
     }
-    (void)dead_vs; (void)ndead;
     optFwdReplace(&of, m_val, init_exec);
     optFwdReplace(&of, rem_next, false_const);
     optFwdReplace(&of, cond_v, false_const);
@@ -3103,10 +3049,7 @@ static int optIgnoresZeroSign(const V2Inst *use, unsigned a) {
   return 0;
 }
 
-// R86-47b: how a use treats the zero sign of operand a. 0 = ignores it, 1 = observes it, 2 = passes it on only to
-// the zero sign of its own result (copies, PHIs, selects, and the FP ops below, where swapping +0 and -0 in an
-// operand can change the result at most in its own zero sign: add/sub, mul, fma/mad, min/max). NaN signs and
-// payloads are free (CONTRACT 2a). Float-to-int conversions ignore it (+0 and -0 both convert to 0).
+// Return 0 when the operation ignores the sign of zero, 1 when it observes it and 2 when it passes the sign to the result.
 static int optZeroSignUse(const V2Func *fn, const V2Inst *use, unsigned a, int mul_ext) {
   if (optIgnoresZeroSign(use, a)) return 0;
   if (use->dst >= fn->nval) return 1;
@@ -3116,8 +3059,7 @@ static int optZeroSignUse(const V2Func *fn, const V2Inst *use, unsigned a, int m
     // Another lane's value, moved as it is (proven pixel form only, so that the other forms keep their text).
     case V2_OP_DPP:
       return optProvenPixel(fn) && a == 0u ? 2 : 1;
-    // A picture is read alike at +0 and -0: coordinates, layer, level, bias and gradients, every way of wrapping and filtering (counted on the GPU, 30 Dec 2026: 12 million reads, none differs).
-    // Not the offset (bits), and not the number compared with, which nobody counted.
+    // The sign of zero does not affect sampled coordinates or gradients, but keep it for offsets and comparison values.
     case V2_OP_IMG_OP: {
       if (!optProvenPixel(fn) || a < 2u || a >= 2u + (use->aux1 & 0xffu) || !(use->aux1 & 0x100u) || use->aux0 >= fn->c->nop) return 1;
       const char *nm = fn->c->op[use->aux0].i.row->name;
@@ -3184,8 +3126,7 @@ static void optMulLegacyEx(V2Func *fn, const BindPlan *bp, const VariantProof *v
   }
   memset(veb, 255, fn->nval);
 
-  // R86-69: Seed UNORM/SNORM texture finiteness on V2_OP_IMG_OP reads (1 = UNORM [0,1], 2 = SNORM [-1,1]).
-  // Comparison samples/gathers (_c) always return finite [0, 1] regardless of texture format.
+  // Normalized texture reads give finite values in [0, 1] for UNORM and [-1, 1] for SNORM.
   if (mul_ext) {
     int have_norm_vp = bp && vp && vp->specialize == VARIANT_MSC_SLOT_CLASSES &&
       (vp->unorm_view_mask[0] || vp->unorm_view_mask[1] || vp->unorm_view_mask[2] || vp->unorm_view_mask[3] ||
@@ -3520,9 +3461,7 @@ static void optMulLegacyEx(V2Func *fn, const BindPlan *bp, const VariantProof *v
     for (uint32_t v = 0; v < fn->nval; v++) { veb[v] = 255u; vfl[v] = 0u; }
   }
 
-  // Reuse the initialization bitmap after the float classes have converged.
-  // R86-47b: sign_used is a backward fixpoint. A value's zero sign is used if some use observes it, or passes it
-  // on (optZeroSignUse == 2) to a result whose zero sign is used. Monotone (bits only go 0 -> 1), so it converges.
+  // Propagate uses of the sign of zero backwards until no more values change.
   uint8_t *sign_used = vinit;
   memset(sign_used, 0, fn->nval);
   for (int iter = 0, chg = 1; chg && iter < 1024; iter++) {
@@ -3582,10 +3521,6 @@ static void optMulLegacyEx(V2Func *fn, const BindPlan *bp, const VariantProof *v
   free(veb); free(vfl); free(vinit); free(phi_hits); free(img_norm);
 }
 
-static void optMulLegacy(V2Func *fn) {
-  optMulLegacyEx(fn, NULL, NULL);
-}
-
 void gpuc2ReoptMulLegacy(V2Func *fn, const BindPlan *bp, const VariantProof *vp) {
   if (!fn || !bp || !vp || vp->specialize != VARIANT_MSC_SLOT_CLASSES) return;
   if (shaderGpucR69OffMask() & V2_R69_MUL_LEGACY_EXT) return;
@@ -3596,8 +3531,7 @@ void gpuc2ReoptMulLegacy(V2Func *fn, const BindPlan *bp, const VariantProof *vp)
   optMulLegacyEx(fn, bp, vp);
 }
 
-// Phase C2: tg64 Wave64 exchange minimization (hoist BALLOT into dominating ANY, dominator CSE on
-// BALLOT/ANY, ANY-from-BALLOT, and intra-block SSA scheduling to cluster independent tg64 exchanges).
+// Reuse a ballot for later tests of the same mask and group independent exchanges between wave halves.
 static inline uint64_t optMaskKey(const V2Func *fn, V2Val mv) {
   if (mv < fn->nval && fn->val_bdd && fn->val_bdd[mv] != BDD_NONE) return (uint64_t)fn->val_bdd[mv];
   return (1ull << 32) | (uint64_t)mv;
@@ -3623,12 +3557,7 @@ static int optIsPureSchedOp(const V2Inst *in) {
   }
 }
 
-// R86-47a: a CONST of type ty and value imm that dominates every use in the function, for rewrites that create new
-// uses anywhere (including block 0 itself). Reuses a live CONST of block 0 and moves it to the front of block 0, or
-// emits one there (v2ConstU32/U64 append it before block 0's terminator, which can follow a new use in block 0: the
-// post-opt "b0 inst N uses later intra-block def N"). A CONST has no operands, so moving it earlier within block 0
-// is always valid. Returns the value (V2_VAL_NONE on oom); *front_shift = 1 when an instruction was put at index 0
-// of block 0, so a caller walking block 0 by index must advance its indices by one.
+// Place the constant in the entry block before every use, including uses in the entry block itself.
 static V2Val optEntryConst(V2Func *fn, V2Type ty, uint64_t imm, int *front_shift) {
   *front_shift = 0;
   if (fn->oom || fn->nblock == 0u) return V2_VAL_NONE;
@@ -3654,14 +3583,6 @@ static V2Val optEntryConst(V2Func *fn, V2Type ty, uint64_t imm, int *front_shift
     *front_shift = 1;
   }
   return fn->insts[id].dst;
-}
-
-static int optIsTg64Exch(const V2Inst *in) {
-  if (in->flags & V2_F_DEAD) return 0;
-  if (in->kind == V2_OP_BALLOT && in->type == V2_T_U64) return 1;
-  if (in->kind == V2_OP_READFIRSTLANE || in->kind == V2_OP_READLANE) return 1;
-  if (in->kind == V2_OP_ANY && in->aux0 == 0u) return 1;
-  return 0;
 }
 
 static void optTg64ExchangeMin(V2Func *fn) {
@@ -3839,7 +3760,7 @@ static void optTg64ExchangeMin(V2Func *fn) {
     if (bk->ninst < 3u) continue;
     for (uint32_t k = 0; k < bk->ninst; k++) {
       const V2Inst *ik = &fn->insts[bk->insts[k]];
-      if (!optIsTg64Exch(ik)) continue;
+      if (!v2IsTg64Exch(ik)) continue;
       uint32_t nbef = 0u, nexc = 0u, naft = 0u, ndep = 0u;
       exc[nexc++] = bk->insts[k];
       if (ik->dst < fn->nval) { dep_val[ik->dst] = 1u; dep_list[ndep++] = ik->dst; }
@@ -3857,7 +3778,7 @@ static void optTg64ExchangeMin(V2Func *fn) {
           V2Val av = fn->args[ij->arg_off + a];
           if (av < fn->nval && dep_val[av]) { reads_dep = 1; break; }
         }
-        if (optIsTg64Exch(ij)) {
+        if (v2IsTg64Exch(ij)) {
           if (reads_dep) break;
           exc[nexc++] = jid;
           if (ij->dst < fn->nval && ndep < 64u) { dep_val[ij->dst] = 1u; dep_list[ndep++] = ij->dst; }
@@ -3893,9 +3814,7 @@ static void optTg64ExchangeMin(V2Func *fn) {
   free(dep_val);
 }
 
-// Phase C2: Exact SSA 32-lane integer butterfly reduction recognizer for compute shaders:
-// Matches `4x DPP(0xde54c1, 0x936012, 0x924, row_mirror) + permlanex16(0,0) + op` with full EXEC
-// and rewrites the final VALU op into hardware `V2_OP_PIXEL_REDUCE` (`simd_sum`/`simd_min`/etc.)!
+// Recognize the four shuffles and the exchange between halves that reduce 32 active lanes to one integer.
 static int optMatchDppStep(const V2Func *fn, V2Val cur, uint32_t want_row, int eight, uint32_t want_ctrl, V2Val *out_prev) {
   if (cur >= fn->nval) return 0;
   const uint32_t plain2 = v2PackMod(0, 0, 0, 6) | (v2PackMod(0, 0, 0, 6) << 6);
@@ -4017,10 +3936,9 @@ static V2Val optCountMask(const V2Func *fn, V2Val sum) {   // the value before t
   if (!(v2IsConstU32(fn, optPastMove(fn, fn->args[p->arg_off]), &z) && z == 0u) && optChoice(fn, fn->args[p->arg_off], 0u) == V2_VAL_NONE) return V2_VAL_NONE;
   return optChoice(fn, fn->args[p->arg_off + 1u], 0x3ff00000u);
 }
-static int optRowOf(const char *nm) { for (uint32_t r = 0; r < (uint32_t)V2_NVECTOR_ROWS; r++) if (!strcmp(v2VectorRows[r].name, nm)) return (int)r; return -1; }
 static void optCountLanes(V2Func *fn) {
   if (!fn || fn->oom || !fn->wave64 || fn->c->p->stage != GPU_COMPUTE || !(fn->c->p->flags & GPU_F_SOFT_F64)) return;
-  int to_u = optRowOf("v_cvt_f32_u32"), bcnt = -1;
+  int to_u = v2FindVectorRow("v_cvt_f32_u32"), bcnt = -1;
   for (uint32_t r = 0; r < (uint32_t)V2_NSCALAR_ROWS; r++) if (!strcmp(v2ScalarRows[r].name, "s_bcnt1_i32_b64")) bcnt = (int)r;
   if (to_u < 0 || bcnt < 0) return;
   // A permlane names the register's old value for lanes that are off. With every lane on nobody reads it (the emitters ask the same), but it kept the sum before it alive.
@@ -4154,8 +4072,7 @@ static void optComputeSimdReduce(V2Func *fn) {
   }
 }
 
-// Rank 3: Prune unread VS/MS attribute & clip exports and masked-off PS color-target exports
-// before optDce so dead vertex fetches, texture loads, interpolators, and shading math vanish!
+// Drop unread exports before removing the instructions that only feed them.
 static void optPruneDeadExports(V2Func *fn) {
   if (!fn || !fn->c || !fn->c->p) return;
   const C *c = fn->c;
@@ -4455,29 +4372,28 @@ unsigned v2RowsOnce(V2Func *fn) {   // after the list of bindings: its hash, whi
   free(use0); free(uses); free(row);
   return n;
 }
-void v2DropUnread(V2Func *fn) { optDce(fn); }
 void gpuc2Optimize(V2Func *fn) {
   if (!fn || fn->oom) return;
   optPruneDeadExports(fn);
   optConstAndUniform(fn);
-  optDce(fn);
+  v2DropUnread(fn);
   optDeWaterfall(fn);
-  if (fn->stat_wf_elim > 0u) { optDce(fn); optConstAndUniform(fn); }
-  if (optDeadQuads(fn)) { optDce(fn); optConstAndUniform(fn); }
+  if (fn->stat_wf_elim > 0u) { v2DropUnread(fn); optConstAndUniform(fn); }
+  if (optDeadQuads(fn)) { v2DropUnread(fn); optConstAndUniform(fn); }
   optBddAndPsel(fn);
   optConstAndUniform(fn);
   optResources(fn);
-  optDce(fn);
+  v2DropUnread(fn);
   // Second pass after DCE & PSEL elim catches newly-exposed uniform values, READFIRSTLANE(unif), & ANY(unif)!
   optConstAndUniform(fn);
   optBddAndPsel(fn);
-  if (optDeadQuads(fn)) { optDce(fn); optConstAndUniform(fn); optBddAndPsel(fn); }
-  if (optProvenPixel(fn) && optEmptyEnds(fn)) { optDce(fn); optConstAndUniform(fn); optBddAndPsel(fn); }
+  if (optDeadQuads(fn)) { v2DropUnread(fn); optConstAndUniform(fn); optBddAndPsel(fn); }
+  if (optProvenPixel(fn) && optEmptyEnds(fn)) { v2DropUnread(fn); optConstAndUniform(fn); optBddAndPsel(fn); }
   optCountLanes(fn);
   optComputeSimdReduce(fn);
   optTg64ExchangeMin(fn);
   gpuc2WaveScopeCluster(fn);
-  optDce(fn);
+  v2DropUnread(fn);
   optRecomputeStageMasks(fn);
-  optMulLegacy(fn);
+  optMulLegacyEx(fn, NULL, NULL);
 }

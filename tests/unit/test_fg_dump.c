@@ -10,6 +10,7 @@ static void test_half_and_formats(void) {
   CHECK(xn_half_to_float(0x3c00) == 1.0f && xn_half_to_float(0xc000) == -2.0f && xn_half_to_float(0x0000) == 0.0f,
         "half normals");
   CHECK(xn_half_to_float(0x0001) == 5.9604644775390625e-8f && xn_half_to_float(0x7bff) == 65504.0f, "half edges");
+  CHECK(xn_half_to_float(0x8001) == -0x1p-24f && xn_half_to_float(0x03ff) == 1023 * 0x1p-24f, "half subnormals");
   CHECK(isinf(xn_half_to_float(0x7c00)) && isnan(xn_half_to_float(0x7e00)), "half inf / nan");
   const uint8_t bgra[4] = {10, 20, 30, 255};
   float c[3];

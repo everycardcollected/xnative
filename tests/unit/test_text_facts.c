@@ -27,7 +27,7 @@ static int holds(const VariantProof *req) {
   uint64_t at = 0;
   root[0] = (uint32_t)BUF; root[1] = (uint32_t)(FETCH - 608);
   memset(&seen, 0, sizeof seen);
-  if (execNbResolve(&c, &b, &sd, &s, sl, 1, &at, &seen) != EXEC_BIND_OK) return -1;
+  if (execNbResolveEx(&c, &b, &sd, &s, sl, 1, &at, NULL, &seen) != EXEC_BIND_OK) return -1;
   const int ok = execNbTextHolds(&c, &b, &sd, &s, req, &seen);
   if (!ok && getenv("WHY")) execNbTextWhy(&c, &b, &sd, &s, req, &seen);
   return ok;
@@ -91,10 +91,10 @@ int main(void) {
     const char *l2 = "00000000000012ab\t2\t0\t0\t0\t0\t2\t0\t0\t0\t2\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0:65535:0=588\n";
     CHECK(execNbTextParse(l2, &plan, &n, &r2) && n == 2u && r2.float_view_mask[0] == 2u);
     root[0] = (uint32_t)BUF; root[1] = (uint32_t)(BUF + 64);
-#define TWO(BYTES, FMT, READ, WRITE, GEN) ({ uint64_t at = 0; ExecNbCtx c = {.mem = &mem, .slots_buf = out, .slots_buf_cap = 2, .plan_hash = 0x1234, .view_shadow = rows, .views_live = rows, .view_rows = 4}; \
+#define TWO(BYTES, FMT, READ, WRITE, GEN) ({ uint64_t at = 0; ExecNbCtx c = {.mem = &mem, .slots_buf = out, .slots_buf_cap = 2, .plan_hash = 0x1234, .view_shadow = rows, .view_rows = 4}; \
       put(BUF, lo, hi | 16u << 16, (BYTES) / 16u, 0); const uint32_t v[8] = {0x54230001u, 0, 0, 0, 2u, 7u, ~2u, 0}; memcpy(mem.page[0] + (BUF + 64 - MEM_LO), v, 32); \
       rows[2] = (GpuViewRow){.read = (READ), .write = (WRITE), .word1 = (uint32_t)(FMT) << 20, .generation = (GEN)}; memset(&got, 0, sizeof got); \
-      execNbResolve(&c, &b, &sd, &s, two, 2, &at, &got) == EXEC_BIND_OK ? execNbTextHolds(&c, &b, &sd, &s, &r2, &got) : -1; })
+      execNbResolveEx(&c, &b, &sd, &s, two, 2, &at, NULL, &got) == EXEC_BIND_OK ? execNbTextHolds(&c, &b, &sd, &s, &r2, &got) : -1; })
     CHECK(TWO(592u, 77u, 5u, 0u, 7u) == 1);
     CHECK(TWO(576u, 77u, 5u, 0u, 7u) == 0);   // the constant buffer is a row too short
     CHECK(TWO(0u, 77u, 5u, 0u, 7u) == 0);     // and empty

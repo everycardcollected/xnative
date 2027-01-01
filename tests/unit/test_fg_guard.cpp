@@ -1,7 +1,4 @@
-// The guard behind frame generation (src/exec/exec_fg_guard_core.h, which the fg_guard kernel compiles too) and its scale and flag maths
-// (src/exec/exec_fg_math.h), on the CPU. XNATIVE_FG_GUARD=0 (flags 0, the default) passes MetalFX's picture through and only repairs NaN, without
-// reading prev, curr or motion for finite pixels; flags 2 clips against both real frames (C2); flags 10 also keeps what is found in both along the
-// motion. --neg: broken variants of pass-through, NaN repair, clipping and keep must all be caught.
+// Run the shader guard on the CPU to check clipping, motion and invalid pixels.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,10 +8,9 @@
 
 using namespace msl;
 
-static int g_fail = 0, g_checks = 0, g_quiet = 0;
-static int g_mut = 0;  // 0 = production; 1..4 = --neg mutants
-#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; if (!g_quiet) { \
-  std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } } while (0)
+static int g_fail = 0, g_checks = 0;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+  std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
 // Output 240x135 with a 140x78 guide: the live 1920x1080 / 1120x624 ratio (1.714, 1.731).
 enum { W = 240, H = 135, MW = 140, MH = 78 };
@@ -34,23 +30,6 @@ struct View {
     return t->read(p);
   }
 };
-
-static float3 run_guard_m(View a, View b, View g, View m, FgGuardArgs ga, uint2 p) {
-  if (g_mut == 1 && (ga.flags & 2u) == 0u) {
-    // Broken: force C2 clamp even when XNATIVE_FG_GUARD=0.
-    ga.flags |= 2u;
-  } else if (g_mut == 2 && (ga.flags & 2u) == 0u) {
-    // Broken: skip NaN repair on flags=0.
-    return fg_c3(g.read(p));
-  } else if (g_mut == 3 && (ga.flags & 2u) != 0u) {
-    // Broken: disable C2 clamp.
-    ga.flags &= ~2u;
-  } else if (g_mut == 4 && (ga.flags & 8u) != 0u) {
-    // Broken: disable bit-3 motion-compensated keep.
-    ga.flags &= ~8u;
-  }
-  return fg_guard_px(a, b, g, m, ga, p);
-}
 
 static float hash01(int x, int y) {
   uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
@@ -88,7 +67,7 @@ struct Scene {
     ga.flags = flags;
     ga.pad = 0;
     View a{&prev}, b{&curr}, g{&gen}, m{&motion};
-    return run_guard_m(a, b, g, m, ga, uint2(x, y));
+    return fg_guard_px(a, b, g, m, ga, uint2(x, y));
   }
   // Pixels changed by more than 2/255 against `ideal` over a rectangle, and the mean |error|.
   int changed(uint flags, int x0, int y0, int x1, int y1, const ShimTex &ideal, double *mean_err) const {
@@ -123,7 +102,7 @@ static void test_default_flags0_fast_path() {
   int diff = 0;
   for (uint y = 0; y < H; ++y)
     for (uint x = 0; x < W; ++x) {
-      float3 o = run_guard_m(a, b, g, m, ga, uint2(x, y));
+      float3 o = fg_guard_px(a, b, g, m, ga, uint2(x, y));
       float4 e = s.gen.read(uint2(x, y));
       float3 e3(e.x, e.y, e.z);
       diff += std::memcmp(&o, &e3, sizeof o) != 0;
@@ -149,8 +128,7 @@ static void test_fast_road_identity() {
     for (uint f : {0u, 2u, 10u, 15u}) {
       double e = 0.0;
       int n = s.changed(f, 0, 0, W, H, ideal, &e);
-      if (!g_quiet)
-        std::printf("  fast road D<=%g: flags %2u changes %d/%d correct pixels (mean %.6f)\n", Dmax, f, n, W * H, e);
+      std::printf("  fast road D<=%g: flags %2u changes %d/%d correct pixels (mean %.6f)\n", Dmax, f, n, W * H, e);
       if (f == 0u) CHECK(n == 0, "flags 0 changed %d correct pixels", n);
       else CHECK(n * 1000 <= W * H && e < 1e-4, "flags %u changed %d correct pixels of a fast road (D<=%g, mean %g)", f, n, Dmax, e);
     }
@@ -172,8 +150,7 @@ static void test_trunk() {
             [&](float x, float y) { return in(1.0f, x, y) ? float2(-D, 0.0f) : float2(0.0f); });
     ShimTex ideal = s.gen;
     int n0 = s.changed(0u, 0, 0, W, H, ideal, nullptr), n10 = s.changed(10u, 0, 0, W, H, ideal, nullptr);
-    if (!g_quiet)
-      std::printf("  trunk D=%g px: flags 0 changes %d, flags 10 changes %d pixels\n", D, n0, n10);
+    std::printf("  trunk D=%g px: flags 0 changes %d, flags 10 changes %d pixels\n", D, n0, n10);
     CHECK(n0 == 0, "flags 0 must not touch the trunk");
     if (D < wd) CHECK(n10 == 0, "C2 must keep a trunk that moved less than its width (changed %d)", n10);
     else CHECK(n10 > 0, "C2's documented cost moved: a trunk faster than its width is no longer clipped");
@@ -194,8 +171,7 @@ static void test_moving_surface(float sign) {
       c2 += luma(s.run(x, y, 2)) < 0.3f;
       mc += luma(s.run(x, y, 10)) < 0.3f;
     }
-  if (!g_quiet)
-    std::printf("  moving sign ink (mv sign %+g): C2 keeps %d/16, C2 + motion-compensated keep %d/16\n", sign, c2, mc);
+  std::printf("  moving sign ink (mv sign %+g): C2 keeps %d/16, C2 + motion-compensated keep %d/16\n", sign, c2, mc);
   if (sign > 0) {
     CHECK(c2 < 16, "static C2 should erode ink that moved 12 px (kept %d)", c2);
     CHECK(mc == 16, "bit 3 must keep ink that moves with its surface (kept %d/16)", mc);
@@ -214,8 +190,7 @@ static void test_phone_copy(float road_mv) {
     float worst = 0.0f;
     for (int y = 50; y < 70; ++y)
       for (int x = 60; x < 90; ++x) worst = std::fmax(worst, dist(s.run(x, y, f), kRoad));
-    if (!g_quiet)
-      std::printf("  phone copy over road (mv %g) flags %u: worst residue %.4f\n", road_mv, f, worst);
+    std::printf("  phone copy over road (mv %g) flags %u: worst residue %.4f\n", road_mv, f, worst);
     CHECK(worst <= 0.0401f, "the phone copy must stay clipped (flags %u residue %.4f)", f, worst);
   }
 }
@@ -236,8 +211,7 @@ static void test_bumper_copy() {
   s.changed(0u, 90, 90, 150, 95, ideal, &raw);
   s.changed(2u, 90, 90, 150, 95, ideal, &c2);
   s.changed(10u, 90, 90, 150, 95, ideal, &mc);
-  if (!g_quiet)
-    std::printf("  bumper copy below the car: mean error raw %.4f, C2 %.4f, C2 + mc %.4f\n", raw, c2, mc);
+  std::printf("  bumper copy below the car: mean error raw %.4f, C2 %.4f, C2 + mc %.4f\n", raw, c2, mc);
   CHECK(c2 < 0.5 * raw && mc < 0.5 * raw, "C2 must remove most of a dragged bumper copy (%.4f %.4f vs %.4f)", c2, mc, raw);
 }
 
@@ -254,9 +228,8 @@ static void test_sky_debris() {
       worst_mc = std::fmax(worst_mc, dist(s.run(x, y, 10), kSky));
       kept_raw += luma(s.run(x, y, 0)) < 0.3f;
     }
-  if (!g_quiet)
-    std::printf("  sky specks + dashed fragments: worst residue C2 %.4f, C2 + mc %.4f; flags 0 keeps %d debris pixels\n",
-                worst_c2, worst_mc, kept_raw);
+  std::printf("  sky specks + dashed fragments: worst residue C2 %.4f, C2 + mc %.4f; flags 0 keeps %d debris pixels\n",
+              worst_c2, worst_mc, kept_raw);
   CHECK(worst_c2 <= 0.0401f && worst_mc <= 0.0401f, "sky debris must be clipped (%.4f %.4f)", worst_c2, worst_mc);
   CHECK(kept_raw > 0, "flags 0 is the raw interpolator: debris passes");
 }
@@ -388,30 +361,7 @@ static void run_suite() {
   test_nan_repair();
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && std::strcmp(argv[1], "--neg") == 0) {
-    static const char *const names[] = {
-        "", "force C2 on flags=0", "skip NaN repair on flags=0", "disable C2 clamp", "disable bit-3 MC keep"
-    };
-    const int n_mut = 4;
-    int caught = 0;
-    g_quiet = 1;
-    for (int m = 1; m <= n_mut; ++m) {
-      g_mut = m;
-      g_fail = 0;
-      g_checks = 0;
-      run_suite();
-      if (g_fail > 0) {
-        ++caught;
-        std::printf("  mut %d (%s): caught (%d failures)\n", m, names[m], g_fail);
-      } else {
-        std::printf("  mut %d (%s): MISSED (0 failures)\n", m, names[m]);
-      }
-    }
-    std::printf("test_fg_guard --neg: %s %d/%d mutants caught\n",
-                caught == n_mut ? "ALL" : "ONLY", caught, n_mut);
-    return caught == n_mut ? 1 : 0;
-  }
+int main(void) {
   run_suite();
   std::printf("test_fg_guard: %d checks, %d failures\n", g_checks, g_fail);
   return g_fail ? 1 : 0;

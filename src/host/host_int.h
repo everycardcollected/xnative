@@ -19,7 +19,7 @@ enum { HT_TLS = 1088, HT_BLOCK = 2048 };
 enum { HB_ERRNO = 0, HB_EXC = 8, HB_CTX = 16, HB_TM = 32, HB_STRERROR = 96, HB_SMALL = 512 };
 struct HostThread {
   HostRt *rt; HostThread *next;
-  uint32_t tid, last_error, com; int uncaught;
+  uint32_t tid, last_error, com;
   uint64_t block, strtok, stack_lo, stack_hi, rand, handle, thread_exit_cb;
   uint64_t tls[HT_TLS];
   void *scratch[4]; size_t scratch_n[4];
@@ -29,12 +29,12 @@ struct HostCall {
   HostOutcome st; const uint64_t *spill; // spill: the arguments of a host-made call, instead of the title's stack
 };
 typedef struct { uint64_t key, val; } HostKV;
-typedef struct { uint64_t base, bytes; uint32_t rights; int phys; } HostRegion;
-typedef struct { int kind; _Atomic int refs; int manual, signaled, count, max; uint32_t owner; int rec, fd, alg, append; uint32_t tid, code; int started, suspended, prio; pthread_t th; HostRt *rt; uint64_t start, arg, stack; } HostObj;
+typedef struct { uint64_t base, bytes; uint32_t rights; } HostRegion;
+typedef struct { int kind; _Atomic int refs; int manual, signaled, count, max; uint32_t owner; int rec, fd; uint32_t tid; int suspended, prio; pthread_t th; HostRt *rt; uint64_t start, arg; } HostObj;
 typedef struct HostWaiter HostWaiter;
 enum { HOST_SHARDS = 64, HOST_FILES = 512, HOST_HANDLES = 65536, HOST_FDS = 256, HOST_CLASSES = 40 };
-typedef struct { uint64_t va; FILE *f; int used, text, owned; pthread_mutex_t mu; int cr; } HostFile;
-typedef struct { uint64_t base, bytes; uint32_t cls, used, slots; uint8_t *live; } HostSpan;
+typedef struct { uint64_t va; FILE *f; int used, text, owned; pthread_mutex_t mu; } HostFile;
+typedef struct { uint64_t base, bytes; uint32_t cls, slots; uint8_t *live; } HostSpan;
 struct HostRt {
   HostOptions o; HostRegistry *reg; pthread_key_t key; pthread_mutex_t mu; // mu: threads, handles, regions, files, misc
   HostThread *threads; _Atomic uint32_t next_tid;
@@ -50,13 +50,11 @@ struct HostRt {
   // crt
   HostFile file[HOST_FILES]; int fd[HOST_FDS]; uint8_t fd_text[HOST_FDS]; uint64_t fds_init;
   uint64_t *atexit; uint32_t natexit, catexit; uint64_t *quick; uint32_t nquick, cquick;
-  uint64_t argc_va, argv_va, cmd_va, cmdw_va, commode_va, lconv_va, invalid_handler, math_handler, purecall; uint32_t fmode, app_type, new_mode;
+  uint64_t argc_va, argv_va, cmd_va, cmdw_va, commode_va, lconv_va, invalid_handler, purecall; uint32_t fmode, new_mode;
   uint64_t unhandled_filter, veh[64]; uint32_t nveh; uint8_t tls_used[HT_TLS];
   // data exports and C++ objects
-  uint64_t data, data_bytes, data_used; uint64_t global_locale, classic_locale; uint32_t disabled_thread_calls;
-  uint64_t thrown[16]; uint64_t errmap[256];
+  uint64_t data, data_bytes, data_used; uint64_t global_locale, classic_locale;
   void *msvc;
-  _Atomic int exiting;
 };
 extern const HostCensusRow host_census[]; extern const uint32_t host_census_n;
 extern const HostDef host_xmem_defs[], host_xg_defs[], host_ucrt_defs[], host_stdio_defs[], host_vcrt_defs[], host_msvcp_defs[], host_win32_defs[], host_sync_defs[];
@@ -125,7 +123,7 @@ uint64_t hostQpc(void); uint64_t hostFiletime(void);
 HostObj *hostObj(HostCall *, uint64_t h, int kind); uint64_t hostObjAdd(HostRt *, HostObj *); HostObj *hostObjNew(HostRt *, int kind); void hostObjPut(HostObj *); bool hostObjClose(HostRt *, uint64_t h);
 enum { OBJ_EVENT = 1, OBJ_SEM, OBJ_MUTEX, OBJ_THREAD, OBJ_FILE, OBJ_ALG };
 HostRegion *hostRegionAt(HostRt *, uint64_t va);      // region_mu held
-bool hostRegionAdd(HostRt *, uint64_t base, uint64_t bytes, uint32_t rights, int phys);
+bool hostRegionAdd(HostRt *, uint64_t base, uint64_t bytes, uint32_t rights);
 uint64_t hostVirtualAlloc(HostCall *, uint64_t va, uint64_t n, uint32_t type, uint32_t prot);
 bool hostVirtualFree(HostCall *, uint64_t va, uint64_t n, uint32_t type);
 uint64_t hostVirtualQuery(HostCall *, uint64_t va, uint64_t out, uint64_t n);

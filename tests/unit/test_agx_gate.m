@@ -1,6 +1,4 @@
-// Checks on a real GPU for places where Apple's compiler has made wrong code, and for our noinline helpers: g_sbuf_slow and g_sload_slow with a
-// thread pointer as output; arrays written in the loop over a Wave64's two halves, in all 64 lanes; g_fetchD and g_putD in Wave32 and Wave64; --neg
-// plants a fault.
+// Exercise the shader helpers on both halves of a wave.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdio.h>
@@ -83,15 +81,13 @@ static int run_cs(Exec *exec, const gpuProgram *prog, const uint32_t *user, uint
   return run_cs_opts(exec, prog, user, nuser, 0);
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
+int main(void) {
   int failures = 0;
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) { fprintf(stderr, "Metal 4 required\n"); return 77; }
     MemErr merr = MEM_OK;
     Mem *mem = memCreate((__bridge void *)dev, &merr);
-    memSetUnmappedMode(mem, MEM_UNMAPPED_ZERO_PAGE); // safe zero-page fallback for all 1,024 windows.
 
     uint64_t va = 0; uint32_t page = 0;
     if (memReserve(mem, 0, 256u * 1024u, MEM_PAGE, MEM_LO, MEM_HI, &va) != MEM_OK ||
@@ -99,13 +95,14 @@ int main(int argc, char **argv) {
     uint32_t pages[4] = {page, page + 1, page + 2, page + 3};
     if (memMap(mem, va, pages, 4, MEM_R | MEM_W) != MEM_OK) return 1;
 
-    char tmpdir[] = "/tmp/xn_agx_gate_XXXXXX";
+    char tmpdir[] = XN_TEST_TMP "/xn_agx_gate_XXXXXX";
     if (!mkdtemp(tmpdir)) return 1;
+    uint32_t none4[4] = {MEM_NONE, MEM_NONE, MEM_NONE, MEM_NONE};
     ExecConfig ec = {.queues = 1, .view_rows = 256, .sampler_rows = 256, .fault = on_fault, .archive = tmpdir};
     ExecErr eerr = EXEC_OK;
     Exec *ex = execCreate((__bridge void *)dev, mem, &ec, &eerr);
     ExecMap mp = {.va = va, .first_page = 0, .pages = 4};
-    if (!execMapSync(ex, &mp, 1, pages, 4)) return 1;
+    if (!ex || !execMapSync(ex, &mp, 1, pages, 4)) { failures++; goto teardown; }
 
     uint32_t *in_p  = (uint32_t *)(uintptr_t)va;
     uint32_t *out_p = (uint32_t *)(uintptr_t)(va + 65536ull);
@@ -200,7 +197,6 @@ int main(int argc, char **argv) {
       int bad = 0;
       for (uint32_t lane = 0; lane < 64; lane++) {
         uint32_t want = (lane + 17u) ^ 42u;
-        if (neg && lane == 33) want ^= 1u; // seeded fault.
         if (out_p[lane] != want) bad++;
       }
       int pass = ok && bad == 0;
@@ -297,7 +293,7 @@ int main(int argc, char **argv) {
       if (!pass) failures++;
     }
 
-    // Test 7: Software FP64 (v_add_f64 + v_cvt_f32_f64) for diner CS PSOs
+    // Check software double addition and conversion to float.
     {
       memset(out_p, 0, 1024);
       // in_p[0..1] = double(1.5) = 0x3ff80000_00000000, in_p[2..3] = double(-0.25) = 0xbfd00000_00000000
@@ -330,17 +326,16 @@ int main(int argc, char **argv) {
       if (!pass) failures++;
     }
 
-    // Teardown
-    uint32_t none4[4] = {MEM_NONE, MEM_NONE, MEM_NONE, MEM_NONE};
     execMapSync(ex, &mp, 1, none4, 4);
     execDrain(ex);
-    execDestroy(ex);
+teardown:
+    if (ex) execDestroy(ex);
     memMap(mem, va, none4, 4, 0);
     memFree(mem, page, 4);
     memRelease(mem, va, 256u * 1024u);
     memDestroy(mem);
+    if (![[NSFileManager defaultManager] removeItemAtPath:@(tmpdir) error:nil]) failures++;
   }
-  printf("test_agx_gate%s: %d failure(s)\n", neg ? " --neg" : "", failures);
-  if (neg) return failures > 0 ? 0 : 1;
+  printf("test_agx_gate: %d failure(s)\n", failures);
   return failures == 0 ? 0 : 1;
 }

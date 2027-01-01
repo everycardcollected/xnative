@@ -11,7 +11,7 @@
 
 // A lane-mask move: 32 lanes in one register, 64 in a pair.
 static int isMaskMov(const C *c, const Inst *i) { return i->row->enc == E_SOP1 && !strcmp(i->row->name, c->wave64 ? "s_mov_b64" : "s_mov_b32"); }
-static int doms(const C *c, int a, int b) {
+int rtDoms(const C *c, int a, int b) {
   while (b >= 0 && b != a) {
     if (b == 0) return a == 0;
     b = c->block[b].idom;
@@ -38,16 +38,8 @@ static int instSrcImm(const Inst *i, unsigned code, uint32_t *val) {
   return 0;
 }
 
-static uint32_t bitrev32(uint32_t x) {
-  x = ((x & 0x55555555u) << 1) | ((x >> 1) & 0x55555555u);
-  x = ((x & 0x33333333u) << 2) | ((x >> 2) & 0x33333333u);
-  x = ((x & 0x0f0f0f0fu) << 4) | ((x >> 4) & 0x0f0f0f0fu);
-  x = ((x & 0x00ff00ffu) << 8) | ((x >> 8) & 0x00ff00ffu);
-  return (x << 16) | (x >> 16);
-}
-
 // Follow the leave-arm chain of a block in structure.c's Ramsey order to verify rt_hw_ skips cleanly to target.
-static int blockLeaveTarget(const C *c, int u) {
+int rtLeaveTarget(const C *c, int u) {
   const Block *bu = &c->block[u];
   if (bu->nnext == 1) return bu->next[0];
   if (bu->nnext != 2) return -1;
@@ -61,7 +53,6 @@ static int blockLeaveTarget(const C *c, int u) {
 // The ray's instance mask is in bits 24 to 31 of SGPR s at the loop's test of it (operation k of block u), but the Metal query wants
 // it before the loop. The guest may shift it up only right before the test (s_lshl_b32 s, from, 24): before the loop s holds
 // something else then. Returns the register to read there and in *low whether the mask is its low byte; -1: not known before the loop.
-int rtLeaveTarget(const C *c, int block) { return blockLeaveTarget(c, block); }
 static int maskBeforeLoop(const C *c, const uint8_t *inLoop, unsigned s, int u, uint32_t k, int *low) {
   unsigned from = s;
   *low = 0;
@@ -82,7 +73,7 @@ static int maskBeforeLoop(const C *c, const uint8_t *inLoop, unsigned s, int u, 
 }
 
 // Compute the natural loop body bitmap for a loop header.
-static uint8_t *computeLoopBody(const C *c, int hdr) {
+uint8_t *rtLoopBody(const C *c, int hdr) {
   uint8_t *in = calloc((size_t)c->nblock, 1);
   int *q = malloc((size_t)c->nblock * sizeof *q);
   if (!in || !q) { free(in); free(q); return NULL; }
@@ -165,22 +156,9 @@ static int canReachIn(const C *c, int start, int target, int avoid, const uint8_
   return found;
 }
 
-static inline void vmaskPut(uint64_t m[4], unsigned v) {
-  if (v < 256u) m[v >> 6] |= 1ull << (v & 63u);
-}
 static inline int vmaskHas(const uint64_t m[4], unsigned v) {
   return v < 256u ? (int)((m[v >> 6] >> (v & 63u)) & 1ull) : 0;
 }
-static inline void vmaskSrc9(uint64_t use[4], unsigned code) {
-  if (code >= 256u && code < 512u) vmaskPut(use, code - 256u);
-}
-static inline void vmaskSrc9_64(uint64_t use[4], unsigned code) {
-  if (code >= 256u && code < 512u) {
-    vmaskPut(use, code - 256u);
-    vmaskPut(use, code - 256u + 1u);
-  }
-}
-
 static int bufDwordCount(const char *n) {
   if (strstr(n, "x4") || strstr(n, "xyzw")) return 4;
   if (strstr(n, "x3") || strstr(n, "xyz")) return 3;
@@ -200,7 +178,7 @@ static int has16BitDst(const char *n) {
 
 // Sound, conservative VGPR use/def extraction for all RDNA2 encodings/forms.
 // Returns 1 if recognized, 0 if unknown (callers MUST reject the loop when 0 is returned!).
-static int opVgprUseDef(const Inst *ins, uint64_t use[4], uint64_t def[4]) {
+int rtVgprs(const Inst *ins, uint64_t use[4], uint64_t def[4]) {
   int e = ins->row->enc;
   const char *n = ins->row->name;
   // Pure scalar encodings never read or write VGPRs.
@@ -427,10 +405,6 @@ static int opVgprUseDef(const Inst *ins, uint64_t use[4], uint64_t def[4]) {
   return 0;
 }
 
-int rtVgprs(const Inst *ins, uint64_t use[4], uint64_t def[4]) { return opVgprUseDef(ins, use, def); }
-int rtDoms(const C *c, int a, int b) { return doms(c, a, b); }
-uint8_t *rtLoopBody(const C *c, int hdr) { return computeLoopBody(c, hdr); }
-
 // Compute backward VGPR liveness for all blocks reachable from `root`.
 // Returns 1 on success with `vinRoot` filled with upward-exposed VGPR uses at `root`, 0 on OOM or unknown op.
 static int computeVgprLiveInAt(const C *c, int root, uint64_t vinRoot[4]) {
@@ -457,7 +431,7 @@ static int computeVgprLiveInAt(const C *c, int root, uint64_t vinRoot[4]) {
     if (!reach[b]) continue;
     for (uint32_t k = 0; k < c->block[b].count; k++) {
       uint64_t tu[4] = {0}, td[4] = {0};
-      if (!opVgprUseDef(&c->op[c->block[b].first + k].i, tu, td)) {
+      if (!rtVgprs(&c->op[c->block[b].first + k].i, tu, td)) {
         free(reach); free(vin); free(vuse); free(vdef); return 0;
       }
       for (int w = 0; w < 4; w++) {
@@ -506,7 +480,7 @@ static int findBoxSortEntry(const C *c, int triMergeBlock, unsigned ntypeV, cons
     }
   }
   if (!hasMaskE || !hasCmp4) return -1;
-  int leave = blockLeaveTarget(c, triMergeBlock);
+  int leave = rtLeaveTarget(c, triMergeBlock);
   if (leave < 0) return -1;
   int body = (tm->next[0] == leave) ? tm->next[1] : tm->next[0];
   return (body >= 0 && inLoop[body]) ? body : -1;
@@ -548,13 +522,13 @@ unsigned rtNearLimit(const C *c, const uint8_t *inLoop, int check, int body, int
     for (int u = 0; u < c->nblock && ok; u++)
       for (uint32_t k = 0; inLoop[u] && k < c->block[u].count && ok; k++) {
         uint64_t uv[4] = {0}, dv[4] = {0};
-        ok = opVgprUseDef(&c->op[c->block[u].first + k].i, uv, dv) && !vmaskHas(dv, v);
+        ok = rtVgprs(&c->op[c->block[u].first + k].i, uv, dv) && !vmaskHas(dv, v);
       }
     // In front of the block: only the state may be written, and copies of the lane mask, in which a lane without a hit is off, as in any turn that finds it none.
     for (uint32_t k = 0; k < k0->count && ok; k++) {
       uint64_t uv[4] = {0}, dv[4] = {0};
       const Op *op = &c->op[k0->first + k];
-      ok = rtHarmless(&op->i) && opVgprUseDef(&op->i, uv, dv);
+      ok = rtHarmless(&op->i) && rtVgprs(&op->i, uv, dv);
       for (unsigned r = 0; r < 256u && ok; r++) if (vmaskHas(dv, r) && r != stateV && vmaskHas(liveV, r) && !vmaskHas(freshV, r)) ok = 0;
       for (unsigned r = 0; r <= R_SCC && ok; r++) if (!isMaskMov(c, &op->i) && regHas(&op->def, r) && regHas(liveS, r) && !regHas(freshS, r)) ok = 0;
     }
@@ -567,7 +541,7 @@ unsigned rtNearLimit(const C *c, const uint8_t *inLoop, int check, int body, int
       const char *n = i->row->name;
       const int e = i->row->enc, plain = rtPlain(i);
       uint64_t uv[4] = {0}, dv[4] = {0};
-      if (!rtHarmless(i) || !opVgprUseDef(i, uv, dv) || regHas(&op->def, R_EXEC) || regHas(&op->def, R_EXEC + 1) || vmaskHas(dv, resV) || vmaskHas(dv, resV + 1u)) { ok = 0; break; }
+      if (!rtHarmless(i) || !rtVgprs(i, uv, dv) || regHas(&op->def, R_EXEC) || regHas(&op->def, R_EXEC + 1) || vmaskHas(dv, resV) || vmaskHas(dv, resV + 1u)) { ok = 0; break; }
       const unsigned d = e == E_VOP3 ? instField(i, 0, 8) : instField(i, 17, 8);
       const unsigned s0 = e == E_VOP3 ? instField(i, 32, 9) : instField(i, 0, 9), s1 = e == E_VOP3 ? instField(i, 41, 9) : instField(i, 9, 8) + 256u;
       int isInv = 0, isDist = 0, keeps = 0, goes = 0, yesTo = -1;
@@ -632,8 +606,7 @@ static int rtOnlyHit(C *c, const uint8_t *inLoop, int exitBlock, uint64_t rayV, 
   int row = -1;
   for (int i = 0; p->code && i < (int)(sizeof kOnlyHit / sizeof *kOnlyHit); i++) if (p->words == kOnlyHit[i].words) row = i;
   if (row < 0 || (int)c->usesHwRt >= kOnlyHit[row].loops) return 0;
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
+  uint64_t h = gpuCodeHash(p);
   if (h != kOnlyHit[row].hash) return 0;
   if (c->usesHwRt && (rayV & kOnlyHit[row].walkV)) refuse(c, "rt-native: a ray reads what the row says only the walk reads");
   const unsigned want = kOnlyHit[row].hitV[c->usesHwRt];
@@ -647,7 +620,7 @@ static int rtOnlyHit(C *c, const uint8_t *inLoop, int exitBlock, uint64_t rayV, 
     int h = b;
     while (h > 0 && !(c->block[h].header && rtComesTo(c, b, h))) h = c->block[h].idom;   // the loop around it
     if (h <= 0) { ok = 0; break; }
-    for (int u = 0; u < c->nblock; u++) if (doms(c, h, u) && rtComesTo(c, u, h)) walk[u] = 1;
+    for (int u = 0; u < c->nblock; u++) if (rtDoms(c, h, u) && rtComesTo(c, u, h)) walk[u] = 1;
   }
   for (int changed = 1; ok && changed;) {
     changed = 0;
@@ -662,7 +635,7 @@ static int rtOnlyHit(C *c, const uint8_t *inLoop, int exitBlock, uint64_t rayV, 
       for (int o = (int)b->count - 1; ok && o >= 0; o--) {
         const Op *op = &c->op[b->first + o];
         uint64_t use[4] = {0}, def[4] = {0};
-        if (!opVgprUseDef(&op->i, use, def)) { ok = 0; break; }
+        if (!rtVgprs(&op->i, use, def)) { ok = 0; break; }
         if (walk && walk[u]) use[0] &= ~kOnlyHit[row].walkV;
         for (int w = 0; w < 4; w++) { if (inLoop[u]) wroteV[w] |= def[w]; v[w] = (v[w] & ~def[w]) | use[w]; }
         for (int w = 0; w < 3; w++) { if (inLoop[u]) wroteS.w[w] |= op->def.w[w]; s.w[w] = (s.w[w] & ~op->def.w[w]) | op->use.w[w]; }
@@ -719,7 +692,7 @@ unsigned rtStateMask(const C *c, const uint8_t *inLoop, int guard, int tail, uns
     else return R_COUNT;
   }
   for (int u = 0; u < c->nblock; u++)
-    for (uint32_t k = 0; inLoop[u] && u != guard && doms(c, guard, u) && k < c->block[u].count; k++)
+    for (uint32_t k = 0; inLoop[u] && u != guard && rtDoms(c, guard, u) && k < c->block[u].count; k++)
       if (regHas(&c->op[c->block[u].first + k].def, M) || regHas(&c->op[c->block[u].first + k].def, M + 1u)) return R_COUNT;
   return M;
 }
@@ -776,18 +749,18 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   if (triMergeBlock < 0) return 0;
 
   // Verify Ramsey forward leave-arm chains (strictly increasing RPO, no backedges to header).
-  if (blockLeaveTarget(c, header) != phase2Block || c->block[phase2Block].rpo <= c->block[header].rpo) return 0;
+  if (rtLeaveTarget(c, header) != phase2Block || c->block[phase2Block].rpo <= c->block[header].rpo) return 0;
   {
     int cur = bvhBlock, steps = 0;
     while (cur != triCheckBlock && steps < 8) {
-      int nx = blockLeaveTarget(c, cur);
+      int nx = rtLeaveTarget(c, cur);
       if (nx < 0 || !inLoop[nx] || c->block[nx].rpo <= c->block[cur].rpo) return 0;
       cur = nx;
       steps++;
     }
     if (cur != triCheckBlock) return 0;
   }
-  int phase2Leave = blockLeaveTarget(c, phase2Block);
+  int phase2Leave = rtLeaveTarget(c, phase2Block);
   if (phase2Leave < 0 || !inLoop[phase2Leave] || c->block[phase2Leave].rpo <= c->block[phase2Block].rpo) return 0;
   if (c->block[phase2Block].next[0] != bvhBlock && c->block[phase2Block].next[1] != bvhBlock) return 0;
 
@@ -798,7 +771,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   int dx = mimgAddrVgpr(bvhInst, 6), dy = mimgAddrVgpr(bvhInst, 7), dz = mimgAddrVgpr(bvhInst, 8);
   if (resV + 3u >= 256u || tmaxV < 0 || tmaxV >= 256 || ox < 0 || oy < 0 || oz < 0 || dx < 0 || dy < 0 || dz < 0) return 0;
 
-  // H5: Verify origV[0..2], dirV[0..2], tmaxV all have definitions before the loop header.
+  // The ray origin, direction and maximum distance must be defined before the loop.
   {
     uint64_t preDefV[4] = {0};
     for (uint32_t k = 0; k < c->p->ninit; k++) {
@@ -816,7 +789,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
       const Block *bu = &c->block[u];
       for (uint32_t k = 0; k < bu->count; k++) {
         uint64_t uv[4] = {0}, dv[4] = {0};
-        if (!opVgprUseDef(&c->op[bu->first + k].i, uv, dv)) { preOk = 0; break; }
+        if (!rtVgprs(&c->op[bu->first + k].i, uv, dv)) { preOk = 0; break; }
         for (int w = 0; w < 4; w++) preDefV[w] |= dv[w];
       }
       for (int e = 0; e < bu->nnext; e++) {
@@ -849,7 +822,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   if (curNodeV >= 256u) return 0;
 
   // 5. Find metaW0V (all 4 words), instNodeV, triNodeV in bvhBlock's non-box successor.
-  int metaBlock = (bb->next[0] == blockLeaveTarget(c, bvhBlock)) ? bb->next[1] : bb->next[0];
+  int metaBlock = (bb->next[0] == rtLeaveTarget(c, bvhBlock)) ? bb->next[1] : bb->next[0];
   unsigned metaW0V = 256u, instNodeV = 256u, triNodeV = 256u;
   int hasInstNode = 0, hasTriNode = 0, metaWords = 1;
   if (metaBlock >= 0 && inLoop[metaBlock]) {
@@ -883,7 +856,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   uint32_t maskAt = 0;
   int forceOpaque = 0, forceNonOpaque = 0, rayCull = 0, hasRayCull = 0;
   for (int u = 0; u < c->nblock; u++) {
-    if (!inLoop[u] || !doms(c, instBlock, u) || doms(c, triCheckBlock, u)) continue;
+    if (!inLoop[u] || !rtDoms(c, instBlock, u) || rtDoms(c, triCheckBlock, u)) continue;
     const Block *bu = &c->block[u];
     for (uint32_t k = 0; k < bu->count; k++) {
       const Inst *ins = &c->op[bu->first + k].i;
@@ -973,7 +946,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
     }
   }
 
-  // 8. Extract stateV and savedM from the loop tail / backedge block, and verify loop exits (H5).
+  // Read the state and saved mask at the back edge and check each exit.
   unsigned stateV = 256u, savedM = R_COUNT;
   int stateCmpBlock = -1;
   int tailBlk = phase2Leave;
@@ -1031,7 +1004,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   for (int u = 0; u < c->nblock; u++) {
     if (!inLoop[u]) continue;
     const Block *bu = &c->block[u];
-    if (doms(c, triMergeBlock, u) && u != phase2Leave && u != backBlock) {
+    if (rtDoms(c, triMergeBlock, u) && u != phase2Leave && u != backBlock) {
       for (uint32_t k = 0; k < bu->count; k++) {
         const Inst *ins = &c->op[bu->first + k].i;
         if (ins->row->enc == E_VOP1 && !strcmp(ins->row->name, "v_mov_b32") && instField(ins, 17, 8) == stateV) {
@@ -1040,7 +1013,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
         }
       }
     }
-    if (triBody >= 0 && doms(c, triBody, u) && !doms(c, triMergeBlock, u)) {
+    if (triBody >= 0 && rtDoms(c, triBody, u) && !rtDoms(c, triMergeBlock, u)) {
       for (uint32_t k = 0; k < bu->count; k++) {
         const Inst *ins = &c->op[bu->first + k].i;
         if (ins->row->enc == E_VOP3 && !strcmp(ins->row->name, "v_cndmask_b32") && instField(ins, 0, 8) == stateV) {
@@ -1134,25 +1107,25 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
   if (tlasLoS >= R_SCC || tlasHiS >= R_SCC) return 0;
   if (c->block[header].kind[tlasLoS] == KIND_M || c->block[header].kind[tlasHiS] == KIND_M) return 0;
 
-  // 10. Mark Phase 1/2 blocks skipped on HW RT path, and verify loop-exit edges only come from tail/backBlock.
+  // Check all exits before skipping traversal blocks on the hardware ray path.
   uint8_t *p12 = calloc((size_t)c->nblock, 1);
   if (!p12) return 0;
   for (int u = 0; u < c->nblock; u++) {
     if (!inLoop[u]) continue;
-    if (doms(c, triCheckBlock, u)) continue;
-    if (doms(c, phase2Leave, u)) continue;
+    if (rtDoms(c, triCheckBlock, u)) continue;
+    if (rtDoms(c, phase2Leave, u)) continue;
     for (int e = 0; e < c->block[u].nnext; e++) {
       if (!inLoop[c->block[u].next[e]]) { free(p12); return 0; }
     }
     p12[u] = 1;
   }
 
-  // H5: Walk every forced leave target from every block in phase12Blocks and verify soundness.
+  // Check every forced exit from the blocks skipped by hardware traversal.
   for (int u = 0; u < c->nblock; u++) {
     if (!p12[u]) continue;
     const Block *bu = &c->block[u];
     if (bu->nnext == 0) { free(p12); return 0; }
-    int lt = blockLeaveTarget(c, u);
+    int lt = rtLeaveTarget(c, u);
     if (bu->nnext == 2 && lt >= 0) {
       if (!inLoop[lt] || lt == header) { free(p12); return 0; }
       if (!p12[lt] && lt != phase2Block && lt != triCheckBlock && lt != phase2Leave) { free(p12); return 0; }
@@ -1164,13 +1137,13 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
     }
   }
 
-  // C1: Exact VGPR + SGPR backward liveness verification over the HW-RT-reachable region.
+  // Trace live scalar and vector registers backwards through the blocks that hardware traversal can reach.
   int boxSortEntry = findBoxSortEntry(c, triMergeBlock, ntypeV, inLoop);
   uint8_t *c1Region = calloc((size_t)c->nblock, 1);
   int *rq = malloc((size_t)c->nblock * sizeof *rq);
   if (!c1Region || !rq) { free(c1Region); free(rq); free(p12); return 0; }
   for (int u = 0; u < c->nblock; u++) {
-    if (inLoop[u] && !p12[u] && !(boxSortEntry >= 0 && doms(c, boxSortEntry, u))) c1Region[u] = 1;
+    if (inLoop[u] && !p12[u] && !(boxSortEntry >= 0 && rtDoms(c, boxSortEntry, u))) c1Region[u] = 1;
   }
   {
     int rqh = 0, rqt = 0;
@@ -1183,7 +1156,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
       const Block *bu = &c->block[u];
       for (int e = 0; e < bu->nnext; e++) {
         int nx = bu->next[e];
-        if (nx >= 0 && !inLoop[nx] && !c1Region[nx] && !c->block[nx].header && doms(c, exitBlock, nx)) {
+        if (nx >= 0 && !inLoop[nx] && !c1Region[nx] && !c->block[nx].header && rtDoms(c, exitBlock, nx)) {
           c1Region[nx] = 1;
           rq[rqt++] = nx;
         }
@@ -1199,7 +1172,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
     const Block *bu = &c->block[u];
     for (uint32_t k = 0; k < bu->count; k++) {
       uint64_t uv[4] = {0}, dv[4] = {0};
-      if (!opVgprUseDef(&c->op[bu->first + k].i, uv, dv)) { free(c1Region); free(p12); return 0; }
+      if (!rtVgprs(&c->op[bu->first + k].i, uv, dv)) { free(c1Region); free(p12); return 0; }
       for (int w = 0; w < 4; w++) p12DefV[w] |= dv[w];
       for (int w = 0; w < 3; w++) p12DefS.w[w] |= c->op[bu->first + k].def.w[w];
     }
@@ -1225,7 +1198,7 @@ static int rtAnalyzeLoop64(C *c, int header, const uint8_t *inLoop, RtLoop *out)
       for (int o = (int)bu->count - 1; o >= 0; o--) {
         const Op *op = &c->op[bu->first + o];
         uint64_t uv[4] = {0}, dv[4] = {0};
-        if (!opVgprUseDef(&op->i, uv, dv)) { free(vIn); free(sIn); free(c1Region); free(p12); return 0; }
+        if (!rtVgprs(&op->i, uv, dv)) { free(vIn); free(sIn); free(c1Region); free(p12); return 0; }
         for (int w = 0; w < 4; w++) vl[w] = (vl[w] & ~dv[w]) | uv[w];
         for (int w = 0; w < 3; w++) sl.w[w] = (sl.w[w] & ~op->def.w[w]) | op->use.w[w];
       }
@@ -1368,7 +1341,7 @@ static int rtLaneOp(const C *c, const uint8_t *in, int merge, int u, const Op *o
   const char *n = i->row->name;
   const int e = i->row->enc;
   uint64_t uv[4] = {0}, dv[4] = {0};
-  if (!opVgprUseDef(i, uv, dv)) return 0;
+  if (!rtVgprs(i, uv, dv)) return 0;
   const int writesExec = regHas(&op->def, R_EXEC) || regHas(&op->def, R_EXEC + 1);
   uint8_t to = LT_NUM, scc = LT_NUM;
   int objOnly = 0, widens = 0, origin = u;   // origin: the block whose lanes a set can hold at most
@@ -1440,7 +1413,7 @@ int rtLaneTest(const C *c, int check, int merge, const Regs *from) {
   uint8_t *in = calloc((size_t)c->nblock, 1), *known = calloc((size_t)c->nblock, 1);
   LaneState *at = calloc((size_t)c->nblock, sizeof *at);
   int ok = in && known && at;
-  for (int u = 0; ok && u < c->nblock; u++) in[u] = doms(c, check, u) && !doms(c, merge, u);
+  for (int u = 0; ok && u < c->nblock; u++) in[u] = rtDoms(c, check, u) && !rtDoms(c, merge, u);
   if (ok) {
     known[check] = 1;
     for (unsigned r = 0; r < R_COUNT; r++) { at[check].cls[r] = c->block[check].kind[r] == KIND_M ? LT_SET : LT_NUM; at[check].id[r] = -1; at[check].at[r] = -1; }
@@ -1474,11 +1447,11 @@ int rtLaneTest(const C *c, int check, int merge, const Regs *from) {
 }
 int rtLaneBlock(const C *c) {   // the block being written tests hits lane by lane
   const RtLoop *rt = (const RtLoop *)c->rtLoop;
-  return rt && rt->laneWise && doms(c, rt->triCheckBlock, c->cur) && !doms(c, rt->triMergeBlock, c->cur);
+  return rt && rt->laneWise && rtDoms(c, rt->triCheckBlock, c->cur) && !rtDoms(c, rt->triMergeBlock, c->cur);
 }
 
 static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out) {
-  // M4: R_EXEC must be available as a lane mask at header entry.
+  // The loop header needs the execution mask in lane form.
   if (c->block[header].kind[R_EXEC] == KIND_N) return 0;
 
   // 1. Locate the two image_bvh_intersect_ray blocks: outer TLAS (smaller RPO, non-header) and inner BLAS (header).
@@ -1504,10 +1477,10 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   const Inst *tlasInst = bvhI[swap ? 1 : 0];
   const Inst *blasInst = bvhI[swap ? 0 : 1];
   if (c->block[tlasBlock].header || !c->block[innerHeader].header) return 0;
-  if (!doms(c, header, innerHeader)) return 0;
+  if (!rtDoms(c, header, innerHeader)) return 0;
 
   // 2. Compute inner loop body and verify strict nesting inside inOuter.
-  uint8_t *inInner = computeLoopBody(c, innerHeader);
+  uint8_t *inInner = rtLoopBody(c, innerHeader);
   if (!inInner) return 0;
   uint8_t *outerOnly = calloc((size_t)c->nblock, 1);
   if (!outerOnly) { free(inInner); return 0; }
@@ -1517,9 +1490,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (inInner[tlasBlock]) { free(inInner); free(outerOnly); return 0; }
 
-  // M9: Reject if any loop header in outerOnly (other than `header`) precedes innerHeader or can reach `innerHeader`
-  // inside outerOnly without taking the outer back-edge to `header`.
-  // (Post-inner LDS stack-pop sub-loops are strictly after innerHeader, unreachable on rt_hw_, and wrapped in !rt_hw_.)
+  // Reject another loop in the outer body if it precedes the inner loop or can reach it without going through the outer header.
   for (int u = 0; u < c->nblock; u++) {
     if (outerOnly[u] && u != header && c->block[u].header) {
       if (c->block[u].rpo < c->block[innerHeader].rpo || canReachIn(c, u, innerHeader, header, outerOnly)) {
@@ -1549,15 +1520,15 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
           tgt = eb->next[0];
         }
       }
-      if (tgt < 0 || inOuter[tgt] || doms(c, header, tgt)) { free(inInner); free(outerOnly); return 0; }
+      if (tgt < 0 || inOuter[tgt] || rtDoms(c, header, tgt)) { free(inInner); free(outerOnly); return 0; }
       if (postMerge < 0) postMerge = tgt;
       else if (postMerge != tgt) { free(inInner); free(outerOnly); return 0; }
     }
   }
-  // H2: postMerge must be a merge block strictly outside header (guaranteed on Ramsey frame stack at header exit).
+  // The paths must join outside the loop.
   if (postMerge < 0 || !c->block[postMerge].merge) { free(inInner); free(outerOnly); return 0; }
 
-  // L4: Verify no SGPR (including R_SCC) other than R_EXEC is defined in outer loop and live into postMerge.
+  // Only the execution mask may be written in the loop and still be needed in a scalar register at the join.
   Regs outerDefS = {{0}};
   for (int u = 0; u < c->nblock; u++) {
     if (!inOuter[u]) continue;
@@ -1570,7 +1541,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
       free(inInner); free(outerOnly); return 0;
     }
   }
-  // M3 (exit): Any loop-invariant SGPR live into postMerge must agree in kind with header (or be KIND_BOTH at header).
+  // A scalar value that survives the loop must be available in the form needed at the join.
   for (unsigned r = 0; r < R_SCC; r++) {
     if (r == R_EXEC || r == R_EXEC + 1) continue;
     if (!regHas(&outerDefS, r) && regHas(&c->block[postMerge].in, r)) {
@@ -1588,8 +1559,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     free(inInner); free(outerOnly); return 0;
   }
 
-  // M1 + L5: Resolve orig[0..2] and dir[0..2]: either a pre-loop VGPR (not modified in header, tlasBlock before
-  // tlasInst, or anywhere in inInner), or a loop-invariant pre-loop SGPR copied via `v_mov_b32 v_dst, s_src` in tlasBlock.
+  // Each ray component must come from an unchanged vector register or a copy of an unchanged scalar register.
   unsigned origR[3] = {(unsigned)ox, (unsigned)oy, (unsigned)oz};
   unsigned dirR[3]  = {(unsigned)dx, (unsigned)dy, (unsigned)dz};
   uint8_t origS[3] = {0, 0, 0}, dirS[3] = {0, 0, 0};
@@ -1601,7 +1571,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     const Block *hb0 = &c->block[header];
     for (uint32_t k = 0; k < hb0->count; k++) {
       uint64_t tu[4] = {0}, td[4] = {0};
-      if (!opVgprUseDef(&c->op[hb0->first + k].i, tu, td)) { free(inInner); free(outerOnly); return 0; }
+      if (!rtVgprs(&c->op[hb0->first + k].i, tu, td)) { free(inInner); free(outerOnly); return 0; }
       for (int w = 0; w < 4; w++) defHdr[w] |= td[w];
     }
     const Block *tb0 = &c->block[tlasBlock];
@@ -1616,7 +1586,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
         }
       }
       uint64_t tu[4] = {0}, td[4] = {0};
-      if (!opVgprUseDef(ins, tu, td)) { free(inInner); free(outerOnly); return 0; }
+      if (!rtVgprs(ins, tu, td)) { free(inInner); free(outerOnly); return 0; }
       for (int w = 0; w < 4; w++) defTlasOther[w] |= td[w];
       for (unsigned v = 0; v < 256u; v++) if (vmaskHas(td, v)) tlasMovOk[v] = 0;
     }
@@ -1624,7 +1594,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
       if (!inInner[u]) continue;
       for (uint32_t k = 0; k < c->block[u].count; k++) {
         uint64_t tu[4] = {0}, td[4] = {0};
-        if (!opVgprUseDef(&c->op[c->block[u].first + k].i, tu, td)) { free(inInner); free(outerOnly); return 0; }
+        if (!rtVgprs(&c->op[c->block[u].first + k].i, tu, td)) { free(inInner); free(outerOnly); return 0; }
         for (int w = 0; w < 4; w++) defInner[w] |= td[w];
       }
     }
@@ -1657,7 +1627,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     }
   }
 
-  // M7: Match activeMaskS uniquely by verifying its VGPR operand is a lane bit (`v_lshlrev_b32 v, lane, 1` or `v_bfm`).
+  // Identify the active mask by checking that its vector operand selects the current lane.
   unsigned activeMaskS = R_COUNT, timeoutV = 256u;
   int hasTimeout = 0, activeMatches = 0;
   {
@@ -1700,7 +1670,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     free(inInner); free(outerOnly); return 0;
   }
 
-  // 5. Extract metaW0S and instOffLoS/HiS from the block right after tlasBlock (L3: verify shrDst+1 == 0 before s_lshl_b64).
+  // Check that the upper word of the instance offset is zero before the 64-bit shift.
   if (c->block[tlasBlock].nnext < 1) { free(inInner); free(outerOnly); return 0; }
   int tlasAfter = c->block[tlasBlock].next[0];
   if (tlasAfter < 0 || !outerOnly[tlasAfter]) { free(inInner); free(outerOnly); return 0; }
@@ -1738,12 +1708,12 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (metaW0S >= R_SCC) { free(inInner); free(outerOnly); return 0; }
 
-  // 6. Extract instance mask (M8), rayCull (H3: reject dynamic cull!), forceOpaque/forceNonOpaque from outerOnly blocks.
+  // Read the instance mask and opacity flags and reject a cull mode that varies at run time.
   int maskKind = -1;
   uint32_t maskVal = 0xffu;
   int rayCull = 0, hasRayCull = 0, forceOpaque = 0, forceNonOpaque = 0;
   for (int u = 0; u < c->nblock; u++) {
-    if (!outerOnly[u] || !doms(c, u, innerHeader) || u == header || u == tlasBlock || u == tlasAfter) continue;
+    if (!outerOnly[u] || !rtDoms(c, u, innerHeader) || u == header || u == tlasBlock || u == tlasAfter) continue;
     const Block *bu = &c->block[u];
     uint32_t brevVal[R_SCC] = {0};
     uint8_t brevOk[R_SCC] = {0};
@@ -1757,12 +1727,12 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
         uint32_t iv = 0;
         unsigned dst = instField(ins, 16, 7);
         if (dst < R_SCC && instSrcImm(ins, instField(ins, 0, 8), &iv)) {
-          brevVal[dst] = bitrev32(iv);
+          brevVal[dst] = rev32(iv);
           brevOk[dst] = 1;
         }
       }
       if (maskKind < 0) {
-        // M8: consume s_lshr_b32 metaW0S, 24+k via s_and_b32 / s_bitcmp1_b32
+        // The instance mask test must use the shifted metadata through a bitwise AND or a bit test.
         if (lshrDst < R_SCC) {
           if (ins->row->enc == E_SOP2 && !strcmp(nm, "s_and_b32")) {
             unsigned s0 = instField(ins, 0, 8), s1 = instField(ins, 8, 8);
@@ -1813,8 +1783,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
           }
         }
       }
-      // H3: Track first `v_mul_i32_i24 v_c, s_a, s_b` (c_ * (c_ & 1)) and second `v_mul_i32_i24 v_c, imm, v_c`.
-      // Reject if any v_mul_i32_i24 multiplying a VGPR has a non-immediate or out-of-range source!
+      // The second multiplication of the cull value must use an immediate within range.
       if ((ins->row->enc == E_VOP2 || ins->row->enc == E_VOP3) && !strcmp(nm, "v_mul_i32_i24")) {
         unsigned dst = (ins->row->enc == E_VOP2) ? instField(ins, 17, 8) : instField(ins, 0, 8);
         unsigned s0  = (ins->row->enc == E_VOP2) ? instField(ins, 0, 9)  : instField(ins, 32, 9);
@@ -1852,7 +1821,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (maskKind < 0 || !hasRayCull) { free(inInner); free(outerOnly); return 0; }
 
-  // 7. Extract BLAS candidate operands from innerHeader (M6: verify metaW0V derives from curNodeV + 0x30..0x3c, uniquely).
+  // The metadata must come from a unique load at offset 0x30 through 0x3c in the current node.
   unsigned resV = instField(blasInst, 40, 8);
   int curNodeV = mimgAddrVgpr(blasInst, 0);
   int blasTmaxV = mimgAddrVgpr(blasInst, 1);
@@ -1958,18 +1927,18 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (triMergeBlock < 0) { free(inInner); free(outerOnly); return 0; }
 
-  // H1: Verify the triangle/callback region is single-exit into triMergeBlock (no block escapes region ∪ {triMergeBlock}).
+  // Every path out of the triangle callback must go through the same merge block.
   for (int u = 0; u < c->nblock; u++) {
-    if (!inInner[u] || !doms(c, triCheckBlock, u) || doms(c, triMergeBlock, u)) continue;
+    if (!inInner[u] || !rtDoms(c, triCheckBlock, u) || rtDoms(c, triMergeBlock, u)) continue;
     const Block *bu = &c->block[u];
     for (int e = 0; e < bu->nnext; e++) {
       int nx = bu->next[e];
-      int ok = (nx == triMergeBlock) || (nx >= 0 && inInner[nx] && doms(c, triCheckBlock, nx) && !doms(c, triMergeBlock, nx));
+      int ok = (nx == triMergeBlock) || (nx >= 0 && inInner[nx] && rtDoms(c, triCheckBlock, nx) && !rtDoms(c, triMergeBlock, nx));
       if (!ok) { free(inInner); free(outerOnly); return 0; }
     }
   }
 
-  // 9. Inspect [triCheckBlock .. triMergeBlock): extract flags, tminV, acceptFirstHit/stateV (M5), and SGPR/VGPR uses (M1).
+  // Find the flags, minimum distance, hit state and register uses in the triangle check.
   unsigned flagsV = 256u, flagsS = R_COUNT, tminV = 256u, stateV = 256u;
   int hasFlags = 0, flagsIsSgpr = 0, hasTminV = 0, acceptFirstHit = 0, stateCndCount = 0;
   int bfeBlock = -1;
@@ -1977,7 +1946,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   uint64_t triUseV[4] = {0}, triDefV[4] = {0};
   for (int oi = 0; oi < c->norder; oi++) {
     int u = c->order[oi];
-    if (!inInner[u] || !doms(c, triCheckBlock, u) || doms(c, triMergeBlock, u)) continue;
+    if (!inInner[u] || !rtDoms(c, triCheckBlock, u) || rtDoms(c, triMergeBlock, u)) continue;
     const Block *bu = &c->block[u];
     for (uint32_t k = 0; k < bu->count; k++) {
       const Op *op = &c->op[bu->first + k];
@@ -1985,7 +1954,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
       const char *nm = ins->row->name;
       for (int w = 0; w < 3; w++) triUseS.w[w] |= op->use.w[w];
       uint64_t tu[4] = {0}, td[4] = {0};
-      if (!opVgprUseDef(ins, tu, td)) { free(inInner); free(outerOnly); return 0; }
+      if (!rtVgprs(ins, tu, td)) { free(inInner); free(outerOnly); return 0; }
       for (int w = 0; w < 4; w++) {
         triUseV[w] |= tu[w] & ~triDefV[w];
         triDefV[w] |= td[w];
@@ -2012,11 +1981,11 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (!hasFlags || bfeBlock < 0 || stateCndCount > 1) { free(inInner); free(outerOnly); return 0; }
 
-  // M5: Verify stateV matches the inner loop's termination compare (`v_cmp_ne/eq_u32 3, stateV` or via timeout select).
+  // Check that the inner loop tests this state against 3, possibly after a timeout check.
   {
     int termHasState3 = 0, termReadsStateV = 0;
     for (int u = 0; u < c->nblock; u++) {
-      if (!inInner[u] || (doms(c, triCheckBlock, u) && !doms(c, triMergeBlock, u))) continue;
+      if (!inInner[u] || (rtDoms(c, triCheckBlock, u) && !rtDoms(c, triMergeBlock, u))) continue;
       const Block *bu = &c->block[u];
       unsigned stateAliasV = acceptFirstHit ? stateV : 256u;
       for (uint32_t k = 0; k < bu->count; k++) {
@@ -2047,11 +2016,11 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     if (!acceptFirstHit && termHasState3) { free(inInner); free(outerOnly); return 0; }
   }
 
-  // M10: Verify region only reads flagsS/flagsV via the matched `v_bfe_i32 _, f, 2, 2` and opacity `v_bfe_u32 _, f, 4, 2`.
+  // Only the recognized extracts of the culling and opacity bits may read the flags.
   {
     unsigned fc = flagsIsSgpr ? flagsS : (256u + flagsV);
     for (int u = 0; u < c->nblock; u++) {
-      if (!inInner[u] || !doms(c, triCheckBlock, u) || doms(c, triMergeBlock, u)) continue;
+      if (!inInner[u] || !rtDoms(c, triCheckBlock, u) || rtDoms(c, triMergeBlock, u)) continue;
       const Block *bu = &c->block[u];
       for (uint32_t k = 0; k < bu->count; k++) {
         const Op *op = &c->op[bu->first + k];
@@ -2062,7 +2031,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
           usesF = regHas(&op->use, flagsS);
         } else {
           uint64_t tu[4] = {0}, td[4] = {0};
-          opVgprUseDef(ins, tu, td);
+          rtVgprs(ins, tu, td);
           usesF = vmaskHas(tu, flagsV);
         }
         if (!usesF) continue;
@@ -2104,8 +2073,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   }
   if (flagsIsSgpr && c->block[triCheckBlock].kind[flagsS] == KIND_M) { free(inInner); free(outerOnly); return 0; }
 
-  // M3: For every SGPR in triUseS ∩ triCheckBlock.in (other than R_EXEC and rebuilt SGPRs), require kind[r]
-  // to match across header, innerHeader, triCheckBlock, and triMergeBlock, or be KIND_BOTH at header.
+  // Each scalar input that hardware traversal does not rebuild must have a compatible representation along both paths.
   for (unsigned r = 0; r < R_SCC; r++) {
     if (r == R_EXEC || r == R_EXEC + 1) continue;
     if (needInstNodeS && r == instNodeS) continue;
@@ -2123,10 +2091,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
     }
   }
 
-  // M1 + M2 + L4: Soundness check on ALL skipped Phase 1/2 defs vs:
-  //   (a) SGPRs (including R_SCC) live-in & used in [triCheckBlock .. triMergeBlock)
-  //   (b) VGPRs upward-exposed in [triCheckBlock .. triMergeBlock)
-  //   (c) VGPRs upward-exposed live at postMerge (M2)
+  // Check skipped definitions against registers read before being overwritten in the triangle check or after the join.
   {
     Regs p12DefS = {{0}};
     uint64_t p12DefV[4] = {0}, rebuiltV[4] = {0}, postLiveV[4] = {0};
@@ -2140,11 +2105,11 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
 
     for (int u = 0; u < c->nblock; u++) {
       if (!inOuter[u]) continue;
-      if (inInner[u] && doms(c, triCheckBlock, u) && !doms(c, triMergeBlock, u)) continue;
+      if (inInner[u] && rtDoms(c, triCheckBlock, u) && !rtDoms(c, triMergeBlock, u)) continue;
       for (uint32_t k = 0; k < c->block[u].count; k++) {
         for (int w = 0; w < 3; w++) p12DefS.w[w] |= c->op[c->block[u].first + k].def.w[w];
         uint64_t tu[4] = {0}, td[4] = {0};
-        if (!opVgprUseDef(&c->op[c->block[u].first + k].i, tu, td)) {
+        if (!rtVgprs(&c->op[c->block[u].first + k].i, tu, td)) {
           free(inInner); free(outerOnly); return 0;
         }
         for (int w = 0; w < 4; w++) p12DefV[w] |= td[w];
@@ -2164,7 +2129,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
         free(inInner); free(outerOnly); return 0;
       }
     }
-    // M2: Check upward-exposed VGPR uses reachable from postMerge against skipped-block VGPR defs.
+    // A later vector read must not depend on a skipped write.
     if (!computeVgprLiveInAt(c, postMerge, postLiveV)) {
       free(inInner); free(outerOnly); return 0;
     }
@@ -2183,7 +2148,7 @@ static int rtAnalyzeLoop32(C *c, int header, const uint8_t *inOuter, RtLoop *out
   if (!p12 || !steer) { free(p12); free(steer); free(inInner); free(outerOnly); return 0; }
   for (int u = 0; u < c->nblock; u++) {
     if (!inOuter[u]) continue;
-    if (inInner[u] && doms(c, triCheckBlock, u) && !doms(c, triMergeBlock, u)) continue;
+    if (inInner[u] && rtDoms(c, triCheckBlock, u) && !rtDoms(c, triMergeBlock, u)) continue;
     p12[u] = 1;
   }
   if (!findSteerPath(c, header, innerHeader, outerOnly, steer) ||
@@ -2306,7 +2271,7 @@ static RtDef rtLastDef(const C *c, int b, uint32_t at, unsigned v) {
     if (at >= k->first && at < end) end = at;
     while (end-- > k->first) {
       uint64_t use[4] = {0}, def[4] = {0};
-      if (!opVgprUseDef(&c->op[end].i, use, def)) return (RtDef){0};
+      if (!rtVgprs(&c->op[end].i, use, def)) return (RtDef){0};
       if (def[v >> 6] >> (v & 63u) & 1u) return (RtDef){&c->op[end], b};
     }
     at = ~0u;
@@ -2336,7 +2301,7 @@ static int rtFromBlas(const C *c, int b, uint32_t at, unsigned v, int depth, int
     !(instField(i, 41, 9) >= 256u && rtFromScalar(c, d.b, rtOpAt(c, d.op), instField(i, 41, 9) - 256u));
   if (i->row->enc != E_VOP1 && i->row->enc != E_VOP2 && i->row->enc != E_VOP3) return 0;
   uint64_t use[4] = {0}, def[4] = {0};
-  if (!opVgprUseDef(i, use, def)) return 0;
+  if (!rtVgprs(i, use, def)) return 0;
   for (unsigned r = 0; r < 256u; r++) if ((use[r >> 6] >> (r & 63u) & 1u) && rtFromBlas(c, d.b, rtOpAt(c, d.op), r, depth + 1, budget)) return 1;
   return 0;
 }
@@ -2407,7 +2372,7 @@ static int rtLastLoop(const C *c) {
   if (rtInLoop(c)) return -1;
   int best = -1;
   const int b = rtBlockNow(c);
-  for (int l = 0; l < (int)c->usesHwRt && l < RT_LOOPS; l++) if (doms(c, c->rtHead[l], b) && (best < 0 || doms(c, c->rtHead[best], c->rtHead[l]))) best = l;
+  for (int l = 0; l < (int)c->usesHwRt && l < RT_LOOPS; l++) if (rtDoms(c, c->rtHead[l], b) && (best < 0 || rtDoms(c, c->rtHead[best], c->rtHead[l]))) best = l;
   return best;
 }
 // The question to the hit for the read being written, or NULL: `g_rt_hit(...)`, true when it has put the words into n_.
@@ -2479,7 +2444,7 @@ void rtFreeLoop(RtLoop *rt) {
   rt->steer = NULL;
 }
 
-// M11: Mark all VGPRs, SGPRs, and mask registers directly emitted by rt.c.
+// Mark the vector, scalar and mask registers used directly by the generated traversal code.
 static void rtMarkV(C *c, unsigned v) {
   if (v < 256u) c->usesV[v] = 1;
 }
@@ -2514,7 +2479,7 @@ static const char *rtQuery(C *c, int id) {
 // asking for any triangle first, as if all were solid, is a walk of its own that a refusal makes worthless. Only a matter of speed: the console hands triangles out in no particular order.
 static int rtReadsPicture(const C *c, const uint8_t *in, int from, int merge) {
   for (int u = 0; u < c->nblock; u++) {
-    if ((in && !in[u]) || !doms(c, from, u) || doms(c, merge, u)) continue;
+    if ((in && !in[u]) || !rtDoms(c, from, u) || rtDoms(c, merge, u)) continue;
     for (uint32_t k = 0; k < c->block[u].count; k++) {
       const Inst *i = &c->op[c->block[u].first + k].i;
       if (i->row->enc == E_MIMG && strncmp(i->row->name, "image_bvh", 9)) return 1;
@@ -2534,7 +2499,7 @@ static const char *rtOk(C *c, int id) { return c->rtNative ? tmp(c, " && rt_ok_%
 void rtEmitPreLoop(C *c, const RtLoop *rt) {
   int id = rt->id;
   if (c->rtWords && !(c->rtPlanned[rt->header >> 6 & 63] >> (rt->header & 63) & 1u)) refuse(c, "rt-native: a ray loop rtPlanWords did not see");
-  // M4: Ensure m126/s126 are synchronized before reading m126.
+  // Synchronize both forms of the execution mask before reading the lane mask.
   needKind(c, R_EXEC, KIND_BOTH);
   rtMarkM(c, R_EXEC);
   rtMarkS(c, R_EXEC);
@@ -2553,7 +2518,7 @@ void rtEmitPreLoop(C *c, const RtLoop *rt) {
       ? tmp(c, "0x%xu", rt->maskVal)
       : tmp(c, rt->maskLow ? "(s%u & 0xffu)" : "((s%u >> 24) & 0xffu)", rt->maskVal);
   const char *have = c->rtNative ? "ok" : "hw";
-  // H3: Preserve exact 64-bit rayCull semantics (no unintended dynamic cull fallback on 64-bit).
+  // Keep the exact cull mode for 64-bit addresses.
   int cullMode = rt->is32 ? (rt->hasRayCull ? rt->rayCull : 0) : rt->rayCull;
 
   if (!rt->is32) {
@@ -2703,14 +2668,14 @@ void rtEmitLoopTop(C *c, const RtLoop *rt) {
     if (rt->hasStateM) {
       rtMarkM(c, rt->stateM); rtMarkS(c, rt->stateM);
       textAdd(&c->body, "  m%u = rt_hit_%d_;\n", rt->stateM, id);
-      rtMaskNumber(c, rt->stateM, blockLeaveTarget(c, rt->phase2Block));
+      rtMaskNumber(c, rt->stateM, rtLeaveTarget(c, rt->phase2Block));
     }
     textAdd(&c->body, "  m%u = rt_hit_%d_;%s", rt->triEntryM, id, c->wave64 ? "\n" : "");
     if (!c->wave64) textAdd(&c->body, " s%u = BALLOT(m%u);\n", rt->triEntryM, rt->triEntryM);
     textAdd(&c->body, "  m%u = m126;%s", rt->savedM, c->wave64 ? "\n" : "");
     if (!c->wave64) textAdd(&c->body, " s%u = BALLOT(m%u);\n", rt->savedM, rt->savedM);
     if (c->wave64) rtMaskNumber(c, rt->triEntryM, rt->triCheckBlock);
-    if (c->wave64) rtMaskNumber(c, rt->savedM, blockLeaveTarget(c, rt->phase2Block));
+    if (c->wave64) rtMaskNumber(c, rt->savedM, rtLeaveTarget(c, rt->phase2Block));
     textAdd(&c->body, "}\n");
     return;
   }
@@ -3210,15 +3175,13 @@ void rtQuickPut(C *c, Text *t) {
           "    }\n"
           "  }\n", at);
   if (!c->putDirect) return;
-  // Plain Metal text (SHADER_FORM_TEXT): one function for all the stores. 0123c955 has seven: 0.0436 ms against 0.0457 with each one written out.
+  // The Metal text can share one function across all stores.
   const char *q = c->rtNative ? NULL : strstr(gpucPutQ, "inline void g_putQ(");
   if (q) textAdd(t, "%.*s__attribute__((noinline)) static %s", (int)(q - gpucPutQ), gpucPutQ, q + 7);
   else textAdd(t, "%s", gpucPutQ);
 }
 
-// A store whose format stands in a descriptor in memory. Each one carried a switch over some twenty formats and worked its address out twice (once for the check, once for the store).
-// Now: p is the host address of b.at (0: outside the window, already reported, nothing is written). One channel of 8, 16 or 32 bits with X as first selector, nearly all there are, is
-// written directly; every other format and selector goes to one shared function, the same g_putD as before, with few arguments: that call costs time even where it never runs (a403e76e 0.039 ms saved without it, 0.027 with this one, 0.022 with every argument on its own). Same bits as g_put for all formats, selectors and ranges: test_put_direct.
+// Write a single channel directly when the first selector is X and use the shared format helper for other layouts.
 int rtPutDirect(const C *c) { return (c->rtNative || (c->p->stage == GPU_COMPUTE && (c->p->forms & SHADER_FORM_TEXT))) && !c->readthrough && !c->rawpages; }
 const char gpucPutQ[] =
     "__attribute__((noinline)) static void g_putR(uint fs, uint4 v, ulong at, uint room, uint sf, constant gpuEnv &w) {\n"

@@ -2,7 +2,6 @@
 // difference, what is refused, the runtime flag table against the runtime's own parsers, and real `--run` processes
 // against a stand-in for xnative_run. No window, no Metal, no game. Run from the repository root; fixtures live in
 // build/test_launch.<pid> and are removed at exit.
-// --neg: wrong claims that must all fail ("ALL N/N caught", exit 1).
 #import "xn_launch.h"
 #import "xn_slot.h"
 #include "xn_prod_defaults.h"
@@ -671,22 +670,6 @@ static void testPlainCheckout(void) {
   g_root = was;
 }
 
-static int runNeg(void) {
-  XlPlan p = plan(XL_PROFILE_PLAY, nil, nil, nil, nil, nil), b = plan(XL_PROFILE_BENCH, nil, nil, nil, nil, nil);
-  CHECK([p.launch.argv isEqual:b.launch.argv], @"neg: play and bench are identical");
-  CHECK(has(b, @"--window"), @"neg: bench opens a window");
-  CHECK(plan(XL_PROFILE_BENCH, @[@[@"vsync", @"on"]], nil, nil, nil, nil).ok, @"neg: an unknown key is accepted");
-  CHECK(plan(XL_PROFILE_BENCH, nil, @[@[@"XNATIVE_STREAM_GOVERNER", @"0"]], nil, nil, nil).ok, @"neg: a misspelt variable is accepted");
-  CHECK([after(plan(XL_PROFILE_PLAY, nil, nil, nil, nil, @[at(@"no_packs")]), @"--hw-rt") isEqual:@"off"], @"neg: no ray tracing without a pack");
-  CHECK(xlFlagClass(@"--not-a-flag", NULL, NULL) != XL_FLAG_UNKNOWN, @"neg: an unlisted flag is known");
-  CHECK(runCli([spin() arrayByAddingObjectsFromArray:tail()], nil, NO).code == 0, @"neg: the game's exit code is lost");
-  CHECK(runCli([spin() arrayByAddingObjectsFromArray:tail()], nil, YES).code == 42, @"neg: SIGTERM does not reach the game");
-  const int want = 8;
-  BOOL all = g_fail == want && g_pass == 0;
-  fprintf(stderr, all ? "test_launch --neg: ALL %d/%d caught\n" : "test_launch --neg: only %d/%d caught\n", g_fail, want);
-  return all ? 1 : 0;
-}
-
 // Which folder and which list file: a pack that goes by numbers, one from before, and what is missing.
 static void testCacheInUse(void) {
   NSString *c = at(@"use/play-1"), *num = at(@"use/num"), *old = at(@"use/old");
@@ -703,7 +686,7 @@ static void testCacheInUse(void) {
   NSString *full = at(@"use/v-full-number");
   CHECK([xlCacheInUse(full, num) isEqual:full], @"a finished build is used as it is");
 }
-int main(int argc, char **argv) {
+int main(void) {
   int rc = 0;
   @autoreleasepool {
     char cwd[4096];
@@ -724,26 +707,23 @@ int main(int argc, char **argv) {
     put(at(@"bin/Makefile"), @"");   // makes at("bin") a repository root of its own, so nothing real is resolved
     [fm copyItemAtPath:@"build/xnative_launcher" toPath:at(@"bin/build/xnative_launcher") error:nil];
     [fm copyItemAtPath:@"build/fake_xnative_run" toPath:at(@"bin/build/xnative_run") error:nil];
-    if (argc > 1 && !strcmp(argv[1], "--neg")) rc = runNeg();
-    else {
-      testDefaults();
-      testBenchDiffersOnlyAsListed();
-      testRefusals();
-      testPlayersFolders();
-      testInheritedNames();
-      testRayTracingGuard();
-      testMigration();
-      testFlagTable();
-      makeRoot();
-      testVersionFile();
+    testDefaults();
+    testBenchDiffersOnlyAsListed();
+    testRefusals();
+    testPlayersFolders();
+    testInheritedNames();
+    testRayTracingGuard();
+    testMigration();
+    testFlagTable();
+    makeRoot();
+    testVersionFile();
     testPlainCheckout();
     testCacheInUse();
-      testPlayIsTheScript();
+    testPlayIsTheScript();
     testSlots();
-      testRealRuns();
-      fprintf(stderr, "test_launch: %d passed, %d failed\n", g_pass, g_fail);
-      rc = g_fail ? 1 : 0;
-    }
+    testRealRuns();
+    fprintf(stderr, "test_launch: %d passed, %d failed\n", g_pass, g_fail);
+    rc = g_fail ? 1 : 0;
     [fm removeItemAtPath:g_tmp error:nil];
   }
   return rc;

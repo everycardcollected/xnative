@@ -280,7 +280,7 @@ static int scalarLoad(C *c) {
   unsigned count = x ? (unsigned)atoi(x + 1) : 1, base = F_(0, 6) * 2, dst = F_(6, 7), so = instField(&c->now->i, 57, 7);
   int32_t off = (int32_t)(instField(&c->now->i, 32, 21) << 11) >> 11;
   if (count > 16) refuse(c, "scalar load count %u", count);
-  rxPDest(c, dst);  // MC2-RT-GPU POISON-COMPARE: the scalar load's first SGPR (its read sites' words follow in order)
+  rxPDest(c, dst);  // Record the first destination register for the pending scalar checks.
   c->usesMemory = 1;
   int coh = (F_(16, 1) || F_(14, 1)) ? 1 : 0;
   if (coh) { c->shared = 1; c->fencePending |= 2; }
@@ -294,8 +294,8 @@ static int scalarLoad(C *c) {
       rpMark(c, 0, tmp(c, "g_dot(%s.d, (%s + %uu) & ~3u, 0u)", bd, s, (unsigned)off), tmp(c, "%s.base + ulong((%s + %uu) & ~3u)", bd, s, (unsigned)off), tmp(c, "%uu", count * 4u), 'r');
       const char *sfx = coh ? "_coh_h" : (unif ? (so == R_NULL ? "_hu" : "_hu_dyn") : "_h");
       const char *rxd = tmp(c, "%s.d", bd), *rxo = tmp(c, "((%s + %uu) & ~3u)", s, (unsigned)off), *rxa = tmp(c, "(%s.base + ulong(%s))", bd, rxo);
-      c->rxDescName = bd;  // (v-c)
-      if (count == 1 && c->readthrough) {  // MC2-RT-GPU: the dword, read through, then the register
+      c->rxDescName = bd;
+      if (count == 1 && c->readthrough) {  // Check the loaded word before writing the register.
         emit(c, "{ uint _x0 = g_sbuf1%s(%s, (%s + %uu) & ~3u, %s);", sfx, bd, s, (unsigned)off, window);
         rxSb(c, rxd, rxo, 1u, rxa, "_x0");
         wrN(c, dst, "_x0");
@@ -338,7 +338,7 @@ static int scalarLoad(C *c) {
     const char *rxd = tmp(c, "uint4(%s, %s, %s, %s)", d[0], d[1], d[2], d[3]), *rxo = tmp(c, "((%s + %uu) & ~3u)", s, (unsigned)off);
     c->rxDescName = NULL;
     const char *rxa = tmp(c, "(as_type<ulong>(uint2(%s, %s & 0xffffu)) + ulong(%s))", d[0], d[1], rxo);
-    if (count == 1 && c->readthrough) {  // MC2-RT-GPU
+    if (count == 1 && c->readthrough) {
       emit(c, "{ uint _x0 = g_sbuf1%s(uint4(%s, %s, %s, %s), (%s + %uu) & ~3u, %s);", sfx, d[0], d[1], d[2], d[3], s, (unsigned)off, window);
       rxSb(c, rxd, rxo, 1u, rxa, "_x0");
       wrN(c, dst, "_x0");
@@ -381,7 +381,7 @@ static int scalarLoad(C *c) {
     rpMark(c, 0, NULL, tmp(c, "(%s.base + ulong(%s) + ulong(long(%d))) & ~3ul", wb, s, off), tmp(c, "%uu", count * 4u), 'r');
     const char *sfx = coh ? "_coh_h" : (unif ? ((so == R_NULL && off >= 0 && off < 65536 && (off & 3) == 0) ? "_hu" : "_hu_dyn") : "_h");
     const char *rxa = tmp(c, "((%s.base + ulong(%s) + ulong(long(%d))) & ~3ul)", wb, s, off);
-    if (count == 1 && c->readthrough) {  // MC2-RT-GPU
+    if (count == 1 && c->readthrough) {
       emit(c, "{ uint _x0 = g_sload1%s(%s, ulong(%s) + ulong(long(%d)), %s);", sfx, wb, s, off, window);
       rxV(c, 0, rxa, "4u", 1u, "~0u", "_x0");
       wrN(c, dst, "_x0");
@@ -426,7 +426,7 @@ static int scalarLoad(C *c) {
   if (desc32) c->usesDesc32Smem = 1;
   const char *sfx = coh ? "_coh" : (desc32 ? "_d32u" : (unif ? "_u" : ""));
   const char *rxa = tmp(c, "((%s + ulong(%s) + ulong(long(%d))) & ~3ul)", add64(c, lo, hi_r), s, off);
-  if (count == 1 && c->readthrough) {  // MC2-RT-GPU
+  if (count == 1 && c->readthrough) {
     emit(c, "{ uint _x0 = g_sload1%s((%s + ulong(%s) + ulong(long(%d))) & ~3ul, %s);", sfx, add64(c, lo, hi_r), s, off, window);
     rxV(c, 0, rxa, "4u", 1u, "~0u", "_x0");
     wrN(c, dst, "_x0");
@@ -484,7 +484,7 @@ static int buffer(C *c, int typed) {
   const Inst *i = &c->now->i;
   const char *n = NAME(c), *rest = strchr(n, '_') + 1;
   unsigned offen = F_(12, 1), idxen = F_(13, 1), glc = F_(14, 1), dlc = F_(15, 1), vaddr = instField(i, 32, 8), v = instField(i, 40, 8), rs = instField(i, 48, 5) * 4, so = instField(i, 56, 8), tfe = instField(i, 55, 1);
-  rxPDest(c, v);  // MC2-RT-GPU POISON-COMPARE: the load's destination (its read sites' words follow in order)
+  rxPDest(c, v);  // The pending checks follow the destination registers in order.
   if (tfe) refuse(c, "TFE");
   if (!typed && F_(16, 1)) refuse(c, "a load to group memory");
   const char *s = src(c, so);
@@ -493,8 +493,8 @@ static int buffer(C *c, int typed) {
   c->usesMemory = 1;
   int coh = (dlc || glc) ? 1 : 0;
   if (coh) { c->shared = 1; c->fencePending |= 2; }
-  c->rxDesc = bd ? tmp(c, "%s.d", bd) : "d";  // MC2-RT-GPU counting form: the descriptor of this site
-  c->rxDescName = bd;                          // (v-c): its hoisted name, if any
+  c->rxDesc = bd ? tmp(c, "%s.d", bd) : "d";  // Keep the descriptor for the read count.
+  c->rxDescName = bd;                          // Use the shared descriptor name when available.
   unsigned st_n, st_row; int st_put;
   const char *st = statedType(c, rs, typed, rest, (int)idxen, (int)offen, so == R_NULL || so == 128u, F_(0, 12), strncmp(rest, "atomic_", 7) ? coh : (int)dlc, &st_n, &st_row, &st_put);
   if (st) {   // stated.h: one comparison, one access
@@ -625,7 +625,7 @@ static int buffer(C *c, int typed) {
     for (unsigned k = 0; k < 4; k++) d[k] = rdN(c, rs + k);
     emitLane(c, "{ uint4 d = uint4(%s, %s, %s, %s); Buf b = g_buf(d, %s, %s, %s, LANE, %s);", d[0], d[1], d[2], d[3], index, off, s, window);
   }
-  if (c->rawpages) {  // MC2-RAWPAGES: the element at b.at (b.room == 0: no access); span covers the dwords' steps
+  if (c->rawpages) {  // Include the stride between words and skip elements with no bytes in range.
     char rk = 0; const char *span = "16u";
     if (strstr(rest, "load_format")) rk = 'r';
     else if (strstr(rest, "store_format")) rk = 'w';
@@ -694,7 +694,7 @@ static int buffer(C *c, int typed) {
   } else if (!strncmp(rest, "load_dword", 10)) {
     unsigned dw = dwords(rest);
     const char *sfx = coh ? (bd ? "_coh_h" : "_coh") : (bd ? "_h" : "");
-    if (c->readthrough && dw >= 2 && dw <= 4) {  // MC2-RT-GPU: the vector, then its read-through call, then the scalars
+    if (c->readthrough && dw >= 2 && dw <= 4) {  // Check the loaded vector before splitting it into words.
       static const char *const ty[5] = {"", "", "uint2", "uint3", "uint4"};
       emitLane(c, "%s rv_ = g_load_x%u%s(b, %s);", ty[dw], dw, sfx, window);
       rxV(c, 1, "b.at", "b.step", dw, "b.room", "rv_");
@@ -739,7 +739,7 @@ static int global(C *c) {
   const Inst *i = &c->now->i;
   const char *n = NAME(c), *rest = n + 7;
   unsigned a = instField(i, 32, 8), v = instField(i, 40, 8), sa = instField(i, 48, 7), dst = instField(i, 56, 8), glc = F_(16, 1);
-  rxPDest(c, dst);  // MC2-RT-GPU POISON-COMPARE
+  rxPDest(c, dst);
   int off = (int)(F_(0, 12) << 20) >> 20;
   if (F_(13, 1)) refuse(c, "a load to group memory");
   c->usesMemory = 1;
@@ -772,7 +772,7 @@ static int global(C *c) {
     else
       emitLane(c, "{ ulong t = %s + ulong(long(%d));", at, off);
   }
-  if (c->rawpages) {  // MC2-RAWPAGES: the guest VA is t, or wb.base + o_ for a hoisted window base
+  if (c->rawpages) {  // Use the window base plus the offset for a hoisted address.
     char rk = 0; const char *span = "4u";
     if (!strncmp(rest, "load_dword", 10)) { rk = 'r'; span = tmp(c, "%uu", 4u * dwords(rest)); }
     else if (!strncmp(rest, "store_dword", 11)) { rk = 'w'; span = tmp(c, "%uu", 4u * dwords(rest)); }
@@ -785,7 +785,7 @@ static int global(C *c) {
   }
   if (!strncmp(rest, "load_dword", 10)) {
     unsigned dw = dwords(rest);
-    const char *gva = wb ? tmp(c, "(%s.base + o_)", wb) : "t";  // MC2-RT-GPU: the guest VA of the access
+    const char *gva = wb ? tmp(c, "(%s.base + o_)", wb) : "t";
     // native: the words of a hit's nodes come from the query, not from the guest's empty structure
     // one word, a plain read: from the hit, or the look-up and the guest's memory in one function that returns the word (no address of a variable of the shader)
     if (rtWord) {
@@ -858,7 +858,7 @@ static int global(C *c) {
   }
   else if ((!strcmp(rest, "load_ubyte") || !strcmp(rest, "load_sbyte") || !strcmp(rest, "load_ushort") || !strcmp(rest, "load_sshort")) && readsCode(c)) { // table embedded in shader code
     int wide = strstr(rest, "short") != NULL, sgn = rest[5] == 's';
-    if (c->readthrough) {  // MC2-RT-GPU: the word, read through, then the same extraction
+    if (c->readthrough) {  // Check the loaded word before extracting the result.
       emitLane(c, "uint cw_ = %s;", wb ? tmp(c, "%s(%s, o_, %s)", coh ? "g_word_coh_wb" : "g_word_wb", wb, window) : tmp(c, "%s(t, %s)", coh ? "g_word_coh" : "g_word", window));
       rxV(c, 1, wb ? tmp(c, "(%s.base + o_)", wb) : "t", "4u", 1u, "~0u", "cw_");
       const char *xa = tmp(c, "(cw_ >> (8u * uint(%s & %uul)))", wb ? tmp(c, "(%s.base + o_)", wb) : "t", wide ? 2u : 3u);

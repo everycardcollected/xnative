@@ -36,7 +36,6 @@ struct cpu_ctx {
     _Atomic uint64_t dispatches;     /* per-context jcache misses, folded on destroy/stats */
     struct cpu_ctx *next;
     uint8_t *shadow_mem;
-    bool plain;
     cpu_error err;
     /* fault_core: by-hand fault counts toward scalar-stub promotion, SCALAR_SETS x SCALAR_WAYS set associative on the
      * host site (direct mapped, two hot sites of one loop could reset each other for ever).
@@ -142,7 +141,7 @@ typedef struct comp {
     uint64_t fn_lo, fn_hi; bool fn_known;
     bool frame_private;
     /* per-insn emission state */
-    const x86_insn *cur; uint32_t cur_idx;
+    const x86_insn *cur;
     uint8_t live; uint16_t hi_live;
     fkind fk; bool pf_bit;
     uint16_t known; uint64_t kval[16];

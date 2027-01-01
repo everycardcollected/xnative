@@ -44,7 +44,7 @@ static void later(UpEnv *u, uint32_t q, int indirect) {
 static void early(uint32_t q, int queued, int shown) {
   UpEnv u;
   const ExecHandle t = start(&u, shown);
-  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 16384};
+  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 65536};
   if (queued) execGate(u.e, 1);
   const uint32_t at = up_nlog(&u);
   execConvertMaintEarlyRo(u.e, &j, 1);
@@ -63,7 +63,7 @@ static void early(uint32_t q, int queued, int shown) {
 static int early_untold(void) {
   UpEnv u;
   const ExecHandle t = start(&u, 1);
-  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 16384};
+  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 65536};
   execGate(u.e, 1);
   const uint32_t at = up_nlog(&u);
   execConvertMaintEarlyRo(u.e, &j, 1);
@@ -80,7 +80,7 @@ static int early_untold(void) {
 static void indirect(uint32_t q, int queued) {
   UpEnv u;
   const ExecHandle t = start(&u, 1);
-  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 16384};
+  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 65536};
   if (queued) execGate(u.e, 1);
   const uint32_t at = up_nlog(&u);
   execConvertMaintUpload(u.e, &j, 1);
@@ -98,7 +98,7 @@ static void indirect(uint32_t q, int queued) {
 static void edit(int first) {
   UpEnv u;
   const ExecHandle t = start(&u, 1);
-  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 16384};
+  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 65536};
   static TqMapStream m;
   init_tq_map_stream(&m, MOCK_FRESH_BASE + 5 * MEM_PAGE, 9, 0, 0);
   uint32_t hu = 9, he = 9, hl = 9; uint64_t up = 0, ed = 0, w[EXEC_HW_QUEUES] = {0};
@@ -128,7 +128,7 @@ static uint32_t fenced(void) {
   later(&u, 1, 0);
   uint32_t ahead = 0;
   for (uint32_t k = 0; k < 2; k++) {
-    const ExecConvert j = {.texture = t, .va = FROM + 0x20000 * k, .bytes = 16384};
+    const ExecConvert j = {.texture = t, .va = FROM + 0x20000 * k, .bytes = 65536};
     uint32_t hu = 9, hl = 9; uint64_t w[EXEC_HW_QUEUES] = {0};
     uint32_t at = up_nlog(&u);
     execConvertMaintUpload(u.e, &j, 1);
@@ -149,7 +149,6 @@ static uint32_t fenced(void) {
   return ahead;
 }
 static void cases(int which) {
-  setenv("XNATIVE_UP_HW2", "1", 1); setenv("XNATIVE_UP_HW2_MIN_BYTES", "0", 1);
   for (uint32_t q = 0; q < 2; q++) for (int queued = 0; queued < 2; queued++) {
     if (which & EARLY) { early(q, queued, 0); early(q, queued, 1); }
     if (which & INDIRECT) indirect(q, queued);

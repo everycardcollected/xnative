@@ -24,9 +24,8 @@ pub const XN_COH_TOUCH_META_FAULT: i32 = 1;
 pub const XN_COH_TOUCH_WAIT_TURN: i32 = 2;
 pub const XN_COH_TOUCH_DONE: i32 = 3;
 pub const XN_COH_TOUCH_READBACK: i32 = 5;
-/// SharedLinear holders need only order, no job: wait for their producers (*out_ticket = 1: for their readers in flight
-/// too, because a write goes over their bytes), then `xn_coh_touch_shared_done`, then retry.
-pub const XN_COH_TOUCH_SHARED_WAIT: i32 = 7;   // *out_ticket = the generation to drop and wait for, then retry
+/// Wait for producers and, when `out_ticket` is 1, readers before retrying.
+pub const XN_COH_TOUCH_SHARED_WAIT: i32 = 7;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
@@ -160,7 +159,6 @@ pub struct XnCohDematSweepCand {
 pub const XN_COH_DEMAT_ROWLESS: u8 = 1;
 pub const XN_COH_DEMAT_ALLOW_WRITTEN: u8 = 2;
 pub const XN_COH_DEMAT_REQUIRE_IDLE: u8 = 4;
-pub const XN_COH_DEMAT_ALLOW_UAV_ROWS: u8 = 8;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
@@ -356,7 +354,6 @@ fn c_to_changes(slice_c: &[XnCohChange]) -> Vec<CohChange> {
 fn when_from_u8(w: u8) -> SettleWhen {
     match w {
         0 => SettleWhen::Sync,
-        1 => SettleWhen::End,
         _ => SettleWhen::Map,
     }
 }
@@ -499,12 +496,12 @@ pub extern "C" fn xn_coh_jobs_free(list: *mut XnCohJobList) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn xn_coh_set_explicit_write(ra: *mut XnRa, enable: u8) {
+pub extern "C" fn xn_coh_set_explicit_write(ra: *mut XnRa, _enable: u8) {
     if ra.is_null() {
         return;
     }
-    let mut g = unsafe { &*ra }.coh.lock().unwrap_or_else(|e| e.into_inner());
-    g.set_explicit_write(enable != 0);
+    // Write tracking is always on, but device setup still takes this lock under the texture lock.
+    drop(unsafe { &*ra }.coh.lock().unwrap_or_else(|e| e.into_inner()));
 }
 
 /// The `n` values at `at`; none if `at` is null.
@@ -821,16 +818,12 @@ pub extern "C" fn xn_coh_handed_done(ra: *mut XnRa) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn xn_coh_ended_check(ra: *mut XnRa, ticket: u64, has_rest: u8) -> i32 {
+pub extern "C" fn xn_coh_ended_check(ra: *mut XnRa, ticket: u64) -> i32 {
     if ra.is_null() {
         return -1;
     }
     let mut g = unsafe { &*ra }.coh.lock().unwrap_or_else(|e| e.into_inner());
-    match g.ended_check(ticket, has_rest != 0) {
-        Err(()) => -1,
-        Ok(false) => 0,
-        Ok(true) => 1,
-    }
+    if g.ended_check(ticket).is_ok() { 0 } else { -1 }
 }
 
 #[unsafe(no_mangle)]
@@ -902,7 +895,6 @@ pub extern "C" fn xn_coh_touch_begin_ex(
     fva: u64,
     fbytes: u32,
     allow_by_hand: u8,
-    has_wait_ticket: u8,
     coalesce: u8,
     page_bytes: *const u8,
     out_ticket: *mut u64,
@@ -934,7 +926,6 @@ pub extern "C" fn xn_coh_touch_begin_ex(
             fva,
             fbytes,
             allow_by_hand != 0,
-            has_wait_ticket != 0,
             coalesce != 0,
             None,
             full_page,
@@ -1064,10 +1055,7 @@ pub extern "C" fn xn_coh_stor_handle(ra: *const XnRa, stor_id: u32) -> u32 {
     g.stor_handles(StorId(stor_id)).map(|(h, _)| h).unwrap_or(0)
 }
 
-/// A finished GPU write of a SharedLinear texture (Coherence::gpu_wrote_done_sl_ex). 1: handled, no job and no
-/// protection. 0: not SharedLinear, the caller marks it as usual. With direct reads off the marks that settle its
-/// `Gpu` parts back to `Both` go to `out_mk` (memMark under the texture lock); it may be null only when direct reads are
-/// on.
+/// Returns 1 for a completed SharedLinear write and 0 when the caller must mark it as usual.
 #[unsafe(no_mangle)]
 pub extern "C" fn xn_coh_gpu_wrote_done_sl(
     ra: *mut XnRa,
@@ -1935,7 +1923,6 @@ fn demat_flags_for_kind(
     gfx: &crate::core::ra::ResourceAuthority,
     tids: &[u32],
     kind: DematKind,
-    writable: bool,
     allow_with_rows: bool,
 ) -> Option<u8> {
     // Without live or releasing rows no GPU patch is needed. RTV/DSV `target_pins` don't matter: resource, handle and
@@ -1959,7 +1946,6 @@ fn demat_flags_for_kind(
     if gfx.has_live_uav_or_releasing_for_tags(tids) {
         return None;
     }
-    let _ = writable;
     match kind {
         DematKind::UnmappedRo => Some(XN_COH_DEMAT_REQUIRE_IDLE),
         DematKind::UnmappedWr => Some(XN_COH_DEMAT_ALLOW_WRITTEN | XN_COH_DEMAT_REQUIRE_IDLE),
@@ -1967,7 +1953,8 @@ fn demat_flags_for_kind(
     }
 }
 
-fn demat_check_cand_inner(ra: *mut XnRa, stor_id: u32, out_flags: *mut u8) -> u32 {
+#[unsafe(no_mangle)]
+pub extern "C" fn xn_coh_demat_check_cand_ex(ra: *mut XnRa, stor_id: u32, out_flags: *mut u8) -> u32 {
     if !out_flags.is_null() {
         unsafe { *out_flags = XN_COH_DEMAT_ROWLESS };
     }
@@ -1980,27 +1967,17 @@ fn demat_check_cand_inner(ra: *mut XnRa, stor_id: u32, out_flags: *mut u8) -> u3
     let Some((handle, kind)) = coh.demat_check_cand_kind(StorId(stor_id)) else {
         return 0;
     };
-    let writable = coh.stor_is_writable(StorId(stor_id));
     let Some(tids) = coh.stor_tex_ids(StorId(stor_id)) else {
         return 0;
     };
     let gfx = r.gfx.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(flags) = demat_flags_for_kind(&gfx, tids, kind, writable, false) else {
+    let Some(flags) = demat_flags_for_kind(&gfx, tids, kind, false) else {
         return 0;
     };
     if !out_flags.is_null() {
         unsafe { *out_flags = flags };
     }
     handle
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn xn_coh_demat_check_cand_ex(
-    ra: *mut XnRa,
-    stor_id: u32,
-    out_flags: *mut u8,
-) -> u32 {
-    demat_check_cand_inner(ra, stor_id, out_flags)
 }
 
 #[unsafe(no_mangle)]
@@ -2022,9 +1999,8 @@ pub extern "C" fn xn_coh_demat_sweep_cands(
         coh.demat_sweep_cands(grace_sweeps as u64)
             .into_iter()
             .filter_map(|(sid, handle, kind)| {
-                let writable = coh.stor_is_writable(sid);
                 let tids = coh.stor_tex_ids(sid)?;
-                let flags = demat_flags_for_kind(&gfx, tids, kind, writable, true)?;
+                let flags = demat_flags_for_kind(&gfx, tids, kind, true)?;
                 Some(XnCohDematSweepCand {
                     stor_id: sid.0,
                     handle,

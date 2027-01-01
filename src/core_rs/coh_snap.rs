@@ -59,6 +59,10 @@ impl Hasher for FastHasher {
         }
     }
     #[inline]
+    fn write_u8(&mut self, i: u8) { self.write_u32(u32::from(i)); }
+    #[inline]
+    fn write_u16(&mut self, i: u16) { self.write_u32(u32::from(i)); }
+    #[inline]
     fn write_u32(&mut self, i: u32) {
         self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
     }

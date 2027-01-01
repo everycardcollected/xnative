@@ -1,60 +1,13 @@
 // The table of descriptor rows: one row per (surface, view content), with atomic side tables for reads without a lock.
 // Generations grow and are never zero. A row is used again only after `exec_row_freed`.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::core::coh_snap::FastMap;
 use crate::core::ids::{next_nonzero_gen, RowId, TexId};
 
-#[derive(Default, Clone)]
-struct RowFastBuildHasher;
-
-struct RowFastHasher {
-    state: u64,
-}
-
-impl BuildHasher for RowFastBuildHasher {
-    type Hasher = RowFastHasher;
-    #[inline]
-    fn build_hasher(&self) -> Self::Hasher {
-        RowFastHasher { state: 0 }
-    }
-}
-
-impl Hasher for RowFastHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.state
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.state =
-                (self.state.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517cc1b727220a95);
-        }
-    }
-    #[inline]
-    fn write_u8(&mut self, i: u8) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u16(&mut self, i: u16) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.state = (self.state.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        let x = i ^ (i >> 16);
-        self.state = (self.state.rotate_left(5) ^ x).wrapping_mul(0x517cc1b727220a95);
-    }
-}
-
-type RowInternMap = HashMap<RowViewKey, RowId, RowFastBuildHasher>;
+type RowInternMap = FastMap<RowViewKey, RowId>;
 
 /// What makes a shader-visible view row unique: surface, format, view type, mip and slice range, stencil, UAV, and words
 /// 1 and 3 of the T# (component swizzle included).
@@ -503,6 +456,7 @@ impl RowTable {
     }
 
     /// One more descriptor copy refers to the row.
+    #[cfg(test)]
     pub fn add_ref(&mut self, row: RowId, expected_gen: u32) -> bool {
         let cur_frame = self.lf_current_frame.load(Ordering::Acquire);
         let cur_census = self.lf_exact_census_seq.load(Ordering::Acquire);

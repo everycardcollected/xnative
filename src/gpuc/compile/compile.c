@@ -113,7 +113,7 @@ void emitDual(C *c, const char *f, ...) {
   textAdd(&c->body, "\n");
 }
 void emitLane(C *c, const char *f, ...) {
-  const char *e = execMask(c);
+  const char *e = rdM(c, R_EXEC);
   va_list w;
   va_start(w, f), noteWrites(c, f, w), va_end(w);
   if (c->pass != PASS_TEXT) return;
@@ -270,8 +270,7 @@ static int reduction(C *c, const Block *b, uint32_t k) {
   unsigned y = instField(p, 0, 8);
   if (instField(q, 17, 8) != x || !((instField(q, 0, 9) == 256 + y && instField(q, 9, 8) == x) || (instField(q, 0, 9) == 256 + x && instField(q, 9, 8) == y))) return 0;
   if (is_vs) {
-    // R86-69 (Bug 3B): 1-lane vertex wave reduction identity (WaveActiveOp(x) == x).
-    // Only the matched 6-op ladder is folded & skipped; any unmatched vertex cross-lane op stays refused.
+    // A reduction over the vertex shader's single lane returns its input.
     c->redReg = x;
     c->redFrom = b->first + k;
     if (c->pass == PASS_TEXT) {
@@ -291,8 +290,6 @@ static int reduction(C *c, const Block *b, uint32_t k) {
   else emit(c, "uint red%d_ = as_type<uint>(%s(as_type<%s>(%s)));", c->redLabel, REDUCE[r][1], REDUCE[r][2], v);
   return 0;
 }
-static unsigned memWriteDwords(const Inst *i);
-unsigned gpucMemWriteDwords(const Inst *i) { return memWriteDwords(i); }
 static void invalidateVFloat(C *c, const Op *op) {
   const Inst *i = &op->i;
   int e = i->row->enc;
@@ -327,7 +324,7 @@ static void invalidateVFloat(C *c, const Op *op) {
     unsigned vd = instField(i, 18, 8);
     if (vd < 256) c->vfb[vd] = 255, c->vfnz[vd] = 0;
   } else if (e == E_MUBUF || e == E_MTBUF || e == E_FLAT || e == E_FLAT_GLBL || e == E_FLAT_SCRATCH || e == E_MIMG || e == E_DS) {
-    unsigned nw = memWriteDwords(i);
+    unsigned nw = gpucMemWriteDwords(i);
     unsigned vd = (e == E_MUBUF || e == E_MTBUF || e == E_MIMG) ? instField(i, 40, 8) : instField(i, 56, 8);
     for (unsigned j = 0; j < nw && vd + j < 256; j++) c->vfb[vd + j] = 255, c->vfnz[vd + j] = 0;
   }
@@ -464,7 +461,7 @@ void lowerBlock(C *c, int n) {
         (c->kind[R_EXEC] != KIND_M || regHas(&c->now->def, R_EXEC) ||
          (c->wave64 && regHas(&c->now->def, R_EXEC + 1))))
       c->execTrue = 0;
-    if (c->rxPn) rxPBefore(c);  // MC2-RT-GPU POISON-COMPARE: close the open cluster unless c->now leaves it alone
+    if (c->rxPn) rxPBefore(c);  // Finish pending checks if the next instruction may change their inputs.
     if (reduction(c, b, k)) { freeScratch(c); k += 5; continue; }
     if (!isBranch(&c->now->i)) {
       // tg64: coalesce 2..4 consecutive v_readfirstlane_b32 or same-lane v_readlane_b32 into 1 barrier.
@@ -486,7 +483,7 @@ void lowerBlock(C *c, int n) {
           }
           if (cnt >= 2) {
             c->crossLane = 1;
-            const char *em = execMask(c);
+            const char *em = rdM(c, R_EXEC);
             int bid = ++c->label;
             if (cnt == 2) emit(c, "uint2 rfl%d_ = RFL2(uint2(%s, %s), %s);", bid, vop(c, vr[0]), vop(c, vr[1]), em);
             else if (cnt == 3) emit(c, "uint3 rfl%d_ = RFL3(uint3(%s, %s, %s), %s);", bid, vop(c, vr[0]), vop(c, vr[1]), vop(c, vr[2]), em);
@@ -557,7 +554,7 @@ void lowerBlock(C *c, int n) {
       }
     }
   }
-  rxPFlush(c);  // MC2-RT-GPU POISON-COMPARE: a cluster ends with its block
+  rxPFlush(c);  // Finish pending checks before leaving the block.
   if (c->pass == PASS_TEXT) {
     if (c->inIsland) closeIsland(c); else if (c->guarded) closeGuard(c);
     prehoistBlockExitMem(c, n);
@@ -604,7 +601,7 @@ const char *branchIf(C *c, int n) {
       // ANY(m126) when u106 == false skips the barrier identically on both SIMDs and keeps xp_ in lockstep.
       regPut(&c->usesU, R_VCC);
       c->anyMask = 1;
-      any = tmp(c, "(u106 && ANY(%s))", execMask(c));
+      any = tmp(c, "(u106 && ANY(%s))", rdM(c, R_EXEC));
     } else if (c->pass == PASS_TEXT && !c->whole && !c->tg64 && c->hasUniform &&
                (r == R_VCC || r == R_EXEC) && c->uniMask[r]) {
       any = c->dual ? tmp(c, "%s[0]", rdMRaw(c, r)) : rdM(c, r);
@@ -1094,7 +1091,7 @@ static void assemble(C *c, Text *t) {
     // Without a lowered loop, or with a variant the native helpers do not cover, a made-up root would send a software walk into an empty structure
     if (c->rtNative && (!c->usesHwRt || c->dual || c->readthrough || c->rawpages)) refuse(c, "rt-native: %s", !c->usesHwRt ? "no lowered ray loop" : "unsupported variant");
     if (c->usesHwRt) {
-      if (c->readthrough && !c->rxCount)  // MC2-RT-GPU: g_rt_fill_cand checks its candidate read (rawpages.c rpRt); defined with the rx helpers
+      if (c->readthrough && !c->rxCount)  // The candidate read also needs the read-through helpers.
         textAdd(t, "__attribute__((noinline)) static void g_rx_bvh(ulong va, uint span, constant gpuEnv &w);\n");
       rtEmitHelpers(c, t);
     }
@@ -1108,7 +1105,7 @@ static void assemble(C *c, Text *t) {
             c->rtNative || c->putDirect ? "" : gpucFormats);
     if (c->rtNative || c->putDirect) rtQuickPut(c, t);
   }
-  rxEmitHelpers(c, t);  // MC2-RT-GPU: no text unless the variant is on and a raw read site called rx*
+  rxEmitHelpers(c, t);
   if (c->usesViews || c->usesSamplers) {
     int img_pure = !c->coherent && !c->shared && !c->r.stores_image;
     int leaf_inline_img = (c->body.n < 512u * 1024u && c->p->stage != GPU_MESH && !c->usesCode && !c->readthrough);
@@ -1367,10 +1364,7 @@ static void computeSmemZeroFlow(C *c) {
   free(inZ); free(outZ); free(vis);
 }
 static int vfConstSrc(unsigned k, uint32_t lit, const uint32_t sc[R_COUNT], const uint8_t scOk[R_COUNT], uint32_t *w) {
-  static const uint32_t f[9] = {0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000, 0x40000000, 0xc0000000, 0x40800000, 0xc0800000, 0x3e22f983};
-  if (k >= 128 && k <= 192) { *w = k - 128; return 1; }
-  if (k >= 193 && k <= 208) { *w = 192 - k; return 1; }
-  if (k >= 240 && k <= 248) { *w = f[k - 240]; return 1; }
+  if (inlineConstant(k, w)) return 1;
   if (k == 255) { *w = lit; return 1; }
   if (k == R_NULL) { *w = 0; return 1; }
   if (k < R_VCC && scOk[k] == 1u) { *w = sc[k]; return 1; }
@@ -1404,9 +1398,7 @@ static void vfSconstStep(const Op *op, uint32_t sc[R_COUNT], uint8_t scOk[R_COUN
   }
   for (unsigned r = 0; r < R_VCC; r++) if (regHas(&op->def, r)) scOk[r] = 2u;
 }
-// L3b-2d: Whole-CFG whole-wave sound VGPR float-finiteness propagation over verified GpucIr.
-// Populates c->blkInVfb / c->blkInVfl [nblock * 256] so g_mulleg/g_madleg eliminate redundant
-// zero-checks across basic-block boundaries without breaking inactive-lane or loop soundness.
+// Track finite vector values across blocks so legacy multiplication can skip redundant zero checks.
 static void computeVFloatFlow(C *c, const GpucIr *ir) {
   if (c->whole || !c->fastMath || !ir || ir->n_mulleg == 0u || ir->nblock == 0u || ir->nrpo == 0u) return;
   uint32_t nb = ir->nblock;
@@ -1776,7 +1768,7 @@ static unsigned loadDwords(const char *nm) {
   if (strstr(nm, "x2") || strstr(nm, "xy") || strstr(nm, "b64")) return 2u;
   return 1u;
 }
-static unsigned memWriteDwords(const Inst *i) {
+unsigned gpucMemWriteDwords(const Inst *i) {
   int e = i->row->enc;
   const char *nm = i->row->name;
   if (e == E_MIMG) {
@@ -2121,7 +2113,7 @@ static void stepW64Unif(const Op *op, uint8_t cv[256], uint8_t dh[256], uint8_t 
       for (unsigned r = 0; r < R_COUNT; r++) if (regHas(&op->def, r)) cs[r] = d;
     }
   } else if (e == E_MUBUF || e == E_MTBUF || e == E_FLAT || e == E_FLAT_GLBL || e == E_FLAT_SCRATCH || e == E_MIMG || e == E_DS) {
-    unsigned nw = memWriteDwords(i);
+    unsigned nw = gpucMemWriteDwords(i);
     if (!nw) return;
     int is_load = strstr(nm, "load") && !strstr(nm, "atomic") && !strstr(nm, "store");
     uint8_t d = 2;
@@ -2455,7 +2447,7 @@ static void analyzeWave64Single(C *c, int check_single) {
             blkDefV[b][(vd + 1) >> 6] |= 1ull << ((vd + 1) & 63);
         }
       } else if (e == E_MUBUF || e == E_MTBUF || e == E_FLAT || e == E_FLAT_GLBL || e == E_FLAT_SCRATCH || e == E_MIMG || e == E_DS) {
-        unsigned nw = memWriteDwords(i);
+        unsigned nw = gpucMemWriteDwords(i);
         unsigned vd = (e == E_MUBUF || e == E_MTBUF || e == E_MIMG) ? instField(i, 40, 8) : instField(i, 56, 8);
         for (unsigned j = 0; j < nw && vd + j < 256; j++) blkDefV[b][(vd + j) >> 6] |= 1ull << ((vd + j) & 63);
       }
@@ -2853,9 +2845,9 @@ static gpuErr gpuTranslateOptsDual(const gpuProgram *p, const gpuOptions *o, int
   c->rtNative = o && o->rt_native && p->stage == GPU_COMPUTE ? 1 : 0;
   c->rtBranch = c->rtNative && o->rt_native == 2u && !(c->p->forms & SHADER_FORM_RT_ALL); rtChoose(c);
   c->rawpages = o ? (int)o->rawpages : 0;  // 0 off, 1 R+W, 2 W only
-  c->readthrough = o && o->readthrough ? 1 : 0;  // MC2-RT-GPU
+  c->readthrough = o && o->readthrough ? 1 : 0;
   c->rxCount = o && o->readthrough == 2u;      // the counting measurement form
-  if (o) c->rxKinds = o->rx_kinds, c->rxLo = o->rx_lo, c->rxHi = o->rx_hi, c->rxMode = o->rx_mode;
+  if (o) c->rxMode = o->rx_mode;
   c->dualSourceBlend = o && o->dual_source_blend ? 1 : 0;
   c->compactAttrs = o && o->compact_attrs ? 1 : 0;
   c->uintTargets = o ? o->uint_targets : 0u;
@@ -2880,7 +2872,7 @@ static gpuErr gpuTranslateOptsDual(const gpuProgram *p, const gpuOptions *o, int
     modeOk(c);
     programRead(c);
     flow(c);
-    // P2-4: Only suppress code_[] emission for farGetpc when the SGPR pair is NOT live out of s_setpc_b64.
+    // Omit the code array only if the address pair is dead after s_setpc_b64.
     for (int bi = 0; bi < c->nblock; bi++) {
       Block *bk = &c->block[bi];
       if (!bk->count) continue;
@@ -3037,9 +3029,6 @@ static gpuErr gpuTranslateBoundOpts(const gpuProgram *p, const gpuOptions *o, co
     c->rawpages = (int)eff.rawpages;
     c->readthrough = eff.readthrough ? 1 : 0;
     c->rxCount = (eff.readthrough == 2u);
-    c->rxKinds = eff.rx_kinds;
-    c->rxLo = eff.rx_lo;
-    c->rxHi = eff.rx_hi;
     c->rxMode = eff.rx_mode;
     c->dualSourceBlend = eff.dual_source_blend ? 1 : 0;
     c->compactAttrs = eff.compact_attrs ? 1 : 0;
@@ -3066,7 +3055,7 @@ static gpuErr gpuTranslateBoundOpts(const gpuProgram *p, const gpuOptions *o, co
     modeOk(c);
     programRead(c);
     flow(c);
-    // P2-4: Only suppress code_[] emission for farGetpc when the SGPR pair is NOT live out of s_setpc_b64.
+    // Omit the code array only if the address pair is dead after s_setpc_b64.
     for (int bi = 0; bi < c->nblock; bi++) {
       Block *bk = &c->block[bi];
       if (!bk->count) continue;
@@ -3098,7 +3087,7 @@ static gpuErr gpuTranslateBoundOpts(const gpuProgram *p, const gpuOptions *o, co
   return GPU_REFUSED;
 }
 
-// R86-47a: every GPU_REFUSED below sets r->why (none is left blank or the generic "msc refused").
+// Keep the specific reason for each refusal.
 static gpuErr gpuCompileMscOpts(const gpuProgram *p, const gpuOptions *o, gpuResult *r) {
   if (!p || (p->stage != GPU_COMPUTE && p->stage != GPU_PIXEL && p->stage != GPU_MESH && p->stage != GPU_VERTEX)) {
     snprintf(r->why, sizeof r->why, "msc: stage %d not supported", p ? (int)p->stage : -1);
@@ -3217,7 +3206,7 @@ static gpuErr gpuCompileMscOpts(const gpuProgram *p, const gpuOptions *o, gpuRes
     r->nbind_slots = bp.nslots;
     r->bind_plan_hash = bp.plan_hash64;
   }
-  // R86-24b (L2): the proof is about the slot table exec gets: none attached while the plan has slots -> unknown.
+  // The proof requires the complete slot table.
   if (bp.nslots > 0u && !r->bind_slots) r->reflect.img_wr_static = 0u;
   r->reflect.rb_slot_mark = 0u;   // MSC (DXIL) stage: marks its slot through the MSC descriptor, never env.tag
   gpuc2BindPlanFree(&bp);
@@ -3227,79 +3216,14 @@ static gpuErr gpuCompileMscOpts(const gpuProgram *p, const gpuOptions *o, gpuRes
   r->msc_abi_bytes = abi_bytes;
   return GPU_OK;
 }
-// One straight run of instructions as a scope of its own, for tests of single operations: registers come from IN_S(r) and IN_V(r), where r counts
-// the vector registers in `vregs` (those the run names), and go to OUT_S and OUT_V. The caller writes the kernel around it.
-gpuErr gpuFragment(const gpuProgram *p, char **text, uint8_t vregs[256], char why[160]) {
-  C *c = calloc(1, sizeof *c);
-  Text t = {0};
-  c->p = p, c->wave64 = !(p->flags & GPU_F_WAVE32), c->whole = 1;
-  gpuErr e = GPU_OK;
-  if (setjmp(c->fail)) { strcpy(why, c->why); e = GPU_REFUSED; free(t.p), t = (Text){0}; }
-  else {
-    modeOk(c);
-    programRead(c);
-    flow(c);
-    // P2-4: Only suppress code_[] emission for farGetpc when the SGPR pair is NOT live out of s_setpc_b64.
-    for (int bi = 0; bi < c->nblock; bi++) {
-      Block *bk = &c->block[bi];
-      if (!bk->count) continue;
-      Op *last = &c->op[bk->first + bk->count - 1];
-      if (!isSetpc(&last->i)) continue;
-      unsigned reg = instField(&last->i, 0, 8);
-      if (regHas(&bk->out, reg) || regHas(&bk->out, reg + 1)) {
-        for (uint32_t oi = bk->first; oi < bk->first + bk->count; oi++) c->op[oi].farGetpc = 0;
-      }
-    }
-    computeFenceFlow(c);
-    computeSmemZeroFlow(c), statedFlow(c);
-    // The surrounding kernel is unknown. Keep the full BARRIER_FLAGS scope.
-    computeLdsFlow(c);
-    structure(c);
-    int n = 0;
-    textAdd(&t, "#define BARRIER_FLAGS (mem_flags::mem_device | mem_flags::mem_threadgroup | mem_flags::mem_texture)\n{\nuint _tu = 0u, _tm = 0u; ulong _tU = 0ul; bool _tb = false, _tb2[2] = {false, false}; (void)_tu; (void)_tm; (void)_tU; (void)_tb; (void)_tb2; bool scc = IN_S(128) & 1u, scc_ = false; int go = 0;\n");
-    for (unsigned rk = 0; rk < c->maxRow; rk++) textAdd(&t, "uint r%u_ = 0u, kr%u_ = 0u, mr%u_ = 0u; ", rk, rk, rk);
-    if (c->maxRow) textAdd(&t, "\n");
-    if (c->usesBvh) textAdd(&t, "constant ulong *bvh_win_ = (constant ulong *)env.window; uint bvh_slot_ = ~0u; ulong bvh_delta_ = 0ul;\n");
-    Regs all = {{0}};
-    for (uint32_t k = 0; k < c->nop; k++) for (int w = 0; w < 3; w++) all.w[w] |= c->op[k].use.w[w] | c->op[k].def.w[w];
-    for (int k = 0; k < 64; k++) if (regHas(&all, 2 * k) || regHas(&all, 2 * k + 1) || k == 63) all.w[k / 32] |= 3ull << (2 * k & 63);
-    regPut(&c->usesM, R_EXEC);
-    for (int k = 0; k < R_SCC; k++) if (regHas(&all, k)) {
-      if (regHas(&c->usesM, k)) textAdd(&t, "uint s%d = IN_S(%d); bool m%d = false;\n", k, k, k);
-      else textAdd(&t, "uint s%d = IN_S(%d);\n", k, k);
-    }
-    textAdd(&t, c->wave64 ? "m126 = (LANE < 32u ? s126 : s127) >> (LANE & 31u) & 1u;\n" : "m126 = s126 >> LANE & 1u;\n");
-    memcpy(vregs, c->usesV, 256);
-    for (int k = 0; k < 256; k++) if (vregs[k]) textAdd(&t, "uint v%d = IN_V(%d);\n", k, n++);
-    char *b = c->body.p ? c->body.p : "", *x = strstr(b, "END");
-    textAdd(&t, "%s%.*s", c->decl.p ? c->decl.p : "", (int)(x ? x - b : (long)strlen(b)), b);
-    for (int k = 0; k < R_SCC; k++) if (regHas(&all, k)) textAdd(&t, "OUT_S(%d, s%d);\n", k, k);
-    textAdd(&t, "OUT_S(128, uint(scc));\n");
-    n = 0;
-    for (int k = 0; k < 256; k++) if (vregs[k]) textAdd(&t, "OUT_V(%d, v%d);\n", n++, k);
-    textAdd(&t, "}\n");
-    *text = t.p;
-  }
-  freeC(c), free(c);
-  return e;
-}
 const char *shaderGpucLookDir(void) {
   const char *d = getenv("GPUC_LOOK");
   return (d && d[0]) ? d : NULL;
 }
-// The light beams of lamps (pixel shader ca29e9772ae6cf15), rewritten in the finished text. Three things, the first and the last 1.3 to 1.4 ms of 7.2 ms facing the lamps at night
-// (flights beams-live-3 and beams-live-4, 22 Dec 2026):
-//  - The full fences in its loops. The game's code has none: we make them after the image atomics, whose results nobody reads. A fence for the own thread stays.
-//  - The read of the image of whole numbers (slot 12, which lamps touch a spot) is in line. As a function call at every step it cost 2.6 of 3.5 ms at night, 1.0 of 1.3 at dusk
-//    (flight beam-inline-1, 23 Dec 2026): everything the shader holds is saved around a call.
-//  - The address table ns_ is read as constant memory: once a draw, not once a pixel. The CPU writes it anew for every bind (exec_native_bind.c), and no shader writes it.
-// Not for shaders in general: with 96 table entries or more, constant memory overflowed the preload (exec_native_bind.c), and the fences were not looked at elsewhere.
-// Any change to this text needs a higher BEAMS_VER in gfx_pso.c, because same_output.txt keeps the build id.
+// The light beam shader uses local fences, an inline image read and a constant address table, so changes to its text require a new BEAMS_VER.
 int gpucLightBeams(const gpuProgram *p) {
   if (!p->code || p->stage != GPU_PIXEL || p->words != 2144u) return 0;
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
-  return h == 0x699477ee55d9b408ull;
+  return gpuCodeHash(p) == 0x699477ee55d9b408ull;
 }
 // The address table ns_ read as constant memory, in a finished text; with beams also the two other changes above. NULL: nothing to change, or no memory.
 static char *slotTableText(const char *text, size_t n, size_t *out_n, int beams) {
@@ -3350,7 +3274,7 @@ static gpuErr metalSource(const gpuProgram *p, const gpuOptions *o, gpuResult *r
     BindPlan bp;
     gpuc2BindPlanInit(&bp);
     e = gpuTranslateBoundOpts(p, &eff, vp_arg, &text, &n, &r->reflect, &bp, r->why);
-    // R86-24b (L2): img_wr_static stands only with the whole slot table attached (set again below once extracted).
+    // Only claim static image writes after extracting every slot.
     const uint32_t img_static = r->reflect.img_wr_static;
     if (bp.nslots > 0u) r->reflect.img_wr_static = 0u;
     if (e == GPU_OK && bp.nslots > 0u && bp.nslots <= 4096u) {
@@ -3387,8 +3311,7 @@ static gpuErr metalSource(const gpuProgram *p, const gpuOptions *o, gpuResult *r
     char *t = gpucSlotsConstText(text, n, r->nbind_slots, &sn);
     if (t) { free(text); text = t; n = sn; }
   }
-  // R86-24b (L5): this build's legacy MSL (gpuc1 images.metal g_mark_uav*, gpuc2 emit2 v2_mark_uav) marks the ticket's
-  // RB-1b slot row at every image store / atomic when env.tag carries a slot (XN_ENV_TAG_SLOT_SHIFT).
+  // The generated Metal code records the image rows written by this ticket.
   r->reflect.rb_slot_mark = 1u;
   if (eff.simd && r->reflect.simd && eff.simd != r->reflect.simd) { free(text); snprintf(r->why, sizeof r->why, "host-limit: SIMD width %u, needed %u", eff.simd, r->reflect.simd); return GPU_REFUSED; }
   int gpu_tw = eff.gpu_tripwires ? 1 : 0;
@@ -3415,9 +3338,7 @@ static gpuErr metalSource(const gpuProgram *p, const gpuOptions *o, gpuResult *r
   }
   const char *look_dir = shaderGpucLookDir();
   if (look_dir && p->code && p->words) {
-    uint32_t fnv = 2166136261u;
-    const uint8_t *cb = (const uint8_t *)p->code;
-    for (size_t i = 0; i < (size_t)p->words * 4u; i++) fnv = (fnv ^ cb[i]) * 16777619u;
+    uint32_t fnv = gpuCodeHash32(p);
     char lp[512];
     snprintf(lp, sizeof lp, "%s/%08x.override.metal", look_dir, fnv);
     FILE *of = fopen(lp, "rb");
@@ -3428,7 +3349,7 @@ static gpuErr metalSource(const gpuProgram *p, const gpuOptions *o, gpuResult *r
         if (ov && fread(ov, 1, (size_t)osz, of) == (size_t)osz) {
           ov[osz] = 0; free(text); text = ov; n = (size_t)osz;
           r->reflect.cs_no_1d = 0; // Source override may be unrelated to the guest CFG.
-          r->reflect.img_wr_static = 0u;   // R86-24b: nor its image writes / slot marks
+          r->reflect.img_wr_static = 0u;   // A source override invalidates the proofs about image writes.
           r->reflect.rb_slot_mark = 0u;
           fprintf(stderr, "[GPUC_LOOK] HOT-SWAP override %s (%ld bytes)\n", lp, osz);
         } else free(ov);

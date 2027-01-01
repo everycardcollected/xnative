@@ -35,7 +35,7 @@ static ExecHandle start(UpEnv *u, int shown) {
 // An upload that is on the GPU, on hardware queue 2. early: out of DirectStorage; if no row shows the texture, later work
 // does not wait for it yet.
 static uint64_t upload(UpEnv *u, ExecHandle t, int early) {
-  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 16384};
+  const ExecConvert j = {.texture = t, .va = FROM, .bytes = 65536};
   const uint32_t at = up_nlog(u);
   if (early) execConvertMaintEarlyRo(u->e, &j, 1); else execConvertMaintUpload(u->e, &j, 1);
   uint32_t hw; const uint64_t up = ticket(u, at, &hw, NULL);
@@ -114,7 +114,6 @@ static void row(uint32_t q, int shown) {
   up_done(&u);
 }
 static void cases(int which) {
-  setenv("XNATIVE_UP_HW2", "1", 1); setenv("XNATIVE_UP_HW2_MIN_BYTES", "0", 1);
   if (which & JOIN) { join(0); join(1); }
   for (uint32_t q = 0; q < 2; q++) {
     if (which & STREAM) { stream(q, 0); stream(q, 1); }

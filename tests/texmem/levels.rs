@@ -279,6 +279,8 @@ fn due_parts_left_out() {
         if count { t.count_levels(); }
         let id = by_level(&mut t, VA, |va| ((va - VA) / G) as u32);
         let h = t.handle(id).unwrap();
+        assert!(t.left_out(h, 0, 0).is_none());
+        assert!(t.left_out(h, VA + 1, 0).is_none());
         let sync = |t: &mut Tm| { let p = plan(t); t.handed(&p.ranges); };
         let gone = |t: &mut Tm| { let p = edit(t, VA, &[NO_PAGE]); t.handed(&p.ranges); };
         let all = |t: &mut Tm| { for p in 0..G / PART { t.left_out(h, VA + p * PART, PART); } };

@@ -67,12 +67,11 @@ typedef struct {
   _Atomic uint32_t recent_peak_milli;
   _Atomic uint64_t nonzero_blocks;
   pthread_mutex_t mu;
-  int mu_inited;
   _Atomic int pace_started;
   XnSpatialStream streams[SPATIAL_MAX_STREAMS];
 } XnWasapiState;
 
-static XnWasapiState g_wasapi;
+static XnWasapiState g_wasapi = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 // The sound output has three users: the game's threads start it, whoever ends the runtime stops it, the heartbeat reads its counts. Not under
 // g_wasapi.mu, which the game's mixer takes. Every stop is for good: the game notices one and starts a new stream while the exit is still running.
@@ -263,10 +262,6 @@ static void wasapi_start_pacing(XnRuntime *rt) {
 }
 
 static void wasapi_ensure_mem(XnRuntime *rt) {
-  if (!g_wasapi.mu_inited) {
-    pthread_mutex_init(&g_wasapi.mu, NULL);
-    g_wasapi.mu_inited = 1;
-  }
   if (g_wasapi.staging_va) return;
   // 256 KiB WASAPI staging + 512 KiB spatial object buffers (8 * 32 * 2 KiB = 512 KiB) + 64 KiB metadata = 832 KiB
   g_wasapi.staging_bytes = 832ull * 1024ull;

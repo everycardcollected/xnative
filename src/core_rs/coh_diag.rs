@@ -204,7 +204,6 @@ pub(super) fn h_op_name(code: u8) -> &'static str {
         3 => "SyncMerge",
         4 => "SyncOne",
         5 => "EagerWbDone",
-        6 => "EndedSync",
         7 => "TouchWrite",
         8 => "TouchRb",
         9 => "TouchEager",

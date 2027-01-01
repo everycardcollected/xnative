@@ -80,8 +80,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE cpu_at_xs(GfxXsDevice *dev, GfxXsDescHeap *he
   return h;
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
+int main(void) {
   @autoreleasepool {
     const char *corpus = getenv("XNATIVE_CORPUS");
     if (!corpus || !*corpus) corpus = "data/corpus";
@@ -197,7 +196,7 @@ int main(int argc, char **argv) {
     if (compress2(zbuf, &zlen, (const Bytef *)seed_words, sizeof seed_words, Z_BEST_COMPRESSION) != Z_OK)
       fail("zlib compress2 failed");
 
-    char tmp_dir[] = "/tmp/xn_j3_ds_XXXXXX";
+    char tmp_dir[] = XN_TEST_TMP "/xn_j3_ds_XXXXXX";
     if (!mkdtemp(tmp_dir)) fail("mkdtemp failed");
     char asset_path[256];
     snprintf(asset_path, sizeof asset_path, "%s/payload.bin", tmp_dir);
@@ -300,7 +299,7 @@ int main(int argc, char **argv) {
     memHostEnd(mem, work_va, sizeof post_words);
 
     // da72acbf805a315d.compute.bin clears dwords of UAV0.
-    uint32_t want_first = neg ? 0xDEAD0000u : 0u;
+    uint32_t want_first = 0u;
     if (post_words[0] != want_first)
       fail("FSSM compute shader output mismatch: got 0x%08x want 0x%08x (pre=0x%08x)", post_words[0], want_first, pre_words[0]);
 

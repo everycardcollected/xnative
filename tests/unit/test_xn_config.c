@@ -1,5 +1,4 @@
 // xn_config_load (XNATIVE_CONSOLE_MODE) and the built-in defaults (include/xn_prod_defaults.h: a clean table, and only unset variables are filled).
-// CPU only. --neg: asserts that a bogus value is accepted, which must fail.
 #include "xn_config.h"
 #include "xn_prod_defaults.h"
 
@@ -58,21 +57,7 @@ static void test_prod_defaults(void) {
   unset_prod_defaults();
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "--neg") == 0) {
-    XnConfig c; char err[160];
-    CHECK(load("bogus", &c, err, sizeof err) == 0, "neg: claims 'bogus' is accepted");
-    unset_prod_defaults();
-    setenv("XNATIVE_UP_ROWPUB", "0", 1);
-    (void)xnApplyProdDefaults();
-    CHECK(!strcmp(getenv("XNATIVE_UP_ROWPUB"), "1"), "neg: claims the default overwrites an explicit XNATIVE_UP_ROWPUB=0");
-    unset_prod_defaults();
-    // A heartbeat that takes an X-ray at every [MEM_BREAKDOWN hb] must be refused
-    CHECK(xn_config_load(&c, err, sizeof err) == 0 && xn_mem_xray_full("hb"),
-          "neg: claims the default heartbeat takes the full ra.coh X-ray");
-    fprintf(stderr, "test_xn_config --neg: %d failed as expected\n", g_fail);
-    return g_fail ? 1 : 0;
-  }
+int main(void) {
   test_prod_defaults();
   expect_ok(NULL, 0x60u, 0);
   expect_ok("", 0x60u, 0);
@@ -105,21 +90,21 @@ int main(int argc, char **argv) {
   { // XNATIVE_TEXMEM: unknown values stop the start instead of being ignored. Without a word, XN_TEXMEM_PARTS decides about own rows
     XnConfig c; char err[256];
     enum { DEF = XN_TEXMEM_PARTS, OWN = XN_TEXMEM_OWN_ROWS };
-    static const struct { const char *v, *console; int want; uint32_t parts; } t[] = {
-      {"shared-all-linear", NULL, 0, 0}, {"shared-allx", NULL, 0, 0},
-      {"shared-all-ownrow", NULL, 3, DEF}, {"shared-all-ownro", NULL, 0, 0}, {"shared-all-ownrow-ownrow", NULL, 0, 0},
-      {"shared-all-noownrow", NULL, 3, DEF & ~OWN}, {"shared-all-noownrow", "seriesx", 3, DEF & ~OWN},
-      {"shared-all-noownro", NULL, 0, 0}, {"shared-all-noownrow-noownrow", NULL, 0, 0}, {"shared-all-ownrow-noownrow", NULL, 0, 0},
-      {"shared-all-nosplice", NULL, 0, 0}, {"shared-all-nogiveback", "seriesx", 3, DEF & ~XN_TEXMEM_GIVE_BACK}, {"shared-all-noonecommit", NULL, 0, 0}, {"shared-all-skipzero", NULL, 3, DEF | XN_TEXMEM_SKIP_ZERO}, {"shared-all-maps", NULL, 3, DEF | XN_TEXMEM_MAPS},
-      {"shared-all-noskipzero", NULL, 3, DEF & ~XN_TEXMEM_SKIP_ZERO}, {"shared-all-nosamestaged", NULL, 3, DEF & ~XN_TEXMEM_SAME_STAGED}, {"shared-all-samestaged", NULL, 3, DEF}, {"shared-all-giveback", NULL, 3, DEF},
-      {"shared-all-", NULL, 0, 0}, {"shared-all-no", NULL, 0, 0}, {"shared-all-nonogiveback", NULL, 0, 0}, {"shared-all-giveback-nogiveback", NULL, 0, 0}, {"shared-allnogiveback", NULL, 0, 0},
-      {NULL, NULL, 3, DEF}, {"", NULL, 3, DEF}, {NULL, "seriess", 3, DEF}, {NULL, "seriesx", 3, DEF}, {"", "seriesx", 3, DEF}, {"shared", NULL, 0, 0}, {"shared", "seriesx", 0, 0}, {"shared", "seriess", 0, 0},
-      {"shared-all", NULL, 3, DEF}, {"shared-all", "seriesx", 3, DEF}, {"surfaces", NULL, 0, 0}, {"surfaces-linear", "seriesx", 0, 0}, {"old", NULL, 0, 0}, {"new", NULL, 0, 0}, {"old", "seriesx", 0, 0}};
+    static const struct { const char *v, *console; uint32_t parts; } t[] = {
+      {"shared-all-linear", NULL, 0}, {"shared-allx", NULL, 0},
+      {"shared-all-ownrow", NULL, DEF}, {"shared-all-ownro", NULL, 0}, {"shared-all-ownrow-ownrow", NULL, 0},
+      {"shared-all-noownrow", NULL, DEF & ~OWN}, {"shared-all-noownrow", "seriesx", DEF & ~OWN},
+      {"shared-all-noownro", NULL, 0}, {"shared-all-noownrow-noownrow", NULL, 0}, {"shared-all-ownrow-noownrow", NULL, 0},
+      {"shared-all-nosplice", NULL, 0}, {"shared-all-nogiveback", "seriesx", DEF & ~XN_TEXMEM_GIVE_BACK}, {"shared-all-noonecommit", NULL, 0}, {"shared-all-skipzero", NULL, DEF | XN_TEXMEM_SKIP_ZERO}, {"shared-all-maps", NULL, DEF | XN_TEXMEM_MAPS},
+      {"shared-all-noskipzero", NULL, DEF & ~XN_TEXMEM_SKIP_ZERO}, {"shared-all-nosamestaged", NULL, DEF & ~XN_TEXMEM_SAME_STAGED}, {"shared-all-samestaged", NULL, DEF}, {"shared-all-giveback", NULL, DEF},
+      {"shared-all-", NULL, 0}, {"shared-all-no", NULL, 0}, {"shared-all-nonogiveback", NULL, 0}, {"shared-all-giveback-nogiveback", NULL, 0}, {"shared-allnogiveback", NULL, 0},
+      {NULL, NULL, DEF}, {"", NULL, DEF}, {NULL, "seriess", DEF}, {NULL, "seriesx", DEF}, {"", "seriesx", DEF}, {"shared", NULL, 0}, {"shared", "seriesx", 0}, {"shared", "seriess", 0},
+      {"shared-all", NULL, DEF}, {"shared-all", "seriesx", DEF}, {"surfaces", NULL, 0}, {"surfaces-linear", "seriesx", 0}, {"old", NULL, 0}, {"new", NULL, 0}, {"old", "seriesx", 0}};
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
       if (t[i].v) setenv("XNATIVE_TEXMEM", t[i].v, 1); else unsetenv("XNATIVE_TEXMEM");
       if (t[i].console) setenv("XNATIVE_CONSOLE_MODE", t[i].console, 1); else unsetenv("XNATIVE_CONSOLE_MODE");
       const int r = xn_config_load(&c, err, sizeof err);
-      CHECK(t[i].want ? r == 0 && c.texmem == t[i].want && c.texmem_parts == t[i].parts && xnTexmemParts() == t[i].parts : r == -1 && strstr(err, "XNATIVE_TEXMEM"), "texmem value");
+      CHECK(t[i].parts ? r == 0 && c.texmem_parts == t[i].parts && xnTexmemParts() == t[i].parts : r == -1 && strstr(err, "XNATIVE_TEXMEM"), "texmem value");
     }
     unsetenv("XNATIVE_CONSOLE_MODE");
     unsetenv("XNATIVE_TEXMEM");

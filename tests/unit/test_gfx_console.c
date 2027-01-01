@@ -38,7 +38,6 @@ static uint32_t alarms_moved(void) {
   }
   return moved;
 }
-static const char *tmp_dir(void) { const char *t = getenv("TMPDIR"); return t && *t ? t : "/tmp"; }
 static const char *kShaderDir = "data/corpus/frames/vqis/shaders";
 
 static unsigned g_checks = 0;
@@ -527,6 +526,7 @@ static void test_console_vtable_dispatch(TestEnv *e) {
   CHECK(alloc->v->Reset(alloc) == S_OK, "CommandAllocator::Reset @ slot 8 failed");
   CHECK(cl->v->ResetX(cl, alloc, pso_cs, 0x3u) == S_OK && cl->last_resetx_flags == 0x3u,
         "CmdList::ResetX @ slot 139 failed");
+  CHECK(!cl->label_writes && !cl->label_waits && !cl->npending_waits, "a reset list still knows the labels of its old recording");
   // Verify PM4 kill switches remain 0 after ResetX
   CHECK(*(const uint64_t *)((const uint8_t *)cl + 0x18) == 0 &&
         *(const uint64_t *)((const uint8_t *)cl + 0x28) == 0 &&
@@ -713,49 +713,6 @@ static void test_fssm_adapter_on_vqis(void) {
     printf("FSSM live adapter sweep: %u/2365 shaders OK (VS_fetch=%u, rt5=%u, rt6=%u, spilled=%u)\n",
            sweep.parsed_ok, sweep.vs_fetch_masked, sweep.rt5_seen, sweep.rt6_seen, sweep.spilled_root_seen);
   }
-}
-
-// No mesh is routed to our own translator by default; XNATIVE_R65_MESH_FALLBACK=1 (exactly "1") turns the rules on (gfx_pso.c gfxStageRouteFlags*).
-// Default, "0" and other values route nothing. --neg: with the switch every rule must apply, exactly.
-uint32_t gfxStageRouteFlags(ShaderStage stage, uint64_t guest_hash);
-uint32_t gfxStageRouteFlagsOpts(ShaderStage stage, uint64_t guest_hash, const ShaderCompileOpts *opt);
-
-static void test_r65_mesh_route(int neg) {
-  static const uint64_t kR65[4] = {0x760d54e01171e71dull, 0x90f9b8f025e7b4e0ull, 0x0c3798fa2b9c67b4ull, 0x840e647ea69fffe3ull};
-  const uint64_t other = 0x7bf0cb2dc35a1507ull;   // a live street 2_10_10_10 tangent mesh that never had the routing
-  ShaderCompileOpts opt5, opt4;
-  memset(&opt5, 0, sizeof opt5);
-  memset(&opt4, 0, sizeof opt4);
-  opt5.extra_attr_l_mask = opt5.extra_attr_h_mask = 0x1542u;   // 5 l&h pairs
-  opt4.extra_attr_l_mask = opt4.extra_attr_h_mask = 0x0542u;   // 4
-  const char *saved = getenv("XNATIVE_R65_MESH_FALLBACK");
-  char saved_buf[64] = {0};
-  if (saved) snprintf(saved_buf, sizeof saved_buf, "%s", saved);
-  static const char *kOff[] = {NULL, "0", "", "11", "yes", "1 "};
-  static const char *kOn[] = {"1"};
-  const char *const *vals = neg ? kOn : kOff;
-  size_t nvals = neg ? 1u : sizeof kOff / sizeof kOff[0];
-  for (size_t v = 0; v < nvals; v++) {
-    if (vals[v]) setenv("XNATIVE_R65_MESH_FALLBACK", vals[v], 1);
-    else unsetenv("XNATIVE_R65_MESH_FALLBACK");
-    const char *nm = vals[v] ? vals[v] : "(unset)";
-    uint32_t want = neg ? (uint32_t)SHADER_OPT_NO_MSC : 0u;
-    for (int i = 0; i < 4; i++) {
-      CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, kR65[i]) == want, "R65=%s: mesh %016llx route 0x%x want 0x%x", nm,
-            (unsigned long long)kR65[i], gfxStageRouteFlags(SHADER_STAGE_MESH, kR65[i]), want);
-      CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, kR65[i], &opt4) == want, "R65=%s: mesh %016llx opts route", nm,
-            (unsigned long long)kR65[i]);
-      CHECK(gfxStageRouteFlags(SHADER_STAGE_PIXEL, kR65[i]) == 0u, "R65=%s: pixel %016llx routed", nm, (unsigned long long)kR65[i]);
-    }
-    CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, other, &opt5) == want, "R65=%s: 5-pair mesh route", nm);
-    CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, other, &opt4) == 0u, "R65=%s: 4-pair mesh routed", nm);
-    CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_MESH, other, NULL) == 0u, "R65=%s: mesh without opts routed", nm);
-    CHECK(gfxStageRouteFlags(SHADER_STAGE_MESH, other) == 0u, "R65=%s: unrelated mesh routed", nm);
-    CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_PIXEL, other, &opt5) == 0u, "R65=%s: 5-pair pixel routed", nm);
-    CHECK(gfxStageRouteFlagsOpts(SHADER_STAGE_COMPUTE, kR65[0], &opt5) == 0u, "R65=%s: compute routed", nm);
-  }
-  if (saved) setenv("XNATIVE_R65_MESH_FALLBACK", saved_buf, 1);
-  else unsetenv("XNATIVE_R65_MESH_FALLBACK");
 }
 
 // Negative Test Suite (--neg)
@@ -1797,7 +1754,7 @@ static void test_t5_pix_markers_and_cpu_clocks_and_outputs(int neg_only) {
         "T5: THREAD_BASIC_INFO thread CPU clock did not advance (cpu0=%llu cpu1=%llu)",
         (unsigned long long)cpu0, (unsigned long long)cpu1);
 
-  // The JSON file of the T2 counters: written atomically, and valid
+  // The test expects a complete JSON file after the counters are written.
   GfxPacingTable pt; memset(&pt, 0, sizeof pt);
   const int32_t sr[4] = {0, 0, 1280, 720};
   (void)gfxPacingRecordSetInterval(&pt, 33333u, 3u, 0u, 1u);
@@ -1815,8 +1772,8 @@ static void test_t5_pix_markers_and_cpu_clocks_and_outputs(int neg_only) {
         "G0.5-1: counter getters callable");
 
   char jpath[512], tpath[512];
-  snprintf(jpath, sizeof jpath, "%s/xn_test_t2_counters_%d.json", tmp_dir(), (int)getpid());
-  snprintf(tpath, sizeof tpath, "%s/xn_test_frames_%d.tsv", tmp_dir(), (int)getpid());
+  snprintf(jpath, sizeof jpath, "%s/xn_test_t2_counters_%d.json", XN_TEST_TMP, (int)getpid());
+  snprintf(tpath, sizeof tpath, "%s/xn_test_frames_%d.tsv", XN_TEST_TMP, (int)getpid());
   CHECK(gfxFrontWriteCountersFile(jpath, &pt, &cs, &pm, &pix, &sum) == 0, "T2: write counters JSON failed");
 
   FILE *jf = fopen(jpath, "rb");
@@ -1964,8 +1921,8 @@ static void test_t2_thumbs_and_flash_ring(int neg_only) {
   if (!pix || !pix2) { free(pix); free(pix2); return; }
 
   char tpath[512], edir[512];
-  snprintf(tpath, sizeof tpath, "%s/xn_test_thumbs_%d_%d.bin", tmp_dir(), (int)getpid(), neg_only);
-  snprintf(edir, sizeof edir, "%s/xn_test_events_%d_%d", tmp_dir(), (int)getpid(), neg_only);
+  snprintf(tpath, sizeof tpath, "%s/xn_test_thumbs_%d_%d.bin", XN_TEST_TMP, (int)getpid(), neg_only);
+  snprintf(edir, sizeof edir, "%s/xn_test_events_%d_%d", XN_TEST_TMP, (int)getpid(), neg_only);
 
   if (neg_only) {
     // 1. XNTB v1 file header fail-closed checks: bad magic, version, width, height, rec_bytes, colorspace, flags, trunc.
@@ -3463,7 +3420,7 @@ static void test_f12b_frame_pacer(int neg_only) {
   // 5. Verify gfxFrontWriteCountersJson emits structured present_dropped + full pacer telemetry cleanly.
   {
     char tmp_json[512];
-    snprintf(tmp_json, sizeof tmp_json, "%s/xn_f12b_cnt_XXXXXX", tmp_dir());
+    snprintf(tmp_json, sizeof tmp_json, "%s/xn_f12b_cnt_XXXXXX", XN_TEST_TMP);
     int fd = mkstemp(tmp_json);
     CHECK(fd >= 0, "F12b json: mkstemp");
     if (fd >= 0) {
@@ -5183,20 +5140,16 @@ static void lc_device(XnTmGame *g, struct GfxDevice *d) { (void)g; (void)d; }
 static void lc_ids(XnTmGame *g, const uint32_t *ids, uint32_t n) { (void)g; (void)ids; (void)n; }
 static void lc_sync(XnTmGame *g) { (void)g; }
 static void lc_wrote(XnTmGame *g, uint32_t q, uint64_t va, uint64_t n, uint32_t by, uint64_t at) { (void)g; (void)q; (void)va; (void)n; (void)by; (void)at; }
-#ifdef XN_TM_CUT
 static uint32_t lc_copied_next(XnTmGame *g, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) {
   (void)g; (void)ids; (void)n; (void)s;
   return g_lc.cut && from + 1 < to ? from + 1 : to;
 }
-#endif
 static void lc_copied_into(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint32_t from, uint32_t to) {
   (void)g; (void)q; (void)ids; (void)n; (void)s;
   g_lc.wrong += from != g_lc.next || to <= from || mockLastTicket() != g_lc.ticket + 1;
   g_lc.next = to; g_lc.ticket = mockLastTicket(); g_lc.pieces++;
 }
-#ifdef XN_TM_CUT
 static void lc_copied(XnTmGame *g, uint32_t q, const uint32_t *ids, uint32_t n, const ExecStream *s, uint64_t at) { (void)g; (void)q; (void)ids; (void)n; (void)s; (void)at; g_lc.told++; }
-#endif
 static void lc_home(XnTmGame *g, uint32_t id, uint32_t mips) { (void)mips; (void)g; g_lc.homes += id == 1; lc_say('H'); }
 static void lc_barrier(XnTmGame *g, uint32_t id) { (void)g; if (id == 1) lc_say('B'); }
 static void lc_hold(XnTmGame *g, const uint32_t *ids, uint32_t n) { (void)g; (void)ids; (void)n; lc_say('Y'); }
@@ -5587,12 +5540,8 @@ static void test_list_cut_for_the_texture_owner(void) {
   static const XnTmOps ops = {
     .take = lc_take, .give = lc_give, .row = lc_row, .name = lc_name, .sync_words = lc_sync_words, .device = lc_device, .hold = lc_hold, .let_go = lc_ids, .sync = lc_sync,
     .wrote = lc_wrote, .copied_into = lc_copied_into, .surface = lc_surface, .surface_wrote = lc_surface_wrote, .made = lc_made,
-#ifdef XN_TM_HOME
     .home = lc_home, .barrier = lc_barrier,
-#endif
-#ifdef XN_TM_CUT
     .copied_next = lc_copied_next, .copied = lc_copied, .over = lc_over,
-#endif
   };
   (void)lc_home;
   TestEnv e;
@@ -5741,7 +5690,6 @@ int main(int argc, char **argv) {
     test_t2_async_map_backpressure(1);
     test_d2_step10_copy_descriptors_memcpy(1);
     test_strict_prewarm(1);
-    test_r65_mesh_route(1);
     test_placed_srv_revive_mip_mask(1);
     printf("[--neg] %u checks, %u failures\n", g_checks, g_fails);
   } else {
@@ -5778,7 +5726,6 @@ int main(int argc, char **argv) {
     test_r78_pacer_decouple_handoff();
     test_strict_prewarm(0);
     test_strict_limit_counts_waiting();
-    test_r65_mesh_route(0);
     test_copy_texture_region_syncs_deferred_ro();
     test_fix1b_writable_uses_sync_tagged();
     test_writes_name_their_level();

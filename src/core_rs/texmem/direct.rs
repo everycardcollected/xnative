@@ -1,7 +1,4 @@
-//! direct.rs: where the blocks of a normal Metal texture lie in the heap memory behind it, so that one compute pass can write them
-//! straight there, and which conversion jobs can be written that way. Metal does not document this order. It was learned with a
-//! known pattern (tests/unit/test_direct_fill_gpu.m; tools/memory_runs/directfill), and it is looked at again at every start
-//! (src/exec/xn_tm_direct_check.m). What is not known for sure is refused and keeps the copy command.
+//! The host checks the texture layout at startup and uses the copy command for layouts it cannot confirm.
 //!
 //! The rule, for 4, 8 and 16 bytes a block (a texel of an uncompressed format):
 //!   A full tile has 16 KiB: 64x64, 64x32 or 32x32 blocks. Inside a tile the bits of x and y take turns, x first; what is left over
@@ -101,7 +98,7 @@ const _: () = assert!(size_of::<Job>() == 64 && size_of::<Item>() == 112 && size
 fn log2_up(v: u32) -> u32 { v.next_power_of_two().trailing_zeros() }
 fn up(v: u64, to: u64) -> u64 { v.div_ceil(to) * to }
 
-/// `quarter`: the first of the two explanations of uneven levels. Returns the map without its size, and whether a level is uneven.
+/// Computes the map and its size with the chosen padding for uneven levels.
 fn lay(s: &Shape, quarter: bool, page_slices: bool) -> Map {
     let e = s.block_bytes.trailing_zeros();
     let (fw, fh) = ((15 - e) / 2, (14 - e) / 2);

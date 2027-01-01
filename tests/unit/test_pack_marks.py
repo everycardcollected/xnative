@@ -65,7 +65,7 @@ have = (ROOT / "src/exec/xn_pack_marks.h").read_text(); assert fits(have, sha), 
 assert not fits(have, "0" * 64) and not fits(have.replace(next(s for h, _, s, _ in rows if h in listed), "1" * 64), sha) and not fits(have.replace(f"{MARK:08x}", "54230002"), sha)
 # A corrected copy looks for our mark, differs from the original in nothing but that number, and is not on the list.
 import tempfile
-with tempfile.TemporaryDirectory() as t:
+with tempfile.TemporaryDirectory(dir=ROOT / "tests") as t:
     for h in listed:
         out = Path(t) / f"{h}.metallib"
         try: sha = P.fix(pack / f"{h}.metallib", out, MARK)

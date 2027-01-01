@@ -373,9 +373,6 @@ unsigned execPackClassSpecKeepMask(Exec *, ExecHandle base, int is_compute);
 typedef struct { uint32_t format, type, width, height, depth, levels, slices, samples, usage; } ExecTextureDesc;
 ExecHandle execTexture(Exec *, const ExecTextureDesc *);
 ExecHandle execTextureLazy(Exec *, const ExecTextureDesc *);
-// Placed RT/DS texture backed by guest [va, va + guest_bytes). With XNATIVE_RT_ALIAS_SHARE=1 and when eligible, overlapping spans of guest pages
-// share MTLHeapTypePlacement heaps; otherwise the same as execTexture().
-ExecHandle execTexturePlaced(Exec *, const ExecTextureDesc *, uint64_t va, uint64_t guest_bytes, uint32_t d3d_flags);
 enum {
   EXEC_DEMAT_ROWLESS        = 1u,
   EXEC_DEMAT_ALLOW_WRITTEN  = 2u,
@@ -494,7 +491,6 @@ extern uint32_t g_xn_staged_whole;     // 1; exec_metal.m: a staged row never ch
 extern uint32_t g_xn_stage_busy_row;
 extern uint32_t g_xn_levels_check;
 extern uint32_t g_xn_choose_fast;   // 0; how a burst of uploads finds the next one that may overtake a waiting draw. 1: it goes on behind those that are still blocked; 2: bits tell apart uploads that share nothing. The answers are the same. XNATIVE_CHOOSE_FAST, CHOOSE_FAST
-extern uint32_t g_xn_places_move;   // 1; 0: heaps are not emptied. For a control script (TM_MOVE)
 void execPlacesMoveEvery(Exec *, int on);   // tests: a step with every batch of conversions instead of every 3D frame
 void execLevelsStats(Exec *, ExecLevelsStats *out);
 int execRowsOnlyPending(Exec *, ExecHandle plane0, ExecHandle plane1);   // for tests: may a picture of these planes be finished on the presenter's queue (ROWS_SLEEP 2)?

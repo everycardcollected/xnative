@@ -1,6 +1,6 @@
 // cut.h: moves large plain parts of a compute shader's main function into functions of their own, marked noinline, in the text that metal-objdump prints of a converter library.
 // Why: where Apple's compiler runs out of registers it keeps values in memory; a part that is called keeps its own values apart. No arithmetic changes: every instruction stays, in the same order.
-// The converter flattens all functions, so this can only be done after it. The rule is that of helper light (runs/pack-free/wide/light/outline.py), and the text is byte for byte the same as that tool's.
+// Split the code after conversion because the converter inlines every function.
 // A part: blocks with one way in (E) and one block X they all go on to, no loop back, only plain maths, choices and buffer reads; no write, picture, group memory, barrier, atomic or question to other lanes.
 // CUT_MIN instructions or more, at most CUT_ARGS values in. Whatever is not understood is left alone: the part stays where it is, or cutText returns NULL and the library stays uncut.
 // Text in, text out, no Metal, no files: tests/unit/test_cut.c.
@@ -13,7 +13,6 @@
 #include <string.h>
 enum { CUT_SMALL = 200000 };   // bytes of a library that can't hold CUT_WORTH instructions: the smallest with that many had 267,540
 enum { CUT_MIN = 400, CUT_ARGS = 40, CUT_BLOCKS = 41, CUT_WORTH = 35000 };   // CUT_WORTH: the smallest main function worth it, in instructions: stands in for the spill figure of Apple's offline compiler, which a game can't ask.
-// Of 300 shaders tried nothing up to 31,394 instructions gains, and all 174 that gain have 38,313 or more; of the larger ones 21 gain nothing and lose at most 64 bytes of spill (runs/pack-free/wide/cut/rule.py).
 typedef struct { const char *p; uint32_t n; } CutS;
 typedef struct { char *p; size_t n, room; int bad; } CutB;
 typedef struct CutChunk { struct CutChunk *next; } CutChunk;

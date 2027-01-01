@@ -1791,6 +1791,7 @@ impl Coherence {
 
     /// The texture -> guest jobs for `Gpu` parts on `page` that overlap `[lo_off, hi_off)`, contiguous parts joined,
     /// SharedLinear left out. Counts `jobs_to_title` and commits the parts `Gpu -> Both`.
+    #[cfg(test)]
     pub fn export_gpu_raw_page(
         &mut self,
         page: u32,

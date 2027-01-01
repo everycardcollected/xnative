@@ -11,7 +11,7 @@ def record(shader):
     h = bytearray(496); h[:4] = b'XNW1'; struct.pack_into('<I', h, 4, 2); struct.pack_into('<3I', h, 480, 0, 0, len(shader))
     return bytes(h) + shader
 
-with tempfile.TemporaryDirectory() as t:
+with tempfile.TemporaryDirectory(dir=REPO / "tests") as t:
     t = Path(t); one, two, three = record(b'a' * 700), record(b'b' * 300), record(b'c' * 90)
     for what, data, want in (('whole', one + two + three, 'abc'), ('torn in a shader', one + two[:600] + three + one, 'aca'), ('torn in a header', one + two[:200] + three, 'ac'),
                              ('torn at the end', one + two[:600], 'a'), ('empty', b'', '')):

@@ -1,7 +1,4 @@
-// XNATIVE_LOAD_LOOKS: when to lower the title's own live settings by one step, and when to raise them again. Only the decision: no clock, no memory,
-// no lock, no knowledge of the settings. The caller feeds every finished picture once, in order, and applies what it gets back; one thread at a time.
-// One step of 2.5 ms does better than two of 1.25. Full quality is the normal state: the target is 25 pictures a second, not 30, which would keep the
-// settings lowered nearly all the time.
+// Pass each finished picture once, in order, to decide whether to change the graphics settings by one step.
 #ifndef XN_LOAD_LOOKS_H
 #define XN_LOAD_LOOKS_H
 #include <stdint.h>

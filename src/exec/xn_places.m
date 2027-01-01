@@ -68,7 +68,6 @@ const XnPlaceDirect *xnPlacesDirect(id<MTLTexture> t) {
   XnPlaceLease *l = objc_getAssociatedObject(t, &kLease);
   return l ? l->_direct : NULL;
 }
-uint32_t g_xn_places_move = 1;
 uint32_t g_xn_levels_check;
 BOOL xnPlacesBefore(id<MTLTexture> t) {
   XnPlaceLease *l = objc_getAssociatedObject(t, &kLease);

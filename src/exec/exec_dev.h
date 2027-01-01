@@ -12,8 +12,6 @@ enum { EXEC_QUERIES = 16384, EXEC_CLOCKS = 2048, EXEC_FLIGHT = 4096, EXEC_PRESEN
 typedef struct {
   _Atomic uint32_t alive; uint32_t kind;         // EXEC_PIPE..., 0 = never made
   uint32_t mesh, depth_write, stencil_write, depth_test, stencil_test, color_write_mask, targets, strip_cut, wave_split, group[3], guest_group[3], color[8], key32;            // pipelines
-  uint32_t depth_func;        // pipelines: Metal's compare function, for exec_mark_look.inc
-  uint32_t plain_state;       // pipelines: 0 = its draws may not change places with others; else a number for what it writes (xn_masks_last.inc)
   uint32_t format, type, width, height, depth, levels, slices, samples, usage, view;       // textures (as execTexture was told)
   uint8_t placed;              // its storage, when it gets some, lies in a shared heap if it fits (execTexturePlace)
   // by_level (execTextureLazyByLevel, xn_tex_levels.h): `object` has the levels from `held` on. first: the first level somebody
@@ -71,7 +69,6 @@ typedef struct {
   void *geom_msc_abi;
   uint32_t geom_msc_abi_bytes;
   uint64_t *geom_msc_const_samp_ids;
-  uint32_t *geom_msc_const_samp_bias;
   void *msc_abi;                                      // optional owned DxilAbi* (MSC compute)
   uint32_t msc_abi_bytes;
   uint32_t cs_no_1d; // Nonzero only for a proven 1D-free compute program.
@@ -80,12 +77,11 @@ typedef struct {
   uint32_t geom_stage_stores; // XN_STAGE_STORES_* of the geometry stage alone (graphics; 0 = unknown)
   uint32_t atomic64; // a stage uses 64-bit (ulong) texture atomics (legacy MSL only; Apple9-gated at creation)
   uint64_t *msc_const_samp_ids;                       // optional owned MTLResourceID._impl[n_samp_heap]
-  uint32_t *msc_const_samp_bias;                      // optional owned lodBias float-bits[n_samp_heap]
   _Atomic uint64_t last_used_ticket;             // allocYoung guard: latest ticket that encoded this object
   // per-HW-queue explicit-touch ticket watermark (0 = untouched on queue k).
   _Atomic uint64_t last_hw_ev[EXEC_HW_QUEUES];
   // latest HW2 ticket from a ds_early RO upload that wrote this texture (or its root).
-  // Checked by explicit consumers (touch_obj, msc_bind_stage, bd_coll_tex, execNbResolve, t_jobs)
+  // Checked by explicit consumers (touch_obj, msc_bind_stage, bd_coll_tex, execNbResolveEx, t_jobs)
   // to promote onto GPU-private d->hw[2]->event without merging ds_early HW2 tickets into global MAINT.sync.
   _Atomic uint64_t last_upload_hw2_ev;
   // Of a storage (execStageOwnWrites). writes_ours: it can be written because our own conversions asked for that, and nobody else had
@@ -105,7 +101,6 @@ typedef struct {
   // one drops at encode, outside the lock.
   _Atomic uint32_t maint_uploads;
   uint32_t up_first, up_last;               // exec.c's UpNode list: the queued uploads a boost may move, oldest first. Under e->lock
-  _Atomic uint32_t rt_live;                      // read-through entries holding a view of `object` (exec_metal rt_entry)
   _Atomic uint64_t p2_read_ev;                   // latest async PRESENT2 p2DoneEvent value reading this texture
   // 1 + the exec arrival counter read when the first view row naming this storage was made (0: never).
   // execMarkRowPublished sets it before the row is written; see up_scoped_req (exec.c) for why that bound suffices.
@@ -118,9 +113,6 @@ typedef struct {
   // (refcounted by the parent and every view object made from it; the last drop gives the pages back to mem).
   uint8_t shared_lin;
   void *lin;
-  // refcounted ExecRtAliasLease* shared by the parent texture and all views
-  // derived from it when `object` lives inside a shared MTLHeapTypePlacement. NULL for standalone/SL textures.
-  void *rt_alias;
   // per-stage MscBindPlan* (0 geometry, 1 pixel, 2 compute), built lazily by the exec
   // thread's first MSC bind of a pipeline (__atomic CAS) and freed by its drop. Owner-tagged (plan->owner == this
   // object), so a struct copy of an ExecObject never frees or uses another object's plan. NULL for textures.
@@ -128,8 +120,7 @@ typedef struct {
   uint8_t plain;       // xn_plain_targets.inc: a texture's storage is made 1 without the GPU's own compression; 2: that was refused
   uint8_t watched;     // xnWatchedOf a graphics pipeline's vertex or mesh shader (xn_no_storage.h)
   uint8_t rt_shader;   // xnRtShaderIndex of a compute pipeline's guest hash; 0: not a ray shader
-  uint8_t skin;        // exec_skin_look.inc: a skinning shader, 1 to 5; else 0
-  uint8_t marks;       // exec_mark_look.inc: a graphics pipeline with one target, of four integers
+  uint8_t skin;        // RT_SPLIT distinguishes the five skinning shaders.
   uint8_t parts;       // xn_live_parts.inc: such a pipeline whose vertex shader it can follow
   uint8_t wire;        // xn_wires_after.inc: the overhead wires, played with our translator's program
   uint64_t guest_geom; // pipelines: the game's own hash of the vertex or mesh shader (ExecPipelineDesc.guest_hash[0]), the same in every build of ours; 0: not given (xn_look_marks.h)
@@ -155,7 +146,6 @@ enum {
   EXEC_RW_ALIVE = 1u << 0,        // alive != 0
   EXEC_RW_PENDING_UP = 1u << 1,   // pending_uploads != 0 (MAINT enqueue .. its ticket's retire)
   EXEC_RW_QUEUED_UP = 1u << 2,    // queued_uploads != 0 (MAINT enqueue .. encode)
-  EXEC_RW_RT_LIVE = 1u << 3,      // rt_live != 0 (read-through entries)
   EXEC_RW_UPLOAD_REF = 1u << 4,   // a queued MAINT CONVERT or a live conv_vas entry names it
   EXEC_RW_DEV_ROW = 1u << 5,      // head_row: view rows still linked on it
   EXEC_RW_DEV_VIEWS = 1u << 6,    // head_view: views still linked on it
@@ -570,10 +560,6 @@ enum { EXEC_MAPS_QUEUE = 15u, EXEC_MAINT_QUEUE = 16u };
 //   (execConvert/execConvertAsync) queued before it. Returns 1 if admitted, 0 if refused/dead/halted.
 // - execMapAsyncEx: async MAPS (15) edit delivering exact per-request (ok, ticket) to `done`.
 // - execVaInUse / execSetVaProgress: exact queued WAIT_LABEL + queued/in-flight CONVERT VA tracking.
-// AS_CHECK (exec_as_check.inc), measuring only: a job that brings a texture's bytes home into vertices [vlo, vhi) a ray structure build of the same list reads.
-typedef struct { uint64_t va, bytes, vlo, vhi; uint32_t texture, stride, format; } XnAsHomeJob;
-extern uint32_t g_xn_as_check;
-void execAsHomeNote(const XnAsHomeJob *j, uint32_t n);   // before the jobs are queued
 void execConvertAsyncOnQueue(Exec *e, uint32_t queue, const ExecConvert *jobs, uint32_t n,
                              ExecConvertCommitFn on_commit, void *ctx);
 void execConvertMaintUpload(Exec *e, const ExecConvert *jobs, uint32_t n);
@@ -582,8 +568,7 @@ void execConvertMaintUpload(Exec *e, const ExecConvert *jobs, uint32_t n);
 void execConvertMaintEarlyRo(Exec *e, const ExecConvert *jobs, uint32_t n);
 void execPromoteDsEarlyHw2(Exec *e, int mark_vis);
 void execNoteDsEarlyExplicitPromote(Exec *e);
-// execConvertMaintUpload for parts a GPU raw write made Cpu (gfx emit_ended_cb: re-uploads after a ticket's
-// raw writes ended), not CPU-authored ones: never passes gate A by the XNATIVE_UP_ROWPUB contract.
+// A raw GPU write needs a full upload even if CPU uploads can take a shortcut.
 void execConvertMaintUploadGpuEnded(Exec *e, const ExecConvert *jobs, uint32_t n);
 // Priority signalless RO revive upload on MAINT (16): runs ahead of older queued non-map title
 // SUBMITs (and non-conflicting MAINT items) so lazy SRV materialization + upload + patchViewRows
@@ -678,12 +663,6 @@ int execVaInUse(Exec *e, uint64_t va, uint64_t bytes);
 uint64_t execEndedOk(Exec *e);
 // Lock-free failure predicate (1 if device-lost, quit, submit-halted, or any failed GPU ticket seen).
 int execHasFailure(Exec *e);
-// Internal Tex helper: delivers ended conversion jobs via `emit` while pinning emit_inflight so concurrent
-// texRemove()/touch() cannot invoke gone_fn (execReleaseAfterQueued) before emit finishes enqueuing into exec.
-struct Tex;
-uint32_t texEndedEmit(struct Tex *t, uint64_t ticket,
-                      void (*emit)(void *ctx, const ExecConvert *jobs, uint32_t n), void *ctx);
-
 // where the waits of the ticket being begun came from, per source HW queue (EXEC_WS_* bits). Valid
 // only inside dev.begin of that ticket (exec thread). Recorded only with XNATIVE_PASS_PROF > 0 (else all zero).
 // with EXEC_WS_RB, which rb_scoped_req branch admitted the binding (highest) waited ticket of that HW queue:
@@ -725,7 +704,7 @@ typedef struct {
   uint64_t vis_row_pub, vis_ever_written, vis_uav_rt;
   uint64_t alias_multi_va, alias_unmapped, alias_scoped, alias_wait_rw, alias_wait_wb, alias_rw_disjoint;
   uint64_t alias_outside, alias_host, alias_pages_cap, alias_no_fn;
-  uint64_t other_shape, other_noobj, other_demat, other_rt_live, other_mc2, other_coh_gate,
+  uint64_t other_shape, other_noobj, other_demat, other_mc2,
            other_serial, other_pending_sync, other_first, other_unstamped, other_unassigned, other_conv_pending;
   // scoped uploads run on HW2 (hw2_ok items, hw2_jobs jobs, hw2_bytes source bytes);
   // hw2_fb_open: kept on HW0 because it depends on the open HW0 batch; hw2_fb_other: any other HW2 precondition failed.
@@ -738,16 +717,14 @@ typedef struct {
   // scoped uploads that passed gate A's row_pub check only by the CPU-authored WAR
   // contract (vis_row_pub_contract), and the in-flight HW1/HW2 tickets their effective waits skipped.
   uint64_t vis_row_pub_contract, row_pub_contract_saved;
-  // scoped uploads that bypassed in-flight HW1/HW2 work but did not isolate their ticket:
-  // iso_skip_off (mode 0), iso_skip_superseded (mode 2: a later HW0 upload queued before every HW1/HW2 SUBMIT).
+  // A later upload can cover the wait before the next submit.
   uint64_t iso_skip_off, iso_skip_superseded;
   // why a scoped upload missed the HW2 lane (each hw2_fb_other counts exactly one EXEC_UP2_WHY_*), the source
   // bytes of the ones only the size floor kept on HW0 (hw2_small_bytes), split by size (hw2_small_lt64k: < 64 KiB),
   // and HW2 group members admitted below the floor (hw2_member_small: they join an open HW2 upload ticket).
   uint64_t hw2_why[8];
   uint64_t hw2_small_bytes, hw2_small_lt64k, hw2_member_small;
-  // vis_scoped: uploads scoped by XNATIVE_UP_VIS_SCOPE=1 (bindless/UAV/ever_written waited via
-  // off-tgt tk_shd instead of UP_FB_VIS); iso_skip_no_waiter: mode 3 skipped HW0 isolation (no queued HW1/HW2 SUBMIT).
+  // Count waits for shader access and cases with no other queue waiting.
   uint64_t vis_scoped, iso_skip_no_waiter;
 } ExecUpStats;
 // up_hw2_why reasons ([UPLOAD_SCOPE_HW2] names: k_up2_why_name in exec.c).

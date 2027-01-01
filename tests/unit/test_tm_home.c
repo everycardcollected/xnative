@@ -528,7 +528,7 @@ static void on_alarm(int s) {   // it stood still: say so and end; nobody has to
   (void)!write(1, m, sizeof m - 1);
   _exit(1);
 }
-#ifndef TM_HOME_MAIN   // test_tm_older.c includes this file and has its own
+#ifndef TM_HOME_MAIN
 #define TM_HOME_MAIN main
 #endif
 int TM_HOME_MAIN(int argc, char **argv) {

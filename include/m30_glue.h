@@ -82,12 +82,12 @@ typedef struct {
 } M30GlueConfig;
 
 typedef struct {
-  uint32_t census_total;           // 635 distinct host symbols the game imports
-  uint32_t task_l_impl;            // IMPL in host_rt alone (477 default, 492 assume_abi=1)
-  uint32_t task_l_trap;            // TRAP_UNIMPL in host_rt alone (158 default, 143 assume_abi=1)
-  uint32_t m30_eh_upgraded;        // TRAP_UNIMPL -> IMPL by exceptions (+15)
-  uint32_t m30_win32_upgraded;     // TRAP_UNIMPL -> IMPL by threads and thread pool (+22)
-  uint32_t m30_app_io_upgraded;    // TRAP_UNIMPL -> IMPL by app I/O (+9)
+  uint32_t census_total;
+  uint32_t task_l_impl;
+  uint32_t task_l_trap;
+  uint32_t m30_eh_upgraded;
+  uint32_t m30_win32_upgraded;
+  uint32_t m30_app_io_upgraded;
   uint32_t win32_rerouted_existing;// host_rt functions replaced by os_win32's
   uint32_t combined_impl;          // all IMPL together
   uint32_t combined_trap;          // remaining TRAP_UNIMPL (loud traps)
@@ -114,11 +114,10 @@ OsErr m30GlueLookup(M30Glue *g, const char *dll, const char *name, uint32_t ordi
 // Query combined status and provider for HostRegistry entry index `idx`.
 HostStatus m30GlueEntryStatus(const M30Glue *g, uint32_t idx, M30Provider *prov_out);
 
-// Calls a thunk: a replaced one directly, everything else through hostInvoke().
+// Calls an override directly or passes the entry to hostInvokeEntrySyncErr.
 HostOutcome m30GlueInvoke(M30Glue *g, uint64_t va, HostRegs *regs);
 HostOutcome m30GlueInvokeIdx(M30Glue *g, uint32_t idx, HostRegs *regs);
 
-// Counts over all 635 imported host symbols.
 void m30GlueGetStats(const M30Glue *g, M30GlueStats *out);
 
 // HostRegs <-> OsX64Context.

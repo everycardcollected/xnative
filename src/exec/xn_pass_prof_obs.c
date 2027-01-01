@@ -1,5 +1,6 @@
 // xn_pass_prof_obs.c: the encoder-level pass profile (PASS_PROF `enc`) as an observer (include/xn_observer.h). Pure C11.
 #include "xn_pass_prof_obs.h"
+#include "exec_gpu_span.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -91,11 +92,6 @@ typedef struct PpObsTicket {
 } PpObsTicket;
 
 typedef struct {
-  double s;
-  double e;
-} PpObsSpan;
-
-typedef struct {
   uint8_t kind;
   uint8_t mesh;
   uint8_t is_mixed;
@@ -140,11 +136,11 @@ struct XnPassProfObs {
   double sum_ticket_ms;
   double sum_seg_ms;
 
-  PpObsSpan *t_spans;
+  GpuSpan *t_spans;
   uint32_t n_t_spans;
   uint32_t cap_t_spans;
 
-  PpObsSpan *s_spans;
+  GpuSpan *s_spans;
   uint32_t n_s_spans;
   uint32_t cap_s_spans;
 
@@ -180,51 +176,24 @@ static void obs_fmt_rt_str(const PpObsPass *p, char *out, size_t max) {
   if (w > 0 && pos + (size_t)w < max) pos += (size_t)w;
 }
 
-static int span_cmp(const void *a, const void *b) {
-  double sa = ((const PpObsSpan *)a)->s, sb = ((const PpObsSpan *)b)->s;
-  return (sa < sb) ? -1 : (sa > sb) ? 1 : 0;
-}
-
 static int bucket_cmp(const void *a, const void *b) {
   double ma = ((const PpObsBucket *)a)->total_ms, mb = ((const PpObsBucket *)b)->total_ms;
   return (ma > mb) ? -1 : (ma < mb) ? 1 : 0;
 }
 
-static void compute_union_ms(PpObsSpan *sp, uint32_t n, double *out_union_ms, double *out_span_ms) {
-  *out_union_ms = 0.0;
-  *out_span_ms = 0.0;
-  if (!n || !sp) return;
-  qsort(sp, n, sizeof *sp, span_cmp);
-  double min_s = sp[0].s, max_e = sp[0].e;
-  double cs = sp[0].s, ce = sp[0].e, u = 0.0;
-  for (uint32_t i = 1; i < n; i++) {
-    if (sp[i].e > max_e) max_e = sp[i].e;
-    if (sp[i].s <= ce) {
-      if (sp[i].e > ce) ce = sp[i].e;
-    } else {
-      u += (ce - cs);
-      cs = sp[i].s;
-      ce = sp[i].e;
-    }
-  }
-  u += (ce - cs);
-  *out_union_ms = u * 1e3;
-  *out_span_ms = (max_e - min_s) * 1e3;
-}
-
-static void add_span_locked(XnPassProfObs *obs, PpObsSpan **arr, uint32_t *n, uint32_t *cap,
+static void add_span_locked(XnPassProfObs *obs, GpuSpan **arr, uint32_t *n, uint32_t *cap,
                             double s, double e) {
   if (!(s > 0.0 && e > s)) return;
   if (*n >= PP_OBS_MAX_SUM_SPANS) { obs->drop_spans++; return; }
   if (*n == *cap) {
     uint32_t nc = *cap ? (*cap * 2u) : 256u;
     if (nc > PP_OBS_MAX_SUM_SPANS) nc = PP_OBS_MAX_SUM_SPANS;
-    PpObsSpan *nb = (PpObsSpan *)realloc(*arr, (size_t)nc * sizeof *nb);
+    GpuSpan *nb = (GpuSpan *)realloc(*arr, (size_t)nc * sizeof *nb);
     if (!nb) { obs->drop_spans++; return; }
     *arr = nb;
     *cap = nc;
   }
-  (*arr)[(*n)++] = (PpObsSpan){ .s = s, .e = e };
+  (*arr)[(*n)++] = (GpuSpan){ .s = s, .e = e };
 }
 
 static uint32_t pass_is_mixed(const PpObsPass *p) {
@@ -352,9 +321,9 @@ typedef struct {
   uint32_t alloc_failed;
   double sum_ticket_ms;
   double sum_seg_ms;
-  PpObsSpan *t_spans;
+  GpuSpan *t_spans;
   uint32_t n_t_spans;
-  PpObsSpan *s_spans;
+  GpuSpan *s_spans;
   uint32_t n_s_spans;
   PpObsBucket *buckets;
   uint32_t n_buckets;
@@ -398,8 +367,8 @@ static void detach_summary_locked(XnPassProfObs *obs, DetachedSummary *ds) {
 static void emit_detached_summary(DetachedSummary *ds, ExecPassProfSnapshot *out_snap) {
   if (!ds || ds->submitted == 0u) return;
   double t_ugpu = 0.0, t_span = 0.0, s_ugpu = 0.0, s_span = 0.0;
-  compute_union_ms(ds->t_spans, ds->n_t_spans, &t_ugpu, &t_span);
-  compute_union_ms(ds->s_spans, ds->n_s_spans, &s_ugpu, &s_span);
+  pp_union_ms(ds->t_spans, ds->n_t_spans, &t_ugpu, &t_span);
+  pp_union_ms(ds->s_spans, ds->n_s_spans, &s_ugpu, &s_span);
   double denom = (t_ugpu > 1e-6) ? t_ugpu : ((s_ugpu > 1e-6) ? s_ugpu : ds->sum_seg_ms);
 
   if (ds->n_buckets && ds->buckets) {

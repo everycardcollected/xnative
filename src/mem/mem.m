@@ -1,8 +1,4 @@
-// Layer mem (mem.h, CONTRACT.md). Built without ARC. One lock holds the tables; every wait (GPU, brackets, by-hand accesses, the touch
-// handler) lets it go. Nothing here reads or writes title addresses under the lock: bytes are reached through their owner's mapping, so a
-// fault never finds its own thread inside. Placement: the whole title range is taken at create, before anybody else can; addresses chosen
-// here start at 520 GiB, below is room for the image (0x8140000000), and [MEM_HI, 1 TiB) stays unmapped for run-time code (MAP_JIT takes
-// an address as a hint only, so nothing may lie there).
+// Release the table lock before waiting or touching memory that can fault.
 #import <Metal/Metal.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -113,8 +109,7 @@ struct Mem {
   DeferOp **deferAt;
   Reach *reach; uint32_t reachN, reachRoom, reachFree; Change *changes; Bracket *brackets; Asker *askers; Edit *edits, *unlandedHead, *unlandedTail; DeferOp *deferHead, *deferTail; uint32_t deferCount, deferLiveFaults; uint64_t deferLiveEpoch, lastDrainLow, lastDrainSig; int deferDirty; uint64_t committed, low, lastEventTicket, tableGen; int failed, idle, gpu_fallback; // low: the oldest ticket that has not ended
   uint8_t ended_ring[FLIGHT];
-  MemUnmappedMode unmapped_mode;
-  Hand hand[HANDS]; int hands; char *scratch; MemTouch touch; void *ctx; MemCounts count; uint64_t aliases;
+  Hand hand[HANDS]; int hands; char *scratch; MemTouch touch; void *ctx; MemCounts count;
   uint32_t touch_busy;  // touch-hook calls in flight (memSetTouch waits them out)
   Guard guard;  // the touch hook keeps its own table in lacks
   uint64_t lock_t0;    // XNATIVE_STALL_XRAY: when the holder took the lock (0: not timed); under the lock
@@ -1103,7 +1098,7 @@ Mem *memCreateWithResidency(void *deviceHandle, MemErr *why, int detached) { @au
   // other into a sparse buffer of which every page shows one page of zeros (zeroed in memCreate, mapped at the first submission): a
   // store there is found by memZeroClean. Unmapped pages of a window read zero and lose stores, which nothing finds.
   ok = ok && (m->nowhere = [d newBufferWithLength:2ull << 30 options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked placementSparsePageSize:MTLSparsePageSize64]) && (m->steer = [d newBufferWithLength:8192 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]);
-  for (uint64_t i = 0; ok && i < 1024; i++) { uint64_t va = i << 30; uint32_t s = slot(m, va); (void)s; ((uint64_t *)m->steer.contents)[i] = m->nowhere.gpuAddress - va; } // opened points a GiB at its window
+  for (uint64_t i = 0; ok && i < 1024; i++) { uint64_t va = i << 30; ((uint64_t *)m->steer.contents)[i] = m->nowhere.gpuAddress - va; } // opened points a GiB at its window
   MTLHeapDescriptor *h = heapOf(EXT_MIN); ok = ok && (m->dead = [d newHeapWithDescriptor:h]) && (m->zero = [m->dead newBufferWithLength:MEM_PAGE options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked offset:ZERO * MEM_PAGE]);
   if (!ok) { freeAll(m); return NULL; }
   memset(m->zero.contents, 0, MEM_PAGE);
@@ -1290,7 +1285,7 @@ static void reap_body(Mem *m) {
   atomic_thread_fence(memory_order_seq_cst); // pairs with memPagePin()'s seq_cst fetch_add before checking taken[p]
   if (m->decouple) {
     // Reap empty GPU slabs strictly under Invariant R1: gpu_refs == 0 && pins == 0 && past(edit).
-    // Pass 1 removes from XnLedger and commits strictly BEFORE Pass 2 releases MTLBuffer + MTLHeap (D6 Rule 2 / C5).
+    // Commit removals from the residency set before releasing buffers and heaps.
     MemSlabPool *pool = &m->slab_pool;
     uint32_t reclaim_stk[256];
     uint32_t *reclaim = reclaim_stk, cap = 256u, nreclaim = 0u;
@@ -1564,9 +1559,7 @@ static int migratePageBytesAndAliases(Mem *m, uint32_t p, char *dst_ptr, const c
   return ok;
 }
 // Promote freshly allocated zeroed pages [first, first + n) (ZERO CPU aliases yet) into GPU slabs.
-// Keep impl_Commit / VirtualAlloc(MEM_GRAPHICS) bulk commits on 64 MiB (MEM_SLAB_MAX_PAGES = 1024) slabs,
-// matching legacy EXT_DEFAULT = 64 MiB so persistent linear readback textures never straddle 4 MiB slab boundaries
-// (0 MEM_LIN_REJ_CROSS_EXTENT). Streaming XMemMapPhysicalPages[Scatter] pools go through promotePagesLocked (4 MiB slabs).
+// Keep bulk commits on 64 MiB slabs so a linear readback texture can fit in one extent.
 static int promoteFreshRunLocked(Mem *m, uint32_t first, uint32_t n) {
   if (!m->decouple || !n) return 1;
   uint32_t done = 0u;
@@ -1650,11 +1643,7 @@ static int promoteRunBatchLocked(Mem *m, uint32_t *run, uint32_t rk) {
   }
   return 1;
 }
-// Promote any host-only pages in pages[0..n) to GPU slabs.
-// Strictly consecutive physical runs in (slab_default_pages, slab_contig_max_pages] (e.g. 4..16 MiB
-// SharedLinear RTs/buffers) keep one contiguous slab; bulk contiguous runs (> slab_contig_max_pages) and all
-// non-contiguous scattered runs (XMemMapPhysicalPagesScatter) pack into slab_default_pages (4 MiB) slabs!
-// Caller holds lock(m). Returns 1 on success, 0 on OOM/failure.
+// Keep consecutive runs together when they fit and pack scattered pages into 1 MiB slabs under the lock.
 static int promotePagesLocked(Mem *m, const uint32_t *pages, uint32_t n) {
   shut(m);
   if (!m->decouple || !pages || !n) return 1;
@@ -1690,14 +1679,13 @@ static int promotePagesLocked(Mem *m, const uint32_t *pages, uint32_t n) {
       }
       continue;
     }
-    // Scattered or small (<= def_p) run: pack up to def_p (4 MiB) unique unpromoted pages into a 4 MiB slab.
     uint32_t rk = 0u;
     while (i < n && rk < def_p) {
       uint32_t q = pages[i];
       if (q == MEM_NONE || q >= HOST || !m->taken[q] ||
           atomic_load_explicit(&m->gpu_slot[q], memory_order_relaxed) != MEM_NONE)
         break;
-      // Do not consume the start of a > def_p strictly consecutive run into a scattered 4 MiB chunk.
+      // Leave the next long run intact.
       if (rk > 0u && q != run[rk - 1u] + 1u && i + def_p < n && pages[i + 1u] == q + 1u) {
         uint32_t peek = 1u;
         while (i + peek < n && peek <= def_p) {
@@ -1888,7 +1876,7 @@ static MemErr strip(Mem *m, uint32_t g, uint32_t n, uint32_t skip0, uint32_t ski
   free(gs); return e;
 }
 static void busyRange(Mem *m, uint32_t g, uint32_t n, int on) { shut(m); for (uint32_t i = 0; i < n; i++) busy(m, &(uint32_t){g + i}, 1, on); }
-static MemErr impl_Release(Mem *m, uint64_t va, uint64_t bytes) {
+MemErr memRelease(Mem *m, uint64_t va, uint64_t bytes) {
   if (!bytes || va % MEM_PAGE || bytes % MEM_PAGE) return MEM_ALIGN;
   if (!inside(va, bytes)) return MEM_RANGE;
   lock(m); uint32_t g = grain(va), n = (uint32_t)(bytes / MEM_PAGE); MemErr e = gate(m, NULL, 0, va, bytes);
@@ -1901,7 +1889,7 @@ static int units(uint64_t va, uint64_t bytes) { return bytes && !(va % MEM_UNIT)
 static uint64_t unitOf(uint64_t va) { return (va - MEM_LO) / MEM_UNIT; }
 static uint32_t norm(uint32_t r) { return r & MEM_W ? r | MEM_R : r; }
 enum { RIGHTS = 15, ATTRS = MEM_WC | MEM_NOCACHE | MEM_GPU_NONE | MEM_GPU_R | MEM_GPU_RW, CACHE = MEM_WC | MEM_NOCACHE };
-static MemErr impl_Commit(Mem *m, uint64_t va, uint64_t bytes, uint32_t rights, int gpu) {
+MemErr memCommit(Mem *m, uint64_t va, uint64_t bytes, uint32_t rights, int gpu) {
   if (!units(va, bytes) || (gpu && (va % MEM_PAGE || bytes % MEM_PAGE)) || rights & ~(uint32_t)(RIGHTS | ATTRS)) return MEM_ALIGN;
   if (!inside(va, bytes)) return MEM_RANGE;
   rights = norm(rights); lock(m); uint32_t g = grain(va), n = grain(va + bytes - 1) - g + 1, want = 0; MemErr e = gate(m, NULL, 0, va, bytes);
@@ -1926,7 +1914,7 @@ static MemErr impl_Commit(Mem *m, uint64_t va, uint64_t bytes, uint32_t rights, 
   if (flushed_busy) busyRange(m, g, n, 0);
   unlock(m); return e;
 }
-static MemErr impl_Decommit(Mem *m, uint64_t va, uint64_t bytes) {
+MemErr memDecommit(Mem *m, uint64_t va, uint64_t bytes) {
   if (!units(va, bytes)) return MEM_ALIGN;
   if (!inside(va, bytes)) return MEM_RANGE;
   lock(m); while (__builtin_expect(m->cap_quiesce, 0)) waitMoved(m);
@@ -2228,9 +2216,6 @@ static MemErr map(Mem *m, uint64_t va0, const uint64_t *vas, const uint32_t *pag
 }
 MemErr memMap(Mem *m, uint64_t va, const uint32_t *pages, uint32_t n, uint32_t rights) { return map(m, va, NULL, pages, n, rights); }
 MemErr memScatter(Mem *m, const uint64_t *va, const uint32_t *pages, uint32_t n, uint32_t rights) { return map(m, 0, va, pages, n, rights); }
-MemErr memCommit(Mem *m, uint64_t va, uint64_t bytes, uint32_t rights, int gpu) { return impl_Commit(m, va, bytes, rights, gpu); }
-MemErr memDecommit(Mem *m, uint64_t va, uint64_t bytes) { return impl_Decommit(m, va, bytes); }
-MemErr memRelease(Mem *m, uint64_t va, uint64_t bytes) { return impl_Release(m, va, bytes); }
 // ---- faults
 static int allowed(uint8_t u, uint32_t access) { return u & U_ON && !(u & MEM_GUARD) && u & access; }
 static uint32_t backingAt(Mem *m, uint32_t g) { return m->cpu[g] ? m->cpu[g] : (m->gpu_fallback && (m->flags[g] & F_RES) ? m->gpu[g] : 0); }
@@ -2251,7 +2236,7 @@ static void grantMask(Mem *m, uint32_t p, uint32_t mask, uint32_t access) {
 // The lock goes, then macOS is called for these granules of addresses.
 static void outside(Mem *m, uint32_t *gb, uint32_t gn) {
   outBegin(m); unlock(m);
-  (void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT);
+  (void)memRunsFlush(gb, gn, applyOut, m);
   outEnd(m);
 }
 // The host protection of page p after a grant, on every alias. Lets the lock go; `again`: and takes it back.
@@ -2712,7 +2697,7 @@ void memFaultDone(Mem *m, uint64_t addr, uint32_t bytes) {
 }
 // ---- brackets
 static uint32_t *pagesOf(Mem *m, uint32_t g0, uint32_t n, uint32_t *k) { uint32_t *p = malloc(n * 4ull + 4); *k = 0; for (uint32_t i = 0; p && i < n; i++) { uint32_t bg = backingAt(m, g0 + i); if (bg && bg - 1 < HOST) p[(*k)++] = bg - 1; } return p; }
-static void *impl_HostBegin(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, uint64_t *bad) {
+void *memHostBegin(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, uint64_t *bad) {
   uint64_t none; if (!bad) bad = &none;
   Bracket *b = calloc(1, sizeof *b); if (!b) die("lost-backing");
   // Reads the tables, then puts a bracket in the list, which copies do not walk (brackets_by[]). Marks wait for brackets under the lock.
@@ -3056,7 +3041,7 @@ static int hostWrite(Mem *m, uint64_t va, const void *src, uint64_t bytes, uint6
     k = HP - ((va + at) & (HP - 1));
     if (k > bytes - at) k = bytes - at;
     if (directTry(m, va + at, (void *)((const char *)src + at), k, MEM_W) || copyTry(m, va + at, (void *)((const char *)src + at), k, MEM_W)) continue;
-    void *p = impl_HostBegin(m, va + at, k, MEM_W, bad);
+    void *p = memHostBegin(m, va + at, k, MEM_W, bad);
     if (!p) return 0;
     memcpy(p, (const char *)src + at, (size_t)k);
     memHostEnd(m, va + at, k);
@@ -3097,7 +3082,7 @@ int memHostChange32(Mem *m, uint64_t va, uint32_t mask, uint32_t value, uint32_t
   *found = was;
   return 1;
 }
-static MemPin *impl_PinCreate(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, void **host_ptr, MemErr *why) {
+MemPin *memPinCreate(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, void **host_ptr, MemErr *why) {
   if (host_ptr) *host_ptr = NULL;
   if (why) *why = MEM_OK;
   if (!bytes || va < MEM_LO || va >= MEM_HI || bytes > MEM_HI - va) { if (why) *why = MEM_RANGE; return NULL; }
@@ -3177,7 +3162,6 @@ void memPinRelease(Mem *m, MemPin *pin) {
   }
   unlock(m); free(target->pages); free(target);
 }
-void memSetUnmappedMode(Mem *m, MemUnmappedMode mode) { lock(m); m->unmapped_mode = mode; unlock(m); }
 void memSetGpuFallback(Mem *m, int on) { lock(m); m->gpu_fallback = on != 0; unlock(m); }
 // With exclusions held, shutdown returns once no call of the previous hook is in flight, so its
 // owner may free what the hook touches. A hook call blocked on its owner (pt_mem: an excluded unit) must be woken
@@ -3187,7 +3171,7 @@ void memSetTouch(Mem *m, MemTouch f, void *ctx) {
   while (m->touch_busy) { unlock(m); usleep(100); lock(m); }
   unlock(m);
 }
-static void impl_PageTouchWrite(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) {
+void memPageTouchWrite(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) {
   if (!m || !bytes || p >= HOST || off >= MEM_PAGE) return;
   uint32_t end = off + bytes > MEM_PAGE ? (uint32_t)MEM_PAGE : off + bytes;
   uint32_t p0 = off / HP, p1 = (end - 1) / HP;
@@ -3217,14 +3201,14 @@ static void impl_PageTouchWrite(Mem *m, uint32_t p, uint32_t off, uint32_t bytes
     unlock(m);
   }
 }
-static void *impl_PageHostBegin(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) {
+void *memPageHostBegin(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) {
   if (!m || !bytes || p >= HOST || off >= MEM_PAGE) return NULL;
   uint32_t end = off + bytes > MEM_PAGE ? (uint32_t)MEM_PAGE : off + bytes;
   uint32_t p0 = off / HP, p1 = (end - 1) / HP;
   uint32_t pmask = ((1u << (p1 - p0 + 1u)) - 1u) << p0;
   Bracket *b = calloc(1, sizeof *b);
   if (!b) return NULL;
-  lockOpen(m); // as impl_HostBegin; a page bracket is not one that copies ask about
+  lockOpen(m); // as memHostBegin; a page bracket is not one that copies ask about
   Asker me_; askerIn(m, &me_);
   g_last_touch_src = MEM_SRC_PAGE;
   if (__builtin_expect(m->watch != NULL, 0) && m->taken[p]) watchHitPage(m, p, p0, p1, MEM_W);
@@ -3339,7 +3323,7 @@ again:
   flipOut(m);
   for (uint32_t i = 0; i < n; i++) {
     for (uint32_t a = m->head[pages[i]]; a; a = m->next[a - 1]) {
-      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT); gn = 0; }
+      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m); gn = 0; }
       gb[gn++] = a - 1;
     }
   }
@@ -3375,7 +3359,7 @@ MemErr memGuardProtect(Mem *m, const uint32_t (*arm)[2], uint32_t n) {
     int u = parts && page(m, p) ? inUse(m, p, parts, 1, t0, &until, &ns) : 0;
     if (u == 2) { e = MEM_BUSY; break; }
     if (u) { // the arms before this one take effect before the lock goes, so they need no second look
-      (void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT); gn = 0;
+      (void)memRunsFlush(gb, gn, applyOut, m); gn = 0;
       waitHoldFor(m, ns);
       if (!gd->on) { e = MEM_NOT_RESERVED; break; }
       continue;
@@ -3387,14 +3371,14 @@ MemErr memGuardProtect(Mem *m, const uint32_t (*arm)[2], uint32_t n) {
     if (p >= gd->end) gd->end = p + 1;
     for (uint32_t k = 0; k < 4; k++) if (parts >> k & 1) m->rev[p * 4ull + k]++; // an answer computed before this grants nothing
     for (uint32_t a = m->head[p]; a; a = m->next[a - 1]) {
-      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT); gn = 0; }
+      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m); gn = 0; }
       gb[gn++] = a - 1;
     }
     i++;
   }
   flipOut(m); markShow(m, gb, gn); return e;
 }
-// R86-16C (F3, landed reads): never-waiting edits of the R bit of write-protected parts (W stays lacking). memMark
+// never-waiting edits of the R bit of write-protected parts (W stays lacking). memMark
 // waits for host brackets / by-hand accesses because a mark may take W away from an access in progress; neither of these
 // touches W: a part that lacks W has no host write bracket or by-hand write in progress (both are granted W first), and
 // a read in progress may finish (it began before the protection changed: a permitted race outcome). So they run on any
@@ -3405,7 +3389,7 @@ static void markReadBitAliases(Mem *m, const uint32_t *pages, uint32_t n) {
   uint32_t gb[512], gn = 0;
   for (uint32_t i = 0; i < n; i++)
     for (uint32_t a = m->head[pages[i]]; a; a = m->next[a - 1]) {
-      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m, MEM_RUNS_EXACT); gn = 0; }
+      if (gn == sizeof gb / sizeof gb[0]) { (void)memRunsFlush(gb, gn, applyOut, m); gn = 0; }
       gb[gn++] = a - 1;
     }
   markShow(m, gb, gn);
@@ -4075,7 +4059,7 @@ int memGpuRangeAliased(Mem *m, uint64_t va, uint64_t bytes) {
   for (uint32_t i = grain(va), last = grain(va + bytes - 1); i <= last; ++i) {
     uint32_t b = m->gpu[i];
     // SharedLinear textures live on m->ext[e].dense aliasing the same MTLHeap pages as m->window[slot].
-    // Any page pinned by m->lin.pin[] MUST report aliased so XNATIVE_LEAN_VIS never drops ResourceAlias visibility!
+    // A linear texture pin requires alias visibility even for a page with one mapping.
     if (!b || b - 1 >= HOST || m->refs[b - 1] != 1 || memLinPagePinned(&m->lin, b - 1)) { alias = 1; break; }
   }
   if (shared) copyLeave(m); else unlock(m);
@@ -4117,7 +4101,7 @@ uint32_t memGpuRangeRbAlias(Mem *m, uint64_t va, uint64_t bytes) {
 }
 // exec thread only (memGpuSubmit's thread is the table's single writer, mem.h): plain relaxed loads of
 // m->gpu[], no lock and no copyEnter CAS, one walk; the run builder is exec_bar_defer.h's (unit-tested with it).
-_Static_assert(MEM_PAGE == (1ull << XN_BD_PG_SHIFT) && XN_BD_PHYS_OK == 0 && MEM_RB_UNBACKED != 0u, "R86-13c: phys runs");
+_Static_assert(MEM_PAGE == (1ull << XN_BD_PG_SHIFT) && XN_BD_PHYS_OK == 0 && MEM_RB_UNBACKED != 0u, "phys runs");
 uint32_t memGpuPhysRunsSl(Mem *m, uint64_t va, uint64_t bytes, uint64_t (*runs)[2], uint32_t cap,
                           uint32_t *out_n, int *out_has_sl) {
   *out_n = 0u;
@@ -4138,60 +4122,6 @@ uint32_t memGpuPhysRunsSl(Mem *m, uint64_t va, uint64_t bytes, uint64_t (*runs)[
   *out_n = xn_bd_runb_done(&b);
   if (out_has_sl) *out_has_sl = has_sl;
   return XN_BD_PHYS_OK;
-}
-static int cmpPhysRun(const void *a, const void *b) {
-  const uint64_t *x = (const uint64_t *)a, *y = (const uint64_t *)b;
-  if (x[0] != y[0]) return (x[0] > y[0]) - (x[0] < y[0]);
-  return (x[1] > y[1]) - (x[1] < y[1]);
-}
-uint32_t memPhysRuns(Mem *m, uint64_t va, uint64_t bytes, uint64_t (*runs)[2], uint32_t cap, uint32_t *out_n) {
-  if (out_n) *out_n = 0u;
-  if (!m || !bytes || !runs || !cap || !inside(va, bytes)) return MEM_PHYS_RUNS_UNBACKED;
-  const uint64_t hi = va + bytes; // inside() guarantees no wrap and hi <= MEM_HI
-  const uint32_t g0 = grain(va);
-  const uint32_t glast = grain(hi - 1u);
-  uint32_t rc = MEM_PHYS_RUNS_OK;
-  uint32_t n = 0u;
-  int shared = copyEnter(m);
-  if (!shared) lock(m);
-  for (uint32_t g = g0; g <= glast; ++g) {
-    uint32_t e = m->cpu[g];
-    if (!e) e = m->gpu[g];
-    if (!e || e - 1u >= HOST) { rc = MEM_PHYS_RUNS_UNBACKED; break; }
-    const uint64_t gva = addressOf(g);
-    const uint64_t seg_lo = (va > gva) ? (va - gva) : 0ull;
-    const uint64_t seg_hi = (hi < gva + MEM_PAGE) ? (hi - gva) : MEM_PAGE;
-    const uint64_t plo = ((uint64_t)(e - 1u) << 16) | seg_lo;
-    const uint64_t phi = ((uint64_t)(e - 1u) << 16) + seg_hi;
-    if (n > 0u && runs[n - 1u][1] == plo) {
-      runs[n - 1u][1] = phi;
-    } else if (n < cap) {
-      runs[n][0] = plo;
-      runs[n][1] = phi;
-      n++;
-    } else {
-      rc = MEM_PHYS_RUNS_OVERFLOW;
-      break;
-    }
-  }
-  if (shared) copyLeave(m); else unlock(m);
-  if (rc != MEM_PHYS_RUNS_OK) return rc;
-  if (n > 1u) {
-    qsort(runs, n, sizeof runs[0], cmpPhysRun);
-    uint32_t w = 0u;
-    for (uint32_t i = 0u; i < n; ++i) {
-      if (w > 0u && runs[w - 1u][1] >= runs[i][0]) {
-        if (runs[i][1] > runs[w - 1u][1]) runs[w - 1u][1] = runs[i][1];
-      } else {
-        runs[w][0] = runs[i][0];
-        runs[w][1] = runs[i][1];
-        w++;
-      }
-    }
-    n = w;
-  }
-  if (out_n) *out_n = n;
-  return MEM_PHYS_RUNS_OK;
 }
 uint64_t memLinLeaseGen(Mem *m) { return m ? atomic_load_explicit(&m->linGen, memory_order_acquire) : 0u; }
 uint64_t memGpuTableGen(Mem *m) { return m ? __atomic_load_n(&m->tableGen, __ATOMIC_ACQUIRE) : 0u; }
@@ -4216,10 +4146,9 @@ uint32_t memGpuRangeUpAlias(Mem *m, uint64_t va, uint64_t bytes) {
 //   lin.pin[p]   pinned / unpinned by guest and completion threads (lock held, atomic RMW, then linGen++ release):
 //                acquire load. Pins are taken before the binding (so any texture over them) exists.
 //   lin.pin / phys_pages / own: immutable after create.
-// The memDecoupleTest* / memBarFactsTest* harness writers also write gpu[] / refs[]; they are CPU-only test entry
-// points (never called in production) and bump tableGen like memGpuSubmitEx so a cached fact never survives them.
-_Static_assert(MEM_BAR_UNBACKED == MEM_RB_UNBACKED && MEM_BAR_MULTI_VA == MEM_RB_MULTI_VA, "W23-MEM-BAR: RbAlias bits");
-_Static_assert(BAR_SETS <= 256 && BAR_WAYS == 2, "W23-MEM-BAR: bar_mru is one way index per set");
+// The CPU test harness also bumps tableGen after changing gpu[] or refs[].
+_Static_assert(MEM_BAR_UNBACKED == MEM_RB_UNBACKED && MEM_BAR_MULTI_VA == MEM_RB_MULTI_VA, "RbAlias bits");
+_Static_assert(BAR_SETS <= 256 && BAR_WAYS == 2, "bar_mru is one way index per set");
 // inside(va, bytes) holds. memGpuRangeAliased's window test; a Mem without window geometry (own 0: the CPU-only
 // harness) answers WINDOW, the conservative side.
 static uint32_t barWindow(Mem *m, uint64_t va, uint64_t bytes) {
@@ -4846,29 +4775,30 @@ MemErr memPromoteVaToGpu(Mem *m, uint64_t va, uint64_t bytes) {
 const char *memText(MemErr e) { static const char *t[] = {"ok", "not aligned, or not a size or right this call takes", "outside the title's addresses", "taken", "not reserved", "not committed", "no such page", "another cache attribute than the page's other aliases", "Metal or the host has no more; nothing changed", "held by this thread's bracket, or still mapped"}; return (unsigned)e < sizeof t / sizeof *t ? t[e] : "?"; }
 
 static void applyQuiesce(Mem *m) {
-  uint64_t from = 0, count = 0; int want = 0;
+  __block uint64_t from = 0, count = 0; __block int want = 0;
+  // As in applyAt: a right that goes leaves the table before the call, one that comes enters it after.
+  void (^flush)(void) = ^{
+    if (!count) return;
+    if (mprotect((void *)(MEM_LO + from * HP), count * HP, host(want))) die("lost-backing");
+    for (uint64_t k = from; k < from + count; k++) setProt(m, k, want);
+    count = 0;
+  };
   for (uint32_t g = 0; g < GRAINS; g++) {
-    if (!m->cpu[g] || (m->flags[g] & F_DEFER)) {
-      if (count) { if (mprotect((void *)(MEM_LO + from * HP), count * HP, host(want))) die("lost-backing"); count = 0; }
-      continue;
-    }
+    if (!m->cpu[g] || (m->flags[g] & F_DEFER)) { flush(); continue; }
     uint64_t hp0 = (uint64_t)g * 4ull;
     for (int p = 0; p < 4; p++) {
       uint64_t hp = hp0 + (unsigned)p;
       int r = least(m, g, p);
       int change = r != protAt(m, hp);
-      if (count && (!change || r != want)) {
-        if (mprotect((void *)(MEM_LO + from * HP), count * HP, host(want))) die("lost-backing");
-        count = 0;
-      }
+      if (count && (!change || r != want)) flush();
       if (change) {
         if (!count) { from = hp; want = r; }
         count++;
-        setProt(m, hp, r);
+        setProt(m, hp, r & protAt(m, hp));
       }
     }
   }
-  if (count) { if (mprotect((void *)(MEM_LO + from * HP), count * HP, host(want))) die("lost-backing"); }
+  flush();
 }
 
 void memCaptureQuiesce(Mem *m, int on) {
@@ -4902,12 +4832,7 @@ void memCaptureQuiesce(Mem *m, int on) {
   unlock(m);
 }
 
-void *memHostBegin(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, uint64_t *bad) { return impl_HostBegin(m, va, bytes, access, bad); }
-MemPin *memPinCreate(Mem *m, uint64_t va, uint64_t bytes, uint32_t access, void **host_ptr, MemErr *why) { return impl_PinCreate(m, va, bytes, access, host_ptr, why); }
-void *memPageHostBegin(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) { return impl_PageHostBegin(m, p, off, bytes); }
-void memPageTouchWrite(Mem *m, uint32_t p, uint32_t off, uint32_t bytes) { impl_PageTouchWrite(m, p, off, bytes); }
-
-// ---- CPU-only deterministic decouple harness (zero Metal device; used by tests/unit/test_mem_decouple.c)
+// The decoupling tests use anonymous memory in place of Metal slabs.
 static int test_mock_slab_create(void *ctx, uint32_t slab_idx, uint32_t cap_pages,
                                  void **heap_out, void **dense_out, char **base_out) {
   (void)ctx; (void)slab_idx;
@@ -5008,10 +4933,7 @@ void memDecoupleTestDestroy(Mem *m) {
   if (m->editAt) munmap(m->editAt, HOST * 8ull);
   free(m);
 }
-// the CPU-only harness below writes m->gpu[] / m->refs[] directly, standing in for memGpuSubmitEx (the only
-// production writer). TEST ENTRY POINTS ONLY (tests/unit/test_mem_decouple.c, test_mem_bar_facts.c): never called in
-// production, so memGpuRangeBarFacts' single-writer argument stands. Each such write bumps tableGen as memGpuSubmitEx
-// does (lock held) so no gen-validated cache (memGpuRangeBarFacts, XnBdBigCache) keeps a fact across it.
+// Invalidate cached mappings after each test edit.
 static void testTableEdited(Mem *m) { __atomic_store_n(&m->tableGen, m->tableGen + 1u, __ATOMIC_RELEASE); }
 int memDecoupleTestCommitFresh(Mem *m, uint32_t first, uint32_t n) {
   if (!m || !n || first >= HOST || n > HOST - first) return 0;
@@ -5158,39 +5080,4 @@ uint32_t memDecoupleTestTrackedCount(const Mem *m, uint32_t page) {
 uint32_t memDecoupleTestPendingPromoteCount(const Mem *m) {
   if (!m || !m->decouple) return 0u;
   return atomic_load_explicit(&m->promote_pending, memory_order_acquire);
-}
-// ---- Barrier test hooks use the same harness.
-void memBarFactsTestSetOwn(Mem *m, uint32_t own) {
-  if (!m) return;
-  lock(m);
-  m->own = own;   // set before any reader runs (immutable after create in production)
-  unlock(m);
-}
-void memBarFactsTestSetGpu(Mem *m, uint64_t va, uint32_t entry) {
-  if (!m || !inside(va, 1)) return;
-  lock(m);
-  const uint32_t g = grain(va);
-  if (m->decouple) gpuLink_(m, g, m->gpu[g], entry);
-  __atomic_store_n(&m->gpu[g], entry, __ATOMIC_RELEASE);   // as memGpuSubmitEx, then its tableGen bump
-  testTableEdited(m);
-  unlock(m);
-}
-void memBarFactsTestSetRefs(Mem *m, uint32_t page, uint32_t refs) {
-  if (!m || page >= HOST) return;
-  lock(m);
-  m->refs[page] = refs;
-  testTableEdited(m);
-  unlock(m);
-}
-void memBarFactsTestPin(Mem *m, uint32_t first, uint32_t n, int pin) {
-  if (!m || !m->lin.pin || !n || first >= m->lin.phys_pages || n > m->lin.phys_pages - first) return;
-  lock(m);
-  if (pin) {
-    (void)memLinPin(&m->lin, first, n);   // as memAcquireLinearBinding: the pins, then linGen
-  } else {
-    const MemLinRel r = {0u, 0u, NULL, first, n, 0u, 0u};
-    memLinUnpin(&m->lin, &r, NULL, NULL, NULL);   // as linRetire -> linRetired: the unpins, then linGen
-  }
-  atomic_fetch_add_explicit(&m->linGen, 1u, memory_order_release);
-  unlock(m);
 }

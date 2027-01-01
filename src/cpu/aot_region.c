@@ -133,7 +133,7 @@ static cpu_status explore(comp *c, uint64_t entry) {
         unw = row[2];
     }
     c->frame_private = c->a->cfg.tso == CPU_TSO_ELIDED && entry == c->fn_lo;
-    if (unw && ((*(const uint8_t *)(uintptr_t)(cr->image_base + unw)) >> 3)) c->frame_private = false; /* EH/unwind handler or chained */
+    if ((unw & 1) || (unw && (*(const uint8_t *)(uintptr_t)(cr->image_base + unw) >> 3))) c->frame_private = false; /* EH/unwind handler or chained */
     const uint32_t max = 4096;
     if (!c->rmap_cap) { c->rmap_cap = 1u << 16; c->rmap = malloc(c->rmap_cap * 4); if (!c->rmap) return CPU_ERR_NOMEM; memset(c->rmap, 0, c->rmap_cap * 4); }
     else { for (uint32_t i = 0; i < c->nin; i++) { uint32_t h = rhash(c->in[i].rip, c->rmap_cap); while (c->rmap[h]) { c->rmap[h] = 0; h = (h + 1) & (c->rmap_cap - 1); } } }
@@ -145,9 +145,7 @@ static cpu_status explore(comp *c, uint64_t entry) {
         if (rip != entry && ht_find(c->a, rip)) { c->frame_private = false; continue; } /* already translated: becomes an exit */
         while (in_fn(c, rip) && c->nin < max) {
             if (c->nin && rfind(c, rip) >= 0) break;
-            uint32_t cap0 = c->cap;
             if (!comp_grow((void **)&c->in, &c->cap, c->nin + 1, sizeof *c->in)) return CPU_ERR_NOMEM;
-            (void)cap0;
             x86_insn *in = &c->in[c->nin];
             const uint8_t *p = (const uint8_t *)(uintptr_t)rip;
             size_t avail = (size_t)(c->fn_hi - rip);
@@ -375,7 +373,7 @@ static cpu_status escape_pass(comp *c, uint64_t entry) {
     uint32_t *wl = malloc((n + 1) * 2 * 4);
     if (!st || !wl) { free(st); free(wl); return CPU_ERR_NOMEM; }
     bool priv = c->frame_private;
-    for (uint32_t pass = 0; pass < 1 && priv; pass++) {
+    if (priv) {
         uint32_t head = 0, tail = 0, cap = (n + 1) * 2;
         for (uint32_t i = 0; i < n; i++) if (c->b[i].rip == entry) { st[i] = (fstate){ true, true, false, 0, 0, 0 }; wl[tail++] = i; }
         while (head != tail && priv) {
@@ -536,6 +534,8 @@ static void kill_known(comp *c, const x86_insn *in) {
     for (int i = 0; i < in->nops; i++)
         if (in->o[i].kind == O_GPR && (i == 0 || in->op == X_XCHG || in->op == X_XADD || in->op == X_MULX)) c->known &= (uint16_t)~(1u << in->o[i].reg);
     switch (in->op) {
+    case X_LEAVE: c->known &= (uint16_t)~((1u << CPU_RSP) | (1u << CPU_RBP)); break;
+    case X_PUSH: case X_POP: case X_PUSHF: case X_POPF: c->known &= (uint16_t)~(1u << CPU_RSP); break;
     case X_MUL: case X_IMUL: case X_DIV: case X_IDIV: case X_CBW: case X_CWD: case X_CPUID: case X_RDTSC: case X_RDTSCP: case X_XGETBV: case X_CMPXCHG:
     case X_CMPXCHG16B: case X_CMPXCHG8B: case X_PCMPESTRI: case X_PCMPISTRI: case X_MOVS: case X_STOS: c->known = 0; break;
     default: break;
@@ -553,7 +553,7 @@ static cpu_status emit_region(comp *c, uint64_t entry) {
         for (uint32_t k = 0; k < b->n; k++) {
             uint32_t ix = c->order[b->first + k];
             const x86_insn *in = &c->in[ix];
-            c->cur = in; c->cur_idx = ix; c->live = c->fl_after[ix]; c->hi_live = c->hi_after[ix];
+            c->cur = in; c->live = c->fl_after[ix]; c->hi_live = c->hi_after[ix];
             c->cur_elide = c->elide[ix]; c->bad = false; c->vt = 0;
             if (mem_real(in) && !in->lock) { c->st_mem++; c->st_elided += c->cur_elide || a->cfg.tso == CPU_TSO_NONE; }
             note_pc(c);

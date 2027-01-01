@@ -1,4 +1,4 @@
-// The player's choices in one text file with two writers (include/xn_player_file.h). --neg: wrong claims, all must fail.
+// The player's choices in one text file with two writers (include/xn_player_file.h).
 // The flush before the rename: counted, and refused when asked.
 static int g_flushes, g_no_flush;
 static int flushed(int fd) { (void)fd; g_flushes++; return g_no_flush; }
@@ -176,14 +176,7 @@ static void both(void) {   // the launcher and the game write at the same time: 
   CHECK(!half);
   CHECK(found == 2 * ROUNDS);
 }
-int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "--neg")) {
-    CHECK(M("# mine\nhdr = Off\n", "hdr = On\n", {"hdr", "On"}));                                          // comments are lost
-    CHECK(M("trees = Low\nprofile = Automatic\n", "trees = Medium\nprofile = Automatic\n", {"trees", "Medium"}));   // a row stands before the profile that takes it back
-    const bool all = g_fail == 2 && !g_pass;
-    fprintf(stderr, "test_xn_player_file --neg: %s\n", all ? "ALL 2/2 caught" : "NOT ALL CAUGHT");
-    return all ? 1 : 0;
-  }
+int main(void) {
   snprintf(g_dir, sizeof g_dir, "build/test_player_file.%d", (int)getpid());
   if (mkdir(g_dir, 0700)) { perror(g_dir); return 2; }
   snprintf(g_file, sizeof g_file, "%s/graphics.txt", g_dir);

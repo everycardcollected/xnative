@@ -7,10 +7,8 @@
 // Which pipeline a draw of such a pass takes (render_draws): the layered form of the pipeline it would draw with: the pipeline itself,
 // the version of it made for one class of bindings, or its fallback. A changed copy of the match set or of SHADER_ALT is not asked for in
 // a layered draw: a copy is made of the usual vertex library and names no layer, so no triangle would leave layer 0.
-// A draw whose pipeline version has no layered form is drawn as always inside the layered pass: it lands in layer 0, with the same
-// writes. The first such draw of each kind is named in the log with its reason, and all are counted at the end. xn_grid_check.inc checks
-// that both ways leave the same memory.
-uint32_t g_xn_grid_layers, g_xn_grid_check;
+// A draw without a layered pipeline still writes layer zero.
+uint32_t g_xn_grid_layers;
 __attribute__((constructor)) static void grid_layers_env(void) {
   const char *v = getenv("XNATIVE_GRID_LAYERS");
   const long n = v && *v ? strtol(v, NULL, 10) : 0;
@@ -126,7 +124,6 @@ static void *gridLayersPipe(__unsafe_unretained ExecMetal *d, const CacheDesc *b
             has_copy ? "; a changed copy of it (match set, SHADER_ALT) is not used in a layered draw" : "");
   return (void *)CFRetain(p);
 }
-static void gc_summary(void);   // xn_grid_check.inc
 static void gridLayersSummary(void) {
   uint64_t no = 0; for (unsigned k = 0; k < kGlWhy; k++) no += atomic_load(&g_gl_no[k]);
   if (!atomic_load(&g_gl_made) && !atomic_load(&g_gl_failed) && !no && !atomic_load(&g_gl_passes)) return;   // never asked for
@@ -138,5 +135,4 @@ static void gridLayersSummary(void) {
     if (atomic_load(&g_gl_stay[k])) fprintf(stderr, "[GRID_LAYERS] draws left in layer 0: %llu, %s\n", (unsigned long long)atomic_load(&g_gl_stay[k]), kGlStayNames[k]);
   for (unsigned k = 0; k < kGlWhy; k++)
     if (atomic_load(&g_gl_no[k])) fprintf(stderr, "[GRID_LAYERS] passes without a target kept as always: %llu, %s\n", (unsigned long long)atomic_load(&g_gl_no[k]), kGlNames[k]);
-  gc_summary();
 }

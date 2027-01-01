@@ -5,7 +5,7 @@
 // Whatever is not understood: NULL or 0, and the caller goes today's way. Text and files are not used, and no Metal: tests/unit/test_airlib.c.
 #pragma once
 #include <CommonCrypto/CommonDigest.h>
-#include <stdint.h>
+#include "../gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -219,8 +219,7 @@ static void airPut(Air *a, const AirItem *me, uint32_t w) {
 #undef AIR_V
 
 static uint16_t airU16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
-static uint32_t airU32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static uint64_t airU64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline AirItem *aCutIn(AirItem *me, uint32_t id) { for (uint32_t i = 0; i < me->nin; i++) if (me->in[i].kind == AIR_BLOCK && me->in[i].id == id) return &me->in[i]; return NULL; }
 typedef struct { size_t bits, nbits; const uint8_t *tag[4], *hash, *size; uint32_t cpu; } AirPlace;   // where in the library: the bitcode, and the contents of the entry's tags that go over
 static const char kAirTag[4][5] = {"NAME", "TYPE", "OFFT", "VERS"};
 static int airFind(const uint8_t *b, size_t n, AirPlace *w) {

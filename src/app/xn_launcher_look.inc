@@ -39,7 +39,6 @@ static NSStackView *xlColumn(NSArray<NSView *> *v, CGFloat gap) {
 @interface XlFrameView : NSView
 @property(nonatomic) CGFloat fraction;   // rendered height / output height; animatable
 @property(nonatomic, copy) NSString *renderText, *outputText;
-@property(nonatomic) BOOL generated;
 @end
 
 @implementation XlFrameView
@@ -48,20 +47,10 @@ static NSStackView *xlColumn(NSArray<NSView *> *v, CGFloat gap) {
 }
 - (NSSize)intrinsicContentSize { return NSMakeSize(kSideWidth - 48, 178); }
 - (void)setFraction:(CGFloat)f { _fraction = f; self.needsDisplay = YES; }
-- (void)setGenerated:(BOOL)g { _generated = g; self.needsDisplay = YES; }
 - (void)drawRect:(NSRect)dirty {
   (void)dirty;
-  const CGFloat dx = 14, dy = 20, w = self.bounds.size.width - (_generated ? dx : 0) - 1, h = round(w * 9 / 16);
+  const CGFloat w = self.bounds.size.width - 1, h = round(w * 9 / 16);
   NSRect out = NSMakeRect(0.5, 0.5, w, h);
-  if (_generated) {
-    NSBezierPath *g = [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(out, dx, dy) xRadius:7 yRadius:7];
-    [[xlSignal() colorWithAlphaComponent:0.45] setStroke];
-    const CGFloat dash[] = {3, 3};
-    [g setLineDash:dash count:2 phase:0];
-    [g stroke];
-    [@"Generated frame" drawAtPoint:NSMakePoint(dx + 10, NSMaxY(out) + 3)
-                     withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightMedium], NSForegroundColorAttributeName: xlSignal()}];
-  }
   NSBezierPath *o = [NSBezierPath bezierPathWithRoundedRect:out xRadius:7 yRadius:7];
   [xlRGB(0x1A222B) setFill];
   [o fill];
@@ -95,7 +84,7 @@ static NSStackView *xlColumn(NSArray<NSView *> *v, CGFloat gap) {
 - (BOOL)isAccessibilityElement { return YES; }
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityImageRole; }
 - (NSString *)accessibilityLabel {
-  return [NSString stringWithFormat:@"The game renders at %@ and is shown at %@%@", _renderText, _outputText, _generated ? @", with generated frames" : @""];
+  return [NSString stringWithFormat:@"The game renders at %@ and is shown at %@", _renderText, _outputText];
 }
 @end
 

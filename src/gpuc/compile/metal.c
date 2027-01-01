@@ -50,8 +50,7 @@ uint32_t shaderParseEnvFlags(const char *tg64_env, const char *force_dual_env,
   return f;
 }
 
-// Weak fallback for link topologies (e.g. test_pso_gate) that compile metal.c without compile.c.
-// Strong definition in src/gpuc/compile/compile.c reuses its existing getenv("GPUC_LOOK") (zero new getenv in src/).
+// Binaries linked without compile.c have no shader override directory.
 __attribute__((weak)) const char *shaderGpucLookDir(void) {
   return NULL;
 }
@@ -82,8 +81,7 @@ static void init_env_flags(void) {
                                           (xnReadthroughFlag() == 4 ? SHADER_OPT_READTHROUGH_POISON : 0u);
 }
 
-// R86-61 toggles (see shader.h). Read on every call (cheap): code generation and the stage key see the same values.
-// "0" = off, "1" = on, anything else = the production default (SHADER_GPUC_R61_DEFAULT_OFF).
+// Read the switches on each call so code generation and cache keys use the same settings.
 static int r61Off(const char *name, uint32_t bit) {
   const char *e = getenv(name);
   if (e && e[0] == '0' && e[1] == 0) return 1;
@@ -284,9 +282,7 @@ static void find(void) {
   }
   const char *set = getenv("GPU_METAL");
   if (set && access(set, X_OK) == 0) snprintf(tool, sizeof tool, "%s", set);
-  // The Metal toolchain is a downloadable component that the system mounts on demand, and a reboot unmounts it. Until something
-  // mounts it again, Xcode's `metal` only says the toolchain is missing, and every shader not yet in the cache fails (2026-12-03:
-  // a run after a reboot stalled at the first such shader). `xcrun metal` against an installed Xcode mounts it, so try that once.
+  // Try xcrun once to mount the downloadable Metal toolchain after a restart.
   if (!*tool) {
     static const char *const xcodes[] = {"/Applications/Xcode-27.1.0.app/Contents/Developer", "/Applications/Xcode.app/Contents/Developer"};
     for (int pass = 0; pass < 2 && !*tool; pass++) {
@@ -385,8 +381,7 @@ void shaderFingerprintHex(const XnShaderFingerprint *fp, char out_hex[65]) {
   out_hex[64] = '\0';
 }
 
-// Everything `metal` is told besides the text: its options in argv order, then the output file's name. The compile and the key
-// both take them from here, so no option can reach the compiler without reaching the key (PSO-CACHE-MSL-KEY).
+// Use the same ordered arguments and output name for the compiler and the cache key.
 enum { METAL_OPTS_MAX = 12 };
 static const char metal_out_name[] = "lib.metallib";
 static int metal_options(size_t msl_len, int fast_math, int preserve_inv, const char *opt[METAL_OPTS_MAX]) {
@@ -423,16 +418,7 @@ static void sha_lp(CC_SHA256_CTX *sha, const void *p, size_t n) {
   if (p && n) cc_sha256_update_cb(sha, p, n);
 }
 
-// Key of the library `metal` makes: exactly what the compiler receives (PSO-CACHE-MSL-KEY).
-//   - the MSL bytes (every #define is in them: the text comes by stdin, there are no -D options, no function constants);
-//   - the options and output name (metal_options), and the environment that can steer the compiler (metal_env_keys);
-//   - the toolchain: the normalized `metal --version` banner (compiler version, build, target triple) in the fingerprint;
-//   - the fingerprint's mode bytes, and any field added to it later (xnShaderFingerprintFeed): redundant with the text and
-//     options, kept so that the key fails closed.
-// XN_GPUC_BUILD_ID is blanked: it names the translator, and the translator's output is the MSL hashed here, so a gpuc commit that
-// leaves the MSL alone keeps the library, and with it the pipeline archive key (a hash of the library bytes, cache.m keyOf).
-// The level-1 stage cache (guest blob -> library, gfx_pso.c) keeps the build id; a miss there only re-translates.
-// The GPU the pipeline is compiled for is not here: `metal` makes AIR for any GPU; the archive identity carries device and OS.
+// The library key covers the Metal source, arguments, environment and toolchain but leaves the translator build ID to the stage cache.
 void shaderMetallibKey(const XnShaderFingerprint *fp,
                        const char *msl_text, size_t msl_len,
                        int preserve_inv,
@@ -986,10 +972,7 @@ int shaderCompileMetalWithFingerprint(const char *msl_text, size_t msl_len,
   }
 
   const char *dir = metal_tmp_dir();
-  // Each compile gets its own directory and fixed file names. `metal` writes the output file's name into the library and
-  // derives the library's UUID from it, so a random output name made every compile of the same text a different library:
-  // a different pipeline-cache key, and a cold pipeline compile wherever the precompiler and the game had each translated
-  // the shader themselves (2026-12-03: 102 of 2656 pipelines).
+  // Use fixed filenames in a private directory because Metal derives the library identifier from the output name.
   char tdir[512], in[600], out[600], err[600];
   int tn = snprintf(tdir, sizeof tdir, "%s/gpucXXXXXX", dir);
   if (tn < 0 || (size_t)tn >= sizeof tdir || !mkdtemp(tdir)) {

@@ -1471,9 +1471,9 @@ static uint64_t dxCodeHash(const gpuProgram *p) {
   for (uint32_t i = 0; i < p->words; i++) { h ^= p->code[i]; h *= 0x100000001b3ull; }
   return h;
 }
-// Programs for which the proof may use its longer rules, and a wave of 32 may keep questions. A list, as only a timing tells whether the form pays: eight more recorded programs would take it, none of them timed.
+// These programs may use the extended proof and keep wave operations on 32 lanes.
 static const uint64_t kDxMore[] = {
-  0x1d260e61c225540dull,   // e9e132dd600c03e7: by hand .097 -> .090 ms, in a disturbed run (gap-lane-12)
+  0x1d260e61c225540dull,
 };
 
 // The form of LEAN_ONE_LANE for a program that dxAlone proves, NULL otherwise. A question that decides about a barrier still goes to the group, through group memory with room for 64 answers:
@@ -1573,13 +1573,11 @@ static unsigned dxOwnAsks(const V2Func *cfn, uint8_t *own) {
   free(a.body); free(a.q); free(a.fine); free(a.seen); free(a.busy); free(a.head); free(a.first); free(a.who); free(a.asked); free(a.same); free(keep); free(use); free(part); free(shown);
   return n;
 }
-// Programs that take the form with 64 threads and their own questions: a list, as only a timing tells whether it pays (each question that is left makes all 64 wait), and as Apple's compiler has no end with some:
-// 70c869c95007a30d ran for over three minutes without an answer. The number is dxCodeHash, printed by test_dxil_alone with DXIL_ALONE_SAY=1; a program that comes out changed is no longer in the list and takes the usual form.
-// Before a line is added: the timing, the same bytes on a recording, and an answer from Apple's compiler.
+// Only these programs can use the 64-thread schedule with some wave operations handled by each lane.
 static const uint64_t kDxOwn[] = {
-  0x2eee893b80accf9cull,   // 58f54c270046607e: 150 of 244 questions, job .266 -> .166 ms (gap-const-1)
-  0xba038ce797bbc9f2ull,   // fd9a10c342378285: 6 of 9 questions, three jobs .0479 -> .0365 ms, pack .0399 (gap-hair-d1)
-  0x4aa2b614e0f3d1f5ull,   // e5e3e25d9630981d: 12 of 13 questions, job .0807 -> .0438 ms (gap-eleven-3); the other one looked at, 022d37ad55ad7d61, 18 of 29, takes .1518 instead of .1440
+  0x2eee893b80accf9cull,
+  0xba038ce797bbc9f2ull,
+  0x4aa2b614e0f3d1f5ull,
 };
 // own[] for a program of the list where at least half of the questions are the lane's own, or NULL: then the usual form.
 __attribute__((unused)) static uint8_t *dxOwnForm(const V2Func *fn) {

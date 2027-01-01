@@ -351,6 +351,7 @@ static int writeSampleCapture(const char *dir, FcapHeader *out_hdr, FcapEndRec *
 
   GpuConvertJob cjob;
   memset(&cjob, 0, sizeof(cjob));
+  cjob.src_kind = GPU_CONV_SRC_LANE_PARTIAL;
   cjob.kernel = 2; cjob.texture = 42; cjob.va = 0x8600000000ull; cjob.bytes = 64; cjob.param[0] = 4;
   // Conversion on HEAD conversion lane 16 (FCAP_QUEUE_LANE, even though hdr.queues == 5)
   FcapItemRec it_conv = {.kind = FCAP_ITEM_CONVERT, .id = {FCAP_QUEUE_LANE, 2, 0, 0},
@@ -588,6 +589,9 @@ static void testCaptureRoundTrip(void) {
         FcapStatus dst = fcapDecodeItem(payload, plen, &it, &err);
         CHECK(dst == FCAP_OK, "decode item failed: %s", err.what);
         if (dst == FCAP_OK) {
+          if (it.kind == FCAP_ITEM_CONVERT)
+            CHECK(it.u.convert.njobs == 1 && it.u.convert.jobs[0].src_kind == GPU_CONV_SRC_LANE_PARTIAL &&
+                  it.u.convert.jobs[0].to_title == 0, "conversion source or direction lost");
           item_kinds_mask |= (1u << (uint32_t)it.kind);
           if (it.kind == FCAP_ITEM_SUBMIT && it.u.submit.npasses == 1) {
             ExecStream sv = fcapStreamView(&it.u.submit);
@@ -698,6 +702,10 @@ static void testTwinRecordCompat(void) {
     CHECK(fcapWriteTwin(w, &t, &err) == FCAP_E_SYNTAX, "3 planes must be refused");
     t = sampleTwin(); t.meta_at[0] = t.bytes;
     CHECK(fcapWriteTwin(w, &t, &err) == FCAP_E_SYNTAX, "meta outside twin must be refused");
+    t = sampleTwin(); t.plane_at[0] = UINT64_MAX;
+    CHECK(fcapWriteTwin(w, &t, &err) == FCAP_E_SYNTAX, "wrapped plane range");
+    t = sampleTwin(); t.meta_bytes[0] = UINT64_MAX;
+    CHECK(fcapWriteTwin(w, &t, &err) == FCAP_E_SYNTAX, "wrapped metadata range");
     t = sampleTwin(); t.handle = 0;
     CHECK(fcapWriteTwin(w, &t, &err) == FCAP_E_SYNTAX, "handle 0 must be refused");
     fcapWriterAbort(w);

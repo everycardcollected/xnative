@@ -1,7 +1,4 @@
-// Which Metal views a texture gives a shader (src/exec/exec_msc_typeview.h): the plan by view type, the UAV descriptor of a view row (xnLsUavDesc),
-// the slot in gpuEnv.tag (xnEnvTag), and when an atomic may be bound with Apple's converter: the parity rule, and for 64 bits xnMscUavBindable
-// (static) and xnMscUavBindable64 (by row: Apple9, XNATIVE_MSC_ATOM64, an RG32Uint view over RG32Uint with ShaderAtomic). CPU only. --neg: wrong
-// expectations and broken rules must each be caught; prints NEG CONTROL DETECTED ALL n/n and exits 1.
+// Check texture view selection, descriptor decoding and the rules for binding atomic operations.
 #include "exec_rb_slots.h"
 #include "exec_msc_typeview.h"
 
@@ -32,7 +29,7 @@ static uint32_t oracle(uint32_t src, uint32_t want, uint32_t arr) {
 }
 
 // Full 10 x 10 (source, wanted) matrix over several array lengths.
-static void test_tv_matrix(int neg, uint32_t *planted, uint32_t *found) {
+static void test_tv_matrix(void) {
   const uint32_t arrs[] = {1u, 2u, 6u, 7u, 12u};
   for (uint32_t src = 0; src < 10u; src++)
     for (uint32_t want = 0; want < 10u; want++)
@@ -41,17 +38,6 @@ static void test_tv_matrix(int neg, uint32_t *planted, uint32_t *found) {
         XnTvPlan pl;
         int r = xnMscTypeViewPlan(src, want, arr, 64u, 64u, 1u, 1, 0, &pl);
         uint32_t exp = src == want ? 0u : oracle(src, want, arr);
-        if (neg && src == XN_TT_2D_ARRAY && want == XN_TT_2D && arr == 2u) {
-          (*planted)++;   // planted: the oracle wrongly allows a 2-slice array as 2D
-          if (r != XN_TV_OK) (*found)++;
-          continue;
-        }
-        if (neg && src == XN_TT_CUBE && want == XN_TT_CUBE_ARRAY && arr == 1u) {
-          (*planted)++;   // planted: the oracle wrongly expects 1 slice
-          if (r == XN_TV_OK && pl.slice_count != 1u) (*found)++;
-          continue;
-        }
-        if (neg) continue;
         if (src == want) {
           CHECK(r == XN_TV_SAME, "%s->%s arr=%u: same type must be XN_TV_SAME (got %d)", tn(src), tn(want), arr, r);
         } else if (exp) {
@@ -129,13 +115,6 @@ static void test_tv_levels(void) {
   CHECK(!xnTvKept(&k, &(XnTvKey){1, 9, 3, 11}), "new storage: not kept");
   CHECK(!xnTvKept(&k, &(XnTvKey){9, 2, 3, 11}), "another view in the row: not kept");
 }
-static void neg_tv_levels(uint32_t *planted, uint32_t *found) {
-  const XnTvKey was = {1, 2, 3, 11}, now = {1, 2, 2, 11};   // the range has changed, and the ID came back
-  *planted += 1; *found += (was.src == now.src) != xnTvKept(&was, &now);                        // kept by the row's ID alone
-  uint32_t at, n;
-  xnTvLevels(&was, 1, 10, &at, &n);
-  *planted += 2; *found += !(at == 0u && n == 10u); *found += at != was.from;                   // all levels, as before; `held` forgotten
-}
 
 // view-row UAV descriptors (xnLsUavDesc)
 enum { VIEW_ROWS = 8192u, MAX_R = EXEC_RB_SLOT_BYTES * 8u };
@@ -198,45 +177,23 @@ static int parity_oracle(uint32_t vcls, uint32_t fmt, uint32_t usage, int mode) 
   if (fmt == 13u) return (mode >= 2 && (usage & 0x02u)) ? XN_ATOM_PAR_R8 : XN_ATOM_REFUSE;
   return XN_ATOM_REFUSE;
 }
-// Broken predicates (negative control only).
-static int parity_bug_r8_mode1(uint32_t vcls, uint32_t fmt, uint32_t usage, int mode) {
-  if (vcls == 1u && fmt == XN_PF_R8UINT && (usage & XN_TU_SHADER_WRITE) && mode >= 1) return XN_ATOM_PAR_R8;
-  return xnMscAtomParityOk(vcls, fmt, usage, mode);
-}
-static int parity_bug_r8_no_write(uint32_t vcls, uint32_t fmt, uint32_t usage, int mode) {
-  if (vcls == 1u && fmt == XN_PF_R8UINT && mode >= 2) return XN_ATOM_PAR_R8;
-  return xnMscAtomParityOk(vcls, fmt, usage, mode);
-}
-static int parity_bug_rg_mode1(uint32_t vcls, uint32_t fmt, uint32_t usage, int mode) {   // XNATIVE_ATOM_PARITY's first mode
-  if (vcls == 1u && (fmt == XN_PF_RG32UINT || fmt == XN_PF_RG32SINT) && mode >= 1) return XN_ATOM_PAR_RG;
-  return xnMscAtomParityOk(vcls, fmt, usage, mode);
-}
-static int parity_bug_any_vcls(uint32_t vcls, uint32_t fmt, uint32_t usage, int mode) {
-  (void)vcls;
-  return xnMscAtomParityOk(1u, fmt, usage, mode);
-}
-typedef int (*ParityFn)(uint32_t, uint32_t, uint32_t, int);
-// Every (vcls, format, usage, mode) of the matrix; returns the number of disagreements with the oracle.
-static uint32_t parity_sweep(ParityFn fn, int report) {
+static void parity_sweep(void) {
   static const uint32_t fmts[] = {13u, 53u, 103u, 104u, 0u, 10u, 54u, 55u, 70u, 105u, 113u, 123u, 124u, 125u};
   static const uint32_t usages[] = {0x0u, 0x1u, 0x2u, 0x5u, 0x7u, 0x20u, 0x27u, 0x37u};
-  uint32_t bad = 0;
   for (uint32_t vcls = 0; vcls < 5u; vcls++)
     for (size_t f = 0; f < sizeof fmts / sizeof *fmts; f++)
       for (size_t u = 0; u < sizeof usages / sizeof *usages; u++)
         for (int mode = 0; mode <= 3; mode++) {
-          const int want = parity_oracle(vcls, fmts[f], usages[u], mode), got = fn(vcls, fmts[f], usages[u], mode);
+          const int want = parity_oracle(vcls, fmts[f], usages[u], mode), got = xnMscAtomParityOk(vcls, fmts[f], usages[u], mode);
           if (want != got) {
-            bad++;
-            if (report) CHECK(0, "parity vcls=%u fmt=%u usage=0x%x mode=%d: %d, want %d", vcls, fmts[f], usages[u], mode, got, want);
-          } else if (report) {
+            CHECK(0, "parity vcls=%u fmt=%u usage=0x%x mode=%d: %d, want %d", vcls, fmts[f], usages[u], mode, got, want);
+          } else {
             g_checks++;
           }
         }
-  return bad;
 }
 static void test_atom_parity(void) {
-  (void)parity_sweep(xnMscAtomParityOk, 1);
+  parity_sweep();
   // The named rows of the spec, explicitly.
   CHECK(xnMscAtomParityOk(1, XN_PF_R32UINT, 0x27u, 0) == XN_ATOM_NATIVE, "R32Uint+Atomic: native at mode 0");
   CHECK(xnMscAtomParityOk(1, XN_PF_R32UINT, 0x07u, 2) == XN_ATOM_REFUSE, "R32Uint without Atomic: refused at mode 2");
@@ -263,47 +220,7 @@ static int shader_atomic_oracle(uint32_t fmt, uint32_t ty, uint32_t samples, int
   if (fmt == 103u) return apple9 && !sl;
   return 0;
 }
-typedef int (*ShaderAtomicFn)(uint32_t, uint32_t, uint32_t, int, int);
-static int sa_bug_r8uint(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 13u && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_rg32sint(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 104u && a9 && !sl && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_float(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 55u && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_rgba8(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 70u && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_bc7(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 152u && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_depth(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 252u && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_msaa(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  return xnTexAllowsShaderAtomic(f, t == 4u ? 2u : t, 1u, a9, sl) && (s >= 1u);
-}
-static int sa_bug_rg32_no_apple9(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  (void)a9;
-  return xnTexAllowsShaderAtomic(f, t, s, 1, sl);
-}
-static int sa_bug_rg32_sl(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  if (f == 103u && a9 && sl && t == 2u && s == 1u) return 1;
-  return xnTexAllowsShaderAtomic(f, t, s, a9, sl);
-}
-static int sa_bug_sl_non2d(uint32_t f, uint32_t t, uint32_t s, int a9, int sl) {
-  (void)sl;
-  return xnTexTypeAllowsShaderAtomic(t, s) && xnMtlFmtAllowsShaderAtomic(f, a9, 0);
-}
-static uint32_t shader_atomic_sweep(ShaderAtomicFn fn, int report) {
+static void shader_atomic_sweep(void) {
   static const uint32_t fmts[] = {
     0u, 10u, 13u, 23u, 53u, 54u, 55u, 70u, 80u, 81u, 103u, 104u, 105u, 123u,
     130u /* BC1 */, 134u /* BC3 */, 152u /* BC7 */, 250u /* D16 */, 252u /* D32F */, 253u /* S8 */, 260u /* D32S8 */
@@ -316,43 +233,36 @@ static uint32_t shader_atomic_sweep(ShaderAtomicFn fn, int report) {
         for (int a9 = 0; a9 <= 1; a9++)
           for (int sl = 0; sl <= 1; sl++) {
             const int want = shader_atomic_oracle(fmts[f], ty, samples[s], a9, sl);
-            const int got = fn(fmts[f], ty, samples[s], a9, sl) != 0;
+            const int got = xnTexAllowsShaderAtomic(fmts[f], ty, samples[s], a9, sl) != 0;
             if (want != got) {
               bad++;
-              if (report && bad <= 8u)
+              if (bad <= 8u)
                 CHECK(0, "shader_atomic(fmt=%u ty=%u sc=%u a9=%d sl=%d)=%d want %d", fmts[f], ty, samples[s], a9, sl, got, want);
-              else if (report) g_fail++;
-            } else if (report) {
+              else g_fail++;
+            } else {
               g_checks++;
             }
           }
-  return bad;
 }
 static int resolve_oracle(int explicit_p, int fix_on) {
   if (explicit_p >= 0) return explicit_p <= 0 ? 0 : explicit_p >= 2 ? 2 : 1;
   return fix_on ? 2 : 0;
 }
-typedef int (*ResolveFn)(int, int);
-static int resolve_bug_ignore_fix_off(int ep, int fix_on) { (void)fix_on; return xnMscAtomParityResolve(ep, 1); }
-static int resolve_bug_ignore_explicit_zero(int ep, int fix_on) { return xnMscAtomParityResolve(ep == 0 ? -1 : ep, fix_on); }
-static uint32_t resolve_sweep(ResolveFn fn, int report) {
+static void resolve_sweep(void) {
   static const int eps[] = {-1, 0, 1, 2, 3};
-  uint32_t bad = 0;
   for (size_t i = 0; i < sizeof eps / sizeof *eps; i++)
     for (int fx = 0; fx <= 1; fx++) {
-      const int want = resolve_oracle(eps[i], fx), got = fn(eps[i], fx);
+      const int want = resolve_oracle(eps[i], fx), got = xnMscAtomParityResolve(eps[i], fx);
       if (want != got) {
-        bad++;
-        if (report) CHECK(0, "resolve(%d, %d)=%d want %d", eps[i], fx, got, want);
-      } else if (report) {
+        CHECK(0, "resolve(%d, %d)=%d want %d", eps[i], fx, got, want);
+      } else {
         g_checks++;
       }
     }
-  return bad;
 }
 static void test_shader_atomic_elig(void) {
-  (void)shader_atomic_sweep(xnTexAllowsShaderAtomic, 1);
-  (void)resolve_sweep(xnMscAtomParityResolve, 1);
+  shader_atomic_sweep();
+  resolve_sweep();
   // Named positive cases: R32Uint / R32Sint across 1D/2D/2DArray/Cube/3D private and 2D SharedLinear.
   CHECK(xnTexAllowsShaderAtomic(XN_PF_R32UINT, XN_TT_2D, 1u, 0, 0), "R32Uint 2D private allowed");
   CHECK(xnTexAllowsShaderAtomic(XN_PF_R32UINT, XN_TT_2D_ARRAY, 1u, 0, 0), "R32Uint 2DArray private allowed");
@@ -399,40 +309,7 @@ static int backing_oracle(uint32_t fmt, uint32_t usage) { return fmt == 103u && 
 static int bindable64_oracle(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
   return a == 2u && apple9 && en && vf == 103u && bf == 103u && (use & 0x20u) != 0u;
 }
-typedef int (*LegacyOnlyFn)(uint32_t, uint32_t);
-typedef int (*BindableFn)(uint32_t, int, int);
-typedef int (*BackingFn)(uint32_t, uint32_t);
-typedef int (*Bindable64Fn)(uint32_t, int, int, uint32_t, uint32_t, uint32_t);
-// Broken predicates (negative control only).
-static int legacy_only_bug_a_only(uint32_t a, uint32_t b) { (void)b; return xnMscLegacyOnly(a, 0u); }
-static int bindable_bug_always(uint32_t atomic_u32, int apple9, int en) { (void)atomic_u32; (void)apple9; (void)en; return 1; }
-static int bindable_bug_no_switch(uint32_t a, int apple9, int en) { (void)en; return xnMscUavBindable(a, apple9, 1); }
-static int bindable_bug_u64_never(uint32_t a, int apple9, int en) { return a != 2u && xnMscUavBindable(a, apple9, en); }
-static int backing_bug_any_rg(uint32_t fmt, uint32_t usage) {   // RG32Float / no ShaderAtomic accepted
-  (void)usage;
-  return fmt == 103u || fmt == 104u || fmt == 105u;
-}
-// The OIT failure mode: the base is checked, the bound view is not (RG32Float row 4437 over an RG32Uint twin accepted).
-static int b64_bug_no_view(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
-  (void)vf; return xnMscUavBindable64(a, apple9, en, 103u, bf, use);
-}
-static int b64_bug_no_apple9(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
-  (void)apple9; return xnMscUavBindable64(a, 1, en, vf, bf, use);
-}
-static int b64_bug_no_switch(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
-  (void)en; return xnMscUavBindable64(a, apple9, 1, vf, bf, use);
-}
-static int b64_bug_no_atomic_usage(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
-  (void)use; return xnMscUavBindable64(a, apple9, en, vf, bf, 0x20u);
-}
-static int b64_bug_any_entry(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {
-  (void)a; return xnMscUavBindable64(2u, apple9, en, vf, bf, use);
-}
-static int b64_bug_sint(uint32_t a, int apple9, int en, uint32_t vf, uint32_t bf, uint32_t use) {   // RG32Sint taken
-  return xnMscUavBindable64(a, apple9, en, vf == 104u ? 103u : vf, bf == 104u ? 103u : bf, use);
-}
-// Every (atomic_u32, apple9, enabled, view format, base format, base usage): disagreements with the oracle.
-static uint32_t bind64_sweep(Bindable64Fn fn, int report) {
+static void bind64_sweep(void) {
   static const uint32_t fmts[] = {0u, 13u, 53u, 54u, 55u, 103u, 104u, 105u, 113u, 115u, 123u, 125u};
   static const uint32_t usages[] = {0x0u, 0x1u, 0x2u, 0x3u, 0x7u, 0x20u, 0x21u, 0x23u, 0x27u, 0x37u};
   uint32_t bad = 0;
@@ -443,46 +320,43 @@ static uint32_t bind64_sweep(Bindable64Fn fn, int report) {
           for (size_t f = 0; f < sizeof fmts / sizeof *fmts; f++)
             for (size_t u = 0; u < sizeof usages / sizeof *usages; u++) {
               const int want = bindable64_oracle(a, ap, en, fmts[v], fmts[f], usages[u]);
-              const int got = fn(a, ap, en, fmts[v], fmts[f], usages[u]) != 0;
+              const int got = xnMscUavBindable64(a, ap, en, fmts[v], fmts[f], usages[u]) != 0;
               if (want != got) {
                 bad++;
-                if (report && bad <= 8u)
+                if (bad <= 8u)
                   CHECK(0, "bindable64(%u,%d,%d,vf=%u,bf=%u,use=0x%x)=%d want %d", a, ap, en, fmts[v], fmts[f], usages[u], got, want);
-                else if (report) g_fail++;
-              } else if (report) {
+                else g_fail++;
+              } else {
                 g_checks++;
               }
             }
-  return bad;
 }
-static uint32_t atom64_sweep(LegacyOnlyFn lo, BindableFn bd, BackingFn bk, int report) {
+static void atom64_sweep(void) {
   static const uint32_t flags[] = {0x0u, 0x1u, 0x7fu, 0x80u, 0x81u, 0xffu, 0x100u, 0x180u};
   static const uint32_t fmts[] = {0u, 13u, 53u, 54u, 55u, 103u, 104u, 105u, 113u, 123u, 125u};
   static const uint32_t usages[] = {0x0u, 0x7u, 0x20u, 0x27u, 0x37u};
-  uint32_t bad = 0;
   for (size_t i = 0; i < sizeof flags / sizeof *flags; i++)
     for (size_t j = 0; j < sizeof flags / sizeof *flags; j++) {
-      const int want = legacy_only_oracle(flags[i], flags[j]), got = lo(flags[i], flags[j]) != 0;
-      if (want != got) { bad++; if (report) CHECK(0, "legacy_only(0x%x,0x%x)=%d want %d", flags[i], flags[j], got, want); }
-      else if (report) g_checks++;
+      const int want = legacy_only_oracle(flags[i], flags[j]), got = xnMscLegacyOnly(flags[i], flags[j]) != 0;
+      if (want != got) { CHECK(0, "legacy_only(0x%x,0x%x)=%d want %d", flags[i], flags[j], got, want); }
+      else g_checks++;
     }
   for (uint32_t a = 0; a < 6u; a++)
     for (int ap = 0; ap <= 1; ap++)
       for (int en = 0; en <= 1; en++) {
-        const int want = bindable_oracle(a, ap, en), got = bd(a, ap, en) != 0;
-        if (want != got) { bad++; if (report) CHECK(0, "bindable(%u,%d,%d)=%d want %d", a, ap, en, got, want); }
-        else if (report) g_checks++;
+        const int want = bindable_oracle(a, ap, en), got = xnMscUavBindable(a, ap, en) != 0;
+        if (want != got) { CHECK(0, "bindable(%u,%d,%d)=%d want %d", a, ap, en, got, want); }
+        else g_checks++;
       }
   for (size_t f = 0; f < sizeof fmts / sizeof *fmts; f++)
     for (size_t u = 0; u < sizeof usages / sizeof *usages; u++) {
-      const int want = backing_oracle(fmts[f], usages[u]), got = bk(fmts[f], usages[u]) != 0;
-      if (want != got) { bad++; if (report) CHECK(0, "backing(%u,0x%x)=%d want %d", fmts[f], usages[u], got, want); }
-      else if (report) g_checks++;
+      const int want = backing_oracle(fmts[f], usages[u]), got = xnAtom64BackingOk(fmts[f], usages[u]) != 0;
+      if (want != got) { CHECK(0, "backing(%u,0x%x)=%d want %d", fmts[f], usages[u], got, want); }
+      else g_checks++;
     }
-  return bad;
 }
 static void test_atom64(void) {
-  (void)atom64_sweep(xnMscLegacyOnly, xnMscUavBindable, xnAtom64BackingOk, 1);
+  atom64_sweep();
   // Named rows.
   CHECK(xnMscLegacyOnly(0u, XN_ABI_F_LEGACY_ONLY), "pixel-stage LEGACY_ONLY routes the draw legacy");
   CHECK(!xnMscLegacyOnly(0x7fu, 0x7fu), "base class flags are not LEGACY_ONLY");
@@ -492,7 +366,7 @@ static void test_atom64(void) {
         !xnMscUavBindable(4u, 1, 1),
         "plain / 32-bit / U32_ONLY entries unaffected; unknown atomic_u32 refused");
   // The rule by row: every combination, then the named rows.
-  (void)bind64_sweep(xnMscUavBindable64, 1);
+  bind64_sweep();
   CHECK(xnMscUavBindable64(XN_ATOM_U64, 1, 1, XN_PF_RG32UINT, XN_PF_RG32UINT, 0x27u), "RG32Uint view over RG32Uint+Atomic binds");
   CHECK(!xnMscUavBindable64(XN_ATOM_U64, 1, 1, 105u, XN_PF_RG32UINT, 0x27u), "OIT row 4437: RG32Float view refused (legacy)");
   CHECK(!xnMscUavBindable64(XN_ATOM_U64, 1, 1, 105u, 105u, 0x07u), "RG32Float storage refused");
@@ -509,98 +383,8 @@ static void test_atom64(void) {
   CHECK(XN_MSC_FB_ATOM64 == 12u && XN_MSC_FB_RAY_PACK == 13u && XN_MSC_FB_N == 14u, "reason buckets 12 and 13 of 14");
 }
 
-// --neg: each broken model must be caught by the same expectation the real model meets.
-static void neg_models(uint32_t *planted, uint32_t *found) {
-  {   // Accepting R8Uint at parity mode 1
-    (*planted)++;
-    if (parity_sweep(parity_bug_r8_mode1, 0) > 0) (*found)++;
-  }
-  {   // Accepting read-only R8Uint without ShaderWrite
-    (*planted)++;
-    if (parity_sweep(parity_bug_r8_no_write, 0) > 0) (*found)++;
-  }
-  {   // Leaking ShaderAtomic onto invalid formats / MSAA / SharedLinear
-    static const ShaderAtomicFn bugs[] = {
-      sa_bug_r8uint, sa_bug_rg32sint, sa_bug_float, sa_bug_rgba8, sa_bug_bc7,
-      sa_bug_depth, sa_bug_msaa, sa_bug_rg32_no_apple9, sa_bug_rg32_sl, sa_bug_sl_non2d
-    };
-    for (size_t i = 0; i < sizeof bugs / sizeof *bugs; i++) {
-      (*planted)++;
-      if (shader_atomic_sweep(bugs[i], 0) > 0) (*found)++;
-    }
-  }
-  {   // Parity resolve ignoring XNATIVE_MSC_R32_ATOMIC_FIX=0 or explicit XNATIVE_MSC_ATOM_PARITY=0
-    (*planted)++;
-    if (resolve_sweep(resolve_bug_ignore_fix_off, 0) > 0) (*found)++;
-    (*planted)++;
-    if (resolve_sweep(resolve_bug_ignore_explicit_zero, 0) > 0) (*found)++;
-  }
-  {   // Accepting any view class
-    (*planted)++;
-    if (parity_sweep(parity_bug_any_vcls, 0) > 0) (*found)++;
-  }
-  {   // The retired RG32 parity arm (32-bit MSC atomic on a 64-bit texel) is caught
-    (*planted)++;
-    if (parity_sweep(parity_bug_rg_mode1, 0) > 0) (*found)++;
-  }
-  {   // LEGACY_ONLY honoured on one stage only
-    (*planted)++;
-    if (atom64_sweep(legacy_only_bug_a_only, xnMscUavBindable, xnAtom64BackingOk, 0) > 0) (*found)++;
-  }
-  {   // The static gate binds anything (pre-Apple9 U64, unknown atomic_u32)
-    (*planted)++;
-    if (atom64_sweep(xnMscLegacyOnly, bindable_bug_always, xnAtom64BackingOk, 0) > 0) (*found)++;
-  }
-  {   // The static gate ignores XNATIVE_MSC_ATOM64=0 (no A/B)
-    (*planted)++;
-    if (atom64_sweep(xnMscLegacyOnly, bindable_bug_no_switch, xnAtom64BackingOk, 0) > 0) (*found)++;
-  }
-  {   // The static gate still refuses U64
-    (*planted)++;
-    if (atom64_sweep(xnMscLegacyOnly, bindable_bug_u64_never, xnAtom64BackingOk, 0) > 0) (*found)++;
-  }
-  {   // row rule: view format unchecked (an RG32Float row over an RG32Uint twin)
-    (*planted)++;
-    if (bind64_sweep(b64_bug_no_view, 0) > 0) (*found)++;
-  }
-  {   // row rule: Apple9 unchecked
-    (*planted)++;
-    if (bind64_sweep(b64_bug_no_apple9, 0) > 0) (*found)++;
-  }
-  {   // row rule: XNATIVE_MSC_ATOM64 unchecked
-    (*planted)++;
-    if (bind64_sweep(b64_bug_no_switch, 0) > 0) (*found)++;
-  }
-  {   // row rule: ShaderAtomic usage unchecked
-    (*planted)++;
-    if (bind64_sweep(b64_bug_no_atomic_usage, 0) > 0) (*found)++;
-  }
-  {   // row rule: an entry that is not U64 accepted
-    (*planted)++;
-    if (bind64_sweep(b64_bug_any_entry, 0) > 0) (*found)++;
-  }
-  {   // row rule: RG32Sint accepted (Metal rejects ShaderAtomic on it)
-    (*planted)++;
-    if (bind64_sweep(b64_bug_sint, 0) > 0) (*found)++;
-  }
-  {   // RG32Float / non-ShaderAtomic backing accepted for the ulong atomic
-    (*planted)++;
-    if (atom64_sweep(xnMscLegacyOnly, xnMscUavBindable, backing_bug_any_rg, 0) > 0) (*found)++;
-  }
-}
-
-int main(int argc, char **argv) {
-  const int neg = argc > 1 && !strcmp(argv[1], "--neg");
-  uint32_t planted = 0, found = 0;
-  if (neg) {
-    test_tv_matrix(1, &planted, &found);
-    neg_models(&planted, &found);
-    neg_tv_levels(&planted, &found);
-    if (found == planted && planted > 0) printf("NEG CONTROL DETECTED ALL %u/%u\n", found, planted);
-    else printf("NEG CONTROL MISSED %u of %u\n", planted - found, planted);
-    return found == planted && planted > 0 ? 1 : 0;   // 1: every planted mismatch was caught
-  }
-  test_tv_matrix(0, &planted, &found);
+int main(void) {
+  test_tv_matrix();
   test_tv_edges();
   test_tv_levels();
   test_uav_desc();

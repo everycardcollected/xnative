@@ -6,7 +6,6 @@
 #include <stdint.h>
 
 enum {
-  XN_TEXMEM_DEPTH = 1,
   XN_TEXMEM_OWN_ROWS = 4,      // -ownrow: a slot can have a row of its own (gfxOwnRows)
   XN_TEXMEM_GIVE_BACK = 32,    // -giveback: above 512 MiB, command memory that was idle for a second goes back to Metal
   XN_TEXMEM_MAPS = 64,         // -maps: the cheaper path for page edits

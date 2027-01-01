@@ -1,9 +1,8 @@
 // constmem.h: the game's constant buffers are read from Metal's constant memory, in the text that metal-objdump prints of a converter library.
-// Why: the converter hands every buffer over as device memory. From constant memory Apple's compiler may read a fixed place once for a whole dispatch and keep it out of the thread's registers: 5494e3e4 126 registers and
-// 112 bytes in memory -> 103 and none, job .170 -> .146 ms; e9e132dd .102 -> .091 (gap-const-1). Larger shaders get slower with it, so only a row of xn_heavy.h asks for it.
+// The compiler can share a fixed read from constant memory across the dispatch.
 // Exact: a pointer is changed only if it comes from a heap entry of a kind the caller names (constant buffers, our own user words: only scalar loads read them), if everything made of it is a read at a fixed place, and nothing
 // writes through it. Scalar loads go through a cache of the console that doesn't see what the shader itself writes, so they need not see it here either; the caller asks for it only where nothing empties that cache.
-// The text is that of helper light's constmem.py with "fixed", but without its renaming. Whatever is not understood stays device memory. Text in, text out: tests/unit/test_constmem.c.
+// Keep pointers in device memory whenever the analysis is inconclusive.
 #pragma once
 #include <ctype.h>
 #include <stdint.h>

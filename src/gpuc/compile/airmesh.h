@@ -9,7 +9,6 @@ typedef struct {
   const char *why;
 } AirMesh;
 static int airNo(AirMesh *m, const char *why) { m->why = why; return 0; }
-static AirItem *airIn(AirItem *me, uint32_t id) { for (uint32_t i = 0; i < me->nin; i++) if (me->in[i].kind == AIR_BLOCK && me->in[i].id == id) return &me->in[i]; return NULL; }
 static uint32_t airWord(uint64_t v) { return (uint32_t)(v & 1u ? 0u - (v >> 1) : v >> 1); }
 static int airNoteCounts(const AirItem *r) { return r->kind == AIR_REC && r->id != 4u && r->id != 6u && r->id != 10u && r->id != 35u && r->id != 36u && r->id != 38u && r->id != 39u; }
 static int airIsI32(const AirMesh *m, uint64_t t) { return t < m->ntype && m->type[t]->id == 7u && m->type[t]->n == 1u && m->type[t]->op[0] == 32u; }
@@ -26,8 +25,8 @@ static int airValues(AirMesh *m, const AirItem *consts, uint32_t *n, uint8_t *is
 }
 static uint32_t airCount(const AirItem *b) { uint32_t n = b->nin; for (uint32_t i = 0; i < b->nin; i++) if (b->in[i].kind == AIR_BLOCK) n += airCount(&b->in[i]); return n; }
 static int airMeshRead(AirMesh *m) {
-  Air *a = m->a; m->mod = airIn(&a->top, AIR_B_MODULE); if (!m->mod) return airNo(m, "no module");
-  m->meta = airIn(m->mod, AIR_B_META); AirItem *t = airIn(m->mod, AIR_B_TYPE); if (!m->meta || !t) return airNo(m, "no notes or types");
+  Air *a = m->a; m->mod = aCutIn(&a->top, AIR_B_MODULE); if (!m->mod) return airNo(m, "no module");
+  m->meta = aCutIn(m->mod, AIR_B_META); AirItem *t = aCutIn(m->mod, AIR_B_TYPE); if (!m->meta || !t) return airNo(m, "no notes or types");
   m->type = airGet(a, (t->nin + 1u) * sizeof *m->type); if (!m->type) return 0;
   for (uint32_t i = 0; i < t->nin; i++) if (t->in[i].kind == AIR_REC && t->in[i].id != 1u && t->in[i].id != 19u) m->type[m->ntype++] = &t->in[i];
   AirItem *s = NULL; uint32_t blocks = 0;
@@ -95,7 +94,7 @@ static int airMakes(const AirMesh *m, const AirItem *r, const AirItem **call) {
 // The calls of functions whose name begins so: `each` gets the call and its second argument, a whole number, and may name another one. 0: something isn't understood.
 typedef struct { uint32_t slot, count, written; int move; } AirClip;
 static int airCalls(AirMesh *m, AirClip *c) {
-  const AirItem *names = airIn(&m->a->top, AIR_B_STRTAB); if (!names || !names->nin || !names->in[names->nin - 1u].blob) return airNo(m, "names");
+  const AirItem *names = aCutIn(&m->a->top, AIR_B_STRTAB); if (!names || !names->nin || !names->in[names->nin - 1u].blob) return airNo(m, "names");
   names = &names->in[names->nin - 1u];
   uint32_t nglob = 0, body = 0; uint8_t *kind = airGet(m->a, m->nval + 1u); const AirItem **fn = airGet(m->a, (m->nval + 1u) * sizeof *fn); if (!kind || !fn) return airNo(m, "memory");
   uint32_t nfn = 0;
@@ -185,7 +184,7 @@ static int airInvariant(AirMesh *m) {
   if (!mesh) return airNo(m, "not a mesh shader");
   if (airText(m, p->op[1], "air.invariant")) return 1;
   if (!airText(m, p->op[1], "air.arg_type_name")) return airNo(m, "the position");
-  for (uint32_t i = 0; i < m->mod->nin; i++) if (m->mod->in[i].kind == AIR_BLOCK && m->mod->in[i].id == AIR_B_FUNC && airIn(&m->mod->in[i], AIR_B_META)) return airNo(m, "notes inside a function");   // their numbers go on behind the module's
+  for (uint32_t i = 0; i < m->mod->nin; i++) if (m->mod->in[i].kind == AIR_BLOCK && m->mod->in[i].id == AIR_B_FUNC && aCutIn(&m->mod->in[i], AIR_B_META)) return airNo(m, "notes inside a function");   // their numbers go on behind the module's
   uint64_t id = 0; for (uint32_t i = 0; i < m->nstr; i++) if (airText(m, i + 1u, "air.invariant")) id = i + 1u;
   uint64_t *op = airGet(m->a, (p->n + 1u) * 8u); if (!op) return airNo(m, "memory");
   op[0] = p->op[0]; memcpy(op + 2, p->op + 1, (p->n - 1u) * 8u);

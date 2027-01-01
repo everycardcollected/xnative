@@ -1492,9 +1492,6 @@ static void computeLaneExecBranches(C *c) {
   free(stores); free(ask); free(dead); free(sets); free(ask2); free(ask2Saved);
   free(bdef); free(sync); free(inR); free(q);
 }
-static inline void vmPut(uint64_t m[4], unsigned v) { if (v < 256u) m[v >> 6] |= 1ull << (v & 63u); }
-static inline void vmSrc9(uint64_t m[4], unsigned code) { if (code >= 256u && code < 512u) vmPut(m, code - 256u); }
-static inline void vmSrc9_64(uint64_t m[4], unsigned code) { if (code >= 256u && code < 512u) { vmPut(m, code - 256u); vmPut(m, code - 255u); } }
 static int vmHas16Dst(const char *n) {
   if (!strncmp(n, "v_cvt_", 6)) {
     const char *t = n + 6;
@@ -1518,23 +1515,23 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
     if (e != E_VOP1 && e != E_VOP2 && e != E_VOPC) { *allInact = 1; return; }
     unsigned s0v = i->word[1] & 255u;
     if (i->form == FORM_DPP8 || i->form == FORM_DPP16) {
-      vmPut(use, s0v);
+      vmaskPut(use, s0v);
       *readsInact = 1;
     } else if (i->form == FORM_SDWA) {
-      if (!(i->word[1] >> 23 & 1u)) vmPut(use, s0v);
+      if (!(i->word[1] >> 23 & 1u)) vmaskPut(use, s0v);
     } else {
       *allInact = 1; return;
     }
     if (e == E_VOP2 || e == E_VOPC) {
       unsigned s1v = instField(i, 9, 8);
-      if (i->form != FORM_SDWA || !(i->word[1] >> 31 & 1u)) vmPut(use, s1v);
+      if (i->form != FORM_SDWA || !(i->word[1] >> 31 & 1u)) vmaskPut(use, s1v);
     }
     if (e != E_VOPC) {
       unsigned d = instField(i, 17, 8);
       unsigned dstSel = (i->form == FORM_SDWA) ? (i->word[1] >> 8 & 7u) : 0u;
       if (i->form != FORM_SDWA || dstSel != 6u || strstr(n, "mac") || strstr(n, "dot") || vmHas16Dst(n))
-        vmPut(use, d);
-      vmPut(def, d);
+        vmaskPut(use, d);
+      vmaskPut(def, d);
       if (i->form == FORM_SDWA && !hasSdef && (e == E_VOP1 || e == E_VOP2) &&
           strcmp(n, "v_readfirstlane_b32") != 0 && strcmp(n, "v_swap_b32") != 0 && strncmp(n, "v_movrel", 8) != 0)
         *isPure = 1;
@@ -1546,8 +1543,8 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
     if (!strncmp(n, "v_movrel", 8)) { *allInact = 1; return; }
     unsigned s0 = instField(i, 0, 9), d = instField(i, 17, 8);
     if (!strcmp(n, "v_swap_b32")) {
-      vmSrc9(use, s0); vmPut(use, d);
-      vmSrc9(def, s0); vmPut(def, d);
+      vmaskSrc9(use, s0); vmaskPut(use, d);
+      vmaskSrc9(def, s0); vmaskPut(def, d);
       return;
     }
     int is64Src = (strstr(n, "_f64") != NULL && strncmp(n, "v_cvt_f64_", 10) != 0) ||
@@ -1555,97 +1552,95 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
     int is64Dst = (!strncmp(n, "v_cvt_f64_", 10)) ||
                   (strstr(n, "_f64") != NULL && strncmp(n, "v_cvt_", 6) != 0 && strcmp(n, "v_frexp_exp_i32_f64") != 0) ||
                   (strstr(n, "_b64") != NULL) || (strstr(n, "_u64") != NULL) || (strstr(n, "_i64") != NULL);
-    if (is64Src) vmSrc9_64(use, s0); else vmSrc9(use, s0);
+    if (is64Src) vmaskSrc9_64(use, s0); else vmaskSrc9(use, s0);
     if (!strcmp(n, "v_readfirstlane_b32")) { *readsInact = 1; return; }
-    vmPut(def, d);
-    if (is64Dst) vmPut(def, d + 1u);
-    if (vmHas16Dst(n)) vmPut(use, d);
+    vmaskPut(def, d);
+    if (is64Dst) vmaskPut(def, d + 1u);
+    if (vmHas16Dst(n)) vmaskPut(use, d);
     if (!hasSdef) *isPure = 1;
     return;
   }
   if (e == E_VOP2) {
     unsigned s0 = instField(i, 0, 9), s1 = instField(i, 9, 8), d = instField(i, 17, 8);
-    vmSrc9(use, s0); vmPut(use, s1);
-    if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot")) vmPut(use, d);
-    if (vmHas16Dst(n)) vmPut(use, d);
-    vmPut(def, d);
+    vmaskSrc9(use, s0); vmaskPut(use, s1);
+    if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot")) vmaskPut(use, d);
+    if (vmHas16Dst(n)) vmaskPut(use, d);
+    vmaskPut(def, d);
     if (!hasSdef) *isPure = 1;
     return;
   }
   if (e == E_VOPC) {
     unsigned s0 = instField(i, 0, 9), s1 = instField(i, 9, 8);
     int is64 = (strstr(n, "_f64") || strstr(n, "_u64") || strstr(n, "_i64") || strstr(n, "_b64"));
-    if (is64) { vmSrc9_64(use, s0); vmPut(use, s1); vmPut(use, s1 + 1u); }
-    else { vmSrc9(use, s0); vmPut(use, s1); }
+    if (is64) { vmaskSrc9_64(use, s0); vmaskPut(use, s1); vmaskPut(use, s1 + 1u); }
+    else { vmaskSrc9(use, s0); vmaskPut(use, s1); }
     return;
   }
   if (e == E_VOP3) {
     if (!strncmp(n, "v_movrel", 8) || strstr(n, "qsad")) { *allInact = 1; return; }
     unsigned s0 = instField(i, 32, 9), s1 = instField(i, 41, 9), s2 = instField(i, 50, 9), d = instField(i, 0, 8);
     if (!strncmp(n, "v_interp_", 9)) {
-      // p1ll/p1lv emit no MSL (pixel.c); p2_f16 stays guarded (*isPure = 0) like E_VINTRP:
-      // unguarding p2_f16 lets LLVM fold trunc(zext(extractelement <4 x i16> stage_in)) to a
-      // bare i16 live across spilling code, which M5 Pro AGX3 miscompiles (s47484 152006_pixel).
-      if (!strcmp(n, "v_interp_p2_f16")) { vmPut(use, d); vmPut(def, d); }
+      // Keep the second interpolation step guarded so a spilled half precision value survives the load.
+      if (!strcmp(n, "v_interp_p2_f16")) { vmaskPut(use, d); vmaskPut(def, d); }
       return;
     }
     int isShift64 = !strcmp(n, "v_lshlrev_b64") || !strcmp(n, "v_lshrrev_b64") || !strcmp(n, "v_ashrrev_i64");
     int isMad64_32 = !strcmp(n, "v_mad_u64_u32") || !strcmp(n, "v_mad_i64_i32");
     int is64Name = (strstr(n, "_f64") || strstr(n, "_u64") || strstr(n, "_i64") || strstr(n, "_b64"));
-    if (isShift64) { vmSrc9(use, s0); vmSrc9_64(use, s1); }
-    else if (isMad64_32) { vmSrc9(use, s0); vmSrc9(use, s1); vmSrc9_64(use, s2); }
-    else if (!strcmp(n, "v_ldexp_f64") || !strcmp(n, "v_trig_preop_f64")) { vmSrc9_64(use, s0); vmSrc9(use, s1); }
-    else if (!strncmp(n, "v_cvt_f64_", 10)) { vmSrc9(use, s0); }
-    else if (!strncmp(n, "v_cvt_", 6) && strstr(n, "_f64")) { vmSrc9_64(use, s0); }
-    else if (is64Name) { vmSrc9_64(use, s0); vmSrc9_64(use, s1); vmSrc9_64(use, s2); }
-    else { vmSrc9(use, s0); vmSrc9(use, s1); vmSrc9(use, s2); }
+    if (isShift64) { vmaskSrc9(use, s0); vmaskSrc9_64(use, s1); }
+    else if (isMad64_32) { vmaskSrc9(use, s0); vmaskSrc9(use, s1); vmaskSrc9_64(use, s2); }
+    else if (!strcmp(n, "v_ldexp_f64") || !strcmp(n, "v_trig_preop_f64")) { vmaskSrc9_64(use, s0); vmaskSrc9(use, s1); }
+    else if (!strncmp(n, "v_cvt_f64_", 10)) { vmaskSrc9(use, s0); }
+    else if (!strncmp(n, "v_cvt_", 6) && strstr(n, "_f64")) { vmaskSrc9_64(use, s0); }
+    else if (is64Name) { vmaskSrc9_64(use, s0); vmaskSrc9_64(use, s1); vmaskSrc9_64(use, s2); }
+    else { vmaskSrc9(use, s0); vmaskSrc9(use, s1); vmaskSrc9(use, s2); }
     if (!strcmp(n, "v_writelane_b32")) {
-      vmPut(use, d); vmPut(def, d); *readsInact = 1; return;
+      vmaskPut(use, d); vmaskPut(def, d); *readsInact = 1; return;
     }
     if (!strcmp(n, "v_readlane_b32") || !strcmp(n, "v_readfirstlane_b32")) {
       *readsInact = 1; return;
     }
     if (!strncmp(n, "v_permlane", 10)) {
-      vmPut(use, d); vmPut(def, d); *readsInact = 1; return;
+      vmaskPut(use, d); vmaskPut(def, d); *readsInact = 1; return;
     }
     if (!strstr(n, "cmp")) {
       int is64Dst = isShift64 || isMad64_32 || !strncmp(n, "v_cvt_f64_", 10) ||
                     (is64Name && strncmp(n, "v_cvt_", 6) != 0 && strcmp(n, "v_frexp_exp_i32_f64") != 0);
-      if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot") || strstr(n, "sad")) vmPut(use, d);
-      if (vmHas16Dst(n)) vmPut(use, d);
-      vmPut(def, d);
-      if (is64Dst) vmPut(def, d + 1u);
+      if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot") || strstr(n, "sad")) vmaskPut(use, d);
+      if (vmHas16Dst(n)) vmaskPut(use, d);
+      vmaskPut(def, d);
+      if (is64Dst) vmaskPut(def, d + 1u);
       if (!hasSdef && strncmp(n, "v_div_scale", 11) != 0) *isPure = 1;
     }
     return;
   }
   if (e == E_VOP3P) {
     unsigned s0 = instField(i, 32, 9), s1 = instField(i, 41, 9), s2 = instField(i, 50, 9), d = instField(i, 0, 8);
-    vmSrc9(use, s0); vmSrc9(use, s1); vmSrc9(use, s2);
-    if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot") || strstr(n, "fma") || vmHas16Dst(n)) vmPut(use, d);
-    vmPut(def, d);
+    vmaskSrc9(use, s0); vmaskSrc9(use, s1); vmaskSrc9(use, s2);
+    if (strstr(n, "fmac") || strstr(n, "mac") || strstr(n, "dot") || strstr(n, "fma") || vmHas16Dst(n)) vmaskPut(use, d);
+    vmaskPut(def, d);
     if (!hasSdef) *isPure = 1;
     return;
   }
   if (e == E_VINTRP) {
     unsigned vd = instField(i, 18, 8);
     // v_interp_p1_f32 emits no MSL (pixel.c); p2_f32 and mov_f32 write full vd and stay guarded.
-    if (strcmp(n, "v_interp_p1_f32") != 0) vmPut(def, vd);
+    if (strcmp(n, "v_interp_p1_f32") != 0) vmaskPut(def, vd);
     return;
   }
   if (e == E_EXP) {
-    vmPut(use, instField(i, 32, 8)); vmPut(use, instField(i, 40, 8));
-    vmPut(use, instField(i, 48, 8)); vmPut(use, instField(i, 56, 8));
+    vmaskPut(use, instField(i, 32, 8)); vmaskPut(use, instField(i, 40, 8));
+    vmaskPut(use, instField(i, 48, 8)); vmaskPut(use, instField(i, 56, 8));
     return;
   }
   if (e == E_FLAT || e == E_FLAT_GLBL || e == E_FLAT_SCRATCH) {
     unsigned va = instField(i, 32, 8), vs = instField(i, 40, 8);
     int hasSaddr = (e == E_FLAT_GLBL && instField(i, 48, 7) != R_NULL && instField(i, 48, 7) < R_SCC);
-    vmPut(use, va);
-    if (!hasSaddr && e != E_FLAT_SCRATCH) vmPut(use, va + 1u);
+    vmaskPut(use, va);
+    if (!hasSaddr && e != E_FLAT_SCRATCH) vmaskPut(use, va + 1u);
     if (strstr(n, "store") || strstr(n, "atomic")) {
       unsigned nst = strstr(n, "x4") ? 4u : strstr(n, "x3") ? 3u : (strstr(n, "x2") || strstr(n, "b64") || strstr(n, "s64") || strstr(n, "u64") || strstr(n, "f64") || strstr(n, "cmpswap")) ? 2u : 1u;
-      for (unsigned k = 0; k < nst; k++) vmPut(use, vs + k);
+      for (unsigned k = 0; k < nst; k++) vmaskPut(use, vs + k);
     }
     opVgprDefMask(op, def);
     if (strstr(n, "d16")) for (int w = 0; w < 4; w++) use[w] |= def[w];
@@ -1655,14 +1650,14 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
     unsigned va = instField(i, 32, 8), vd = instField(i, 40, 8);
     unsigned offen = instField(i, 12, 1), idxen = instField(i, 13, 1);
     if (offen || idxen) {
-      vmPut(use, va);
-      if (offen && idxen) vmPut(use, va + 1u);
+      vmaskPut(use, va);
+      if (offen && idxen) vmaskPut(use, va + 1u);
     }
     if (strstr(n, "store") || strstr(n, "atomic")) {
       unsigned nst = strstr(n, "x4") || strstr(n, "xyzw") ? 4u
                    : strstr(n, "x3") || strstr(n, "xyz") ? 3u
                    : (strstr(n, "x2") || strstr(n, "xy") || strstr(n, "cmpswap") || strstr(n, "b64") || strstr(n, "s64") || strstr(n, "u64") || strstr(n, "f64")) ? 2u : 1u;
-      for (unsigned k = 0; k < nst; k++) vmPut(use, vd + k);
+      for (unsigned k = 0; k < nst; k++) vmaskPut(use, vd + k);
     }
     if (e != E_MUBUF || !instField(i, 16, 1)) opVgprDefMask(op, def);
     if (strstr(n, "d16")) for (int w = 0; w < 4; w++) use[w] |= def[w];
@@ -1711,15 +1706,15 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
     for (unsigned k = 0; k < ndw; k++) {
       unsigned vr = (!nsa || k == 0u) ? (vaddr + k) : ((i->word[2u + (k - 1u) / 4u] >> (8u * ((k - 1u) % 4u))) & 255u);
       if (nsa && k > 0u && k > (unsigned)i->words * 4u) break;
-      vmPut(use, vr);
+      vmaskPut(use, vr);
     }
     if (!strncmp(n, "image_store", 11)) {
       unsigned nst = (unsigned)__builtin_popcount(dmask);
-      for (unsigned k = 0; k < nst; k++) vmPut(use, vd + k);
+      for (unsigned k = 0; k < nst; k++) vmaskPut(use, vd + k);
       return;
     } else if (!strncmp(n, "image_atomic_", 13)) {
       unsigned nst = strstr(n, "cmpswap") ? 2u : 1u;
-      for (unsigned k = 0; k < nst; k++) vmPut(use, vd + k);
+      for (unsigned k = 0; k < nst; k++) vmaskPut(use, vd + k);
     }
     if (isImplicit) *readsInact = 1;
     opVgprDefMask(op, def);
@@ -1728,8 +1723,8 @@ static void opVgprInactInfo(const Op *op, uint64_t use[4], uint64_t def[4],
   }
   if (e == E_DS) {
     unsigned va = instField(i, 32, 8), d0 = instField(i, 40, 8), d1 = instField(i, 48, 8);
-    vmPut(use, va);
-    for (unsigned k = 0; k < 4u; k++) { vmPut(use, d0 + k); vmPut(use, d1 + k); }
+    vmaskPut(use, va);
+    for (unsigned k = 0; k < 4u; k++) { vmaskPut(use, d0 + k); vmaskPut(use, d1 + k); }
     if (strstr(n, "swizzle") || strstr(n, "permute")) *readsInact = 1;
     if (!strncmp(n, "ds_read", 7) || strstr(n, "_rtn_") || !strcmp(n, "ds_swizzle_b32") ||
         !strcmp(n, "ds_bpermute_b32") || !strcmp(n, "ds_permute_b32") ||

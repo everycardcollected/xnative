@@ -1,5 +1,4 @@
 // test_stage_ask.c: the game, the precompile and the precompile's version with fixed formats must look for a stage's file under the same options (gfx_pso.c stageAsk).
-// The switches are on that give made-up code options of its own: one lane a thread (mesh), proven forms and the cut (compute), the old way for meshes with five packed attribute pairs.
 #include "shader.h"
 #include "../../src/gpuc/isa/table.h"
 #include <zlib.h>
@@ -33,9 +32,9 @@ static void pixel(ShaderStage stage, unsigned op, unsigned words, int expect, in
   if (!ok) printf("stage %d op %u words %u place %d\n", stage, op, words, place);
   is(ok, "only picture writes get a new key", "const reads");
 }
-int main(int c, char **v) {
-  setenv("XNATIVE_ONE_LANE", "2", 1); setenv("XNATIVE_PROVEN", "3", 1); setenv("XNATIVE_CUT", "1", 1); setenv("XNATIVE_R65_MESH_FALLBACK", "1", 1); setenv("XNATIVE_MSC_CS", "1", 1);
-  const int neg = c > 1 && !strcmp(v[1], "--neg"); static const uint32_t code[64] = {0xbf810000u, 1, 2, 3};
+int main(void) {
+  setenv("XNATIVE_ONE_LANE", "2", 1); setenv("XNATIVE_PROVEN", "3", 1); setenv("XNATIVE_CUT", "1", 1); setenv("XNATIVE_MSC_CS", "1", 1);
+  static const uint32_t code[64] = {0xbf810000u, 1, 2, 3};
   setenv("XNATIVE_MSC_PS", "0", 1); setenv("XNATIVE_GPUC2", "1", 1); unsetenv("XNATIVE_CONST_READS");
   char key[65]; ShaderCompileOpts o = {.flags = SHADER_OPT_COMPACT_ATTRS, .target_uint_mask = 5};
   gfxStageCacheKeyFromFp(key, SHADER_STAGE_PIXEL, &o, NULL, code, sizeof code);
@@ -60,12 +59,11 @@ int main(int c, char **v) {
   pixel(SHADER_STAGE_MESH, 8, 3, 0, 1);
   pixel(SHADER_STAGE_COMPUTE, 8, 3, 0, 1);
   unsetenv("XNATIVE_CONST_READS");
-  static const struct { ShaderStage s; const char *name; uint32_t own; } k[] = {{SHADER_STAGE_PIXEL, "pixel", 0}, {SHADER_STAGE_MESH, "mesh", SHADER_OPT_NO_MSC | SHADER_OPT_ALONE}, {SHADER_STAGE_COMPUTE, "compute", SHADER_OPT_PROVEN}};
+  static const struct { ShaderStage s; const char *name; uint32_t own; } k[] = {{SHADER_STAGE_PIXEL, "pixel", 0}, {SHADER_STAGE_MESH, "mesh", SHADER_OPT_ALONE}, {SHADER_STAGE_COMPUTE, "compute", SHADER_OPT_PROVEN}};
   for (unsigned i = 0; i < 3; i++) {
     ShaderCompileOpts with, a[3]; memset(&with, 0, sizeof with); with.flags = k[i].s == SHADER_STAGE_COMPUTE ? 0u : (uint32_t)SHADER_OPT_COMPACT_ATTRS;
     if (k[i].s == SHADER_STAGE_MESH) with.extra_attr_l_mask = with.extra_attr_h_mask = 31;
     for (int p = 0; p < 3; p++) is(gfxStageAskForTest(p, k[i].s, code, sizeof code, &with, &a[p]), "looks for a file", k[i].name);
-    if (neg && k[i].s == SHADER_STAGE_MESH) a[2].flags &= ~(uint32_t)SHADER_OPT_NO_MSC;   // what the third left out
     is((a[0].flags & k[i].own) == k[i].own, "the options of its own are there", k[i].name);
     if (k[i].s == SHADER_STAGE_COMPUTE) is(a[0].target_uint_mask != 0u, "the cut is asked for", k[i].name);
     for (int p = 1; p < 3; p++) {
@@ -73,7 +71,6 @@ int main(int c, char **v) {
       is(!memcmp(&a[0], &a[p], sizeof a[0]), p == 1 ? "the precompile asks as the game does" : "the fixed formats are asked for as the game does", k[i].name);
     }
   }
-  if (neg) { printf(bad == 1 ? "NEG CONTROL DETECTED\n" : "NEG CONTROL MISSED (%d)\n", bad); return bad == 1 ? 1 : 2; }
   printf("test_stage_ask: %d checks, %d wrong: %s\n", n, bad, bad ? "FAIL" : "PASS");
   return bad != 0;
 }

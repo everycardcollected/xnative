@@ -35,7 +35,7 @@ static int exec_case(int how) {
   g_n = 0; memset(g_up, 0, sizeof g_up);
   pthread_mutex_lock(&u.d->mu); u.d->before_commit_try_ctx = u.d; u.d->before_commit_try_hook = at_commit; pthread_mutex_unlock(&u.d->mu);
   const uint32_t at = up_nlog(&u);
-  ExecConvert j = {.texture = a, .va = 0x8000700000ull, .bytes = 4096}, k = {.texture = b, .va = 0x8000710000ull, .bytes = 4096};
+  ExecConvert j = {.texture = a, .va = 0x8000700000ull, .bytes = 65536}, k = {.texture = b, .va = 0x8000710000ull, .bytes = 65536};
   if (how == 4) execBatchBegin(u.e);
   execConvertMaintUpload(u.e, &j, 1);
   if (how == 4) { execConvertMaintUpload(u.e, &k, 1); execBatchEnd(u.e); }
@@ -84,7 +84,7 @@ static int chain_case(int fault) {
 }
 int main(void) {
   const int fault = getenv("XN_FAULT") ? atoi(getenv("XN_FAULT")) : 0;
-  setenv("XNATIVE_UP_HW2", "1", 1); setenv("XNATIVE_UP_HW2_MIN_BYTES", "0", 1); setenv("XNATIVE_UP_ROWPUB", "0", 1);
+  setenv("XNATIVE_UP_ROWPUB", "0", 1);
   g_mock_levels_seen = seen;
   if (chain_case(fault)) return 1;
   for (int how = 0; how < 5; how++) if (exec_case(how)) { fprintf(stderr, "case %d\n", how); return 1; }

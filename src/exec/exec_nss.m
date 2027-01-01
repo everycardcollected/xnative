@@ -36,7 +36,6 @@ XnNss *xnNssCreate(void *device, const char *dir, uint32_t in_w, uint32_t in_h, 
   }
 }
 
-uint32_t g_xn_nss_test;
 int xnNssEncode(XnNss *s, void *command_buffer, const XnFsr4Frame *f) {
   if (!s || !f || !command_buffer || f->in_w != s->size[0] || f->in_h != s->size[1] || f->out_w != s->size[2] || f->out_h != s->size[3]) return 0;
   @autoreleasepool {
@@ -45,16 +44,11 @@ int xnNssEncode(XnNss *s, void *command_buffer, const XnFsr4Frame *f) {
     up.depthTexture = (__bridge id<MTLTexture>)f->depth;
     up.motionTexture = (__bridge id<MTLTexture>)f->motion;
     up.outputTexture = (__bridge id<MTLTexture>)f->output;
-    // NSS_TEST, only for finding faults: 1 the jitter with the other sign (32: y once more, so 32 alone turns y, 33 turns x), 2 none, 4 every picture without the last one, 8 no motion, 16 no exposure of its own
-    const uint32_t test = __atomic_load_n(&g_xn_nss_test, __ATOMIC_RELAXED);
-    const float js = test & 2u ? 0.f : test & 1u ? -1.f : 1.f, jy = test & 32u ? -js : js;
-    up.jitterOffsetX = f->jitter_x * js; up.jitterOffsetY = f->jitter_y * jy;
+    up.jitterOffsetX = f->jitter_x; up.jitterOffsetY = f->jitter_y;
     up.motionVectorScaleX = f->mv_x; up.motionVectorScaleY = f->mv_y;
     up.depthReversed = f->depth_reversed != 0;
-    if (test & 8u) up.motionVectorScaleX = up.motionVectorScaleY = 0;
-    up.reset = f->reset != 0 || (test & 4u);
-    // As FSR 4: brightness from the picture itself. Arm's network and its blending expect a middle around 0.1; NSS_TEST 16: the game's values as they are.
-    up.autoExposure = !(test & 16u);
+    up.reset = f->reset != 0;
+    up.autoExposure = YES;
     up.preExposure = 1.0f;
     [up encodeToMTL4CommandBuffer:(__bridge id<MTL4CommandBuffer>)command_buffer fence:nil];
     up.colorTexture = nil; up.depthTexture = nil; up.motionTexture = nil; up.outputTexture = nil;   // let go of the game's images

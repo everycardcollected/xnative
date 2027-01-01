@@ -1,5 +1,4 @@
-// gpu_abi.h: Single frozen POD source of truth shared across mem, tex, shader (Rust), and exec.
-// Versioned by Coordinator only; verified on every build by C _Static_assert and Rust layout tests.
+// The memory manager, texture code, shader compiler and executor share these data layouts.
 #ifndef XNATIVE_GPU_ABI_H
 #define XNATIVE_GPU_ABI_H
 
@@ -75,18 +74,7 @@ typedef struct {
   uint16_t level;
   uint16_t slice;
   uint16_t to_title;        // 0: guest->twin, 1: twin->guest
-  // MC2-LIVEEXEC step 3 (D-LEAD-I1-BLIT): where a guest->twin job reads [va, va + bytes). GPU_CONV_SRC_GUEST (0, every
-  // old path): guest memory at GPU time (memGpuAddr). GPU_CONV_SRC_LANE_IMAGE (1): the copy of those guest bytes the
-  // item's lane blit made (ExecCohLane.blits, encoded first in the op's ticket); the exec reads the image's raw device
-  // address. Split from the old 32-bit to_title (values 0/1): the layout, the size and old captures are unchanged.
-  // MC2-LIVEEXEC export step (plan (a)), a twin->guest job: what each atomic unit (1 << kernel bytes) is diffed against
-  // before a store (only changed units are stored, one aligned store each). GUEST (0): none, the old write-back.
-  // LANE_IMAGE (1): the lane image of the item's op (execConvertActionImg), which must hold the whole job.
-  // LANE_PARTIAL (2): that image where it holds the unit, guest bytes now elsewhere (a partial import); WP4 step 4:
-  // elsewhere the item's befores where they hold it. BEFORE (3, WP4 step 4): the item's befores
-  // (execConvertActionBefore: the core's L2 GuestNowOrSnapshot, captured at issue under the page tracker's unit
-  // locks: the fault snapshot where the CPU stored since the take, guest bytes at issue elsewhere), which must hold the
-  // whole job.
+  // For imports src_kind selects the source bytes, and for exports it selects the reference used to skip unchanged stores.
   uint16_t src_kind;
   uint64_t va;              // Guest VA of tiled/linear bytes
   uint64_t bytes;           // Byte span at va

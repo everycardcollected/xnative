@@ -79,23 +79,21 @@ typedef struct {
   struct { int taken[2], kept[4]; } rtHits;   // reads guessed to be a hit's words (instance, triangle), and those left to the look-up, by reason (RT_HIT_)
   int rtHead[RT_LOOPS];   // the header block of each lowered loop, by RtLoop.seq (rtNative)
   unsigned waveSplit;
-  int readthrough, usesRx;  // MC2-RT-GPU: variant on; the body has read-through calls (helpers needed)
-  uint32_t rxKinds, rxLo, rxHi, rxMode, rxSite, rxLast;
-  int rxCount;            // MC2-RT-GPU counting form (gpuOptions.readthrough 2): each site calls g_rx_cnt instead of the check
+  int readthrough, usesRx;  // Track whether read-through is enabled and whether the shader needs its helpers.
+  uint32_t rxMode;
+  int rxCount;            // Count reads by kind without checking pages.
   const char *rxDesc;     // the buffer descriptor (uint4 MSL expression) of the site being lowered, or NULL (raw pointer)
-  // POISON-COMPARE (RX_M_POISON): the vector load being lowered (rxVdstOp == now: its first destination VGPR rxVdst, the
-  // next site's word offset rxWordOff; a scalar load's first SGPR likewise); the open cluster: rxPn slots (register, words, kind, contiguous, sign, step/room capture, scalar),
-  // rxPDecl: slot variables declared.
+  // Track the first destination and word offset of the current load and the slots waiting for a sentinel check.
   int rxVdst, rxWordOff, rxPn, rxPDecl;
   // a contiguous scalar load of > 4 dwords lowered as groups of 4 (s_load_dwordx8/x16): rxSpanG groups, this one rxSpanK
   // (poison footprints are 256 B aligned and sized, so a <= 64 B load meets one at its first or its last word)
   int rxSpanG, rxSpanK;
   const void *rxVdstOp;
-  const void *rxFuseOp;   // POISON-COMPARE: the formatted load whose fetch also ran its rule (g_fetchDP: fp_.v, fp_.p; rxFFuse)
+  const void *rxFuseOp;   // A formatted load can check the sentinel during the fetch.
   struct { unsigned reg, n, kind, contig, sgn, buf, sc, want, form; } rxP[8];  // sc: a scalar slot (SGPRs reg..), else VGPRs
-  uint64_t (*opV)[4];     // POISON-COMPARE: per op, the VGPRs its lowering names (vop, passes before the text pass)
-  const char *rxDescName; // (v-c) its hoisted BufDesc variable (bdN_/bbdN_, with rx<name> = g_rx_clean range), or NULL  // MC2-RT-GPU bisection hooks (gpuOptions.rx_*); rxSite: text-pass site index
-  int rawpages, usesRawMark;  // MC2-RAWPAGES: variant on; the body marks raw pages (rpr_/rpw_ memos + helpers needed)  // dual: 2 guest lanes per Metal thread; tg64: W=1 single-lane 2-SIMD32 Wave64
+  uint64_t (*opV)[4];     // Record the vector registers used by each operation before emitting text.
+  const char *rxDescName; // A shared descriptor can store the byte range known to be clear.
+  int rawpages, usesRawMark;  // Track whether raw page marking is enabled and whether the shader uses it.
   int dualSourceBlend, compactAttrs;
   uint8_t uintTargets, sintTargets;        // bitmask of render targets bound with UINT / SINT pixel formats
   uint32_t extraAttrMask;                  // bitmask of extra user(aK) semantics for VS/MS to zero-emit
@@ -103,7 +101,7 @@ typedef struct {
   uint32_t extraAttrHMask;                 // bitmask of extra user(hK) semantics for VS/MS to zero-emit
   uint64_t attrWidthA;                     // compact mode: 2 bits/semantic (0=skip, 1=float2, 2=float3, 3=float4)
   uint8_t  attrChan[32];                   // pixel: 4-bit channel mask read per attribute slot a0..a31
-  uint32_t hasPsRtMask, psRtChanMask;      // Rank 3: pixel live RGBA channel mask per color target (4 bits/RT)
+  uint32_t hasPsRtMask, psRtChanMask;      // Each render target has four live channel bits.
   uint32_t hasVfetchMap;
   uint8_t  vfetchSlot[32], vfetchInst[32];
   uint32_t vfetchStep[32];
@@ -115,7 +113,7 @@ typedef struct {
   uint8_t kind[R_COUNT]; int mode;
   uint32_t sconst[R_COUNT]; uint8_t sconstOk[R_COUNT];
   uint8_t vfb[256], vfnz[256], vfUpdated; // VGPR float-finiteness (<=127: |x|<=2^e, 128: finite, 255: unknown; vfnz bitflags VF_*)
-  uint8_t *blkInVfb, *blkInVfl;           // whole-CFG entry VGPR finiteness/flags [nblock * 256] (from L3b-2d SSA-IR flow)
+  uint8_t *blkInVfb, *blkInVfl;           // Each block has 256 entries for vector register bounds and flags.
   uint8_t uni[R_COUNT], uniMask[R_COUNT], allAct[R_COUNT], entryExec[R_COUNT], vuni[256];
   uint8_t *blkInUniMask, *blkInAllAct, *blkInEntryExec, *blkInVuni;
   int hasUniform, reducible;
@@ -189,6 +187,76 @@ __attribute__((format(printf, 2, 3))) void declare(C *, const char *fmt, ...);  
 const char *vop(C *, unsigned vgpr);                                                    // a vector register's variable
 const char *vopRaw(C *, unsigned vgpr);                                                 // raw array name vK (for dual cross-lane shuffles)
 
+static inline uint32_t rev32(uint32_t x) {
+  x = ((x & 0x55555555u) << 1) | ((x >> 1) & 0x55555555u);
+  x = ((x & 0x33333333u) << 2) | ((x >> 2) & 0x33333333u);
+  x = ((x & 0x0f0f0f0fu) << 4) | ((x >> 4) & 0x0f0f0f0fu);
+  x = ((x & 0x00ff00ffu) << 8) | ((x >> 8) & 0x00ff00ffu);
+  return (x << 16) | (x >> 16);
+}
+static inline int isIdChar(char ch) {
+  return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+}
+static inline const char *wrapAtom(C *c, const char *s) {
+  int depth = 0, need = 0;
+  for (const char *p = s; *p; p++) {
+    if (*p == '(' || *p == '[') depth++;
+    else if (*p == ')' || *p == ']') depth--;
+    else if (depth == 0 && !isIdChar(*p) && *p != '<' && *p != '>') { need = 1; break; }
+  }
+  if (!need && s[0] == '(') {
+    depth = 0;
+    for (const char *p = s; *p; p++) {
+      if (*p == '(') depth++;
+      else if (*p == ')') { depth--; if (depth == 0 && p[1] != 0) { need = 1; break; } }
+    }
+  }
+  return need ? tmp(c, "(%s)", s) : s;
+}
+static inline const char *gpuTypeName(char t) {
+  return t == 'f' ? "float" : t == 'h' ? "half" : t == 'i' ? "int"
+       : t == 'w' ? "ushort" : t == 's' ? "short"
+       : (t == 'U' || t == 'D') ? "ulong" : t == 'L' ? "long"
+       : t == 'm' ? "bool" : "uint";
+}
+static inline int gpuIs16(char t) { return t == 'h' || t == 'w' || t == 's'; }
+static inline int isUintTarget(const C *c, unsigned k) { return c->p->export_format[k] == 7 || ((c->uintTargets >> k) & 1u); }
+static inline int isSintTarget(const C *c, unsigned k) { return c->p->export_format[k] == 8 || ((c->sintTargets >> k) & 1u); }
+static inline int ldsClass(const char *rest) { return !strncmp(rest, "read", 4) ? 1 : !strncmp(rest, "write", 5) ? 2 : 4; }
+static inline void vmaskPut(uint64_t m[4], unsigned v) { if (v < 256u) m[v >> 6] |= 1ull << (v & 63u); }
+static inline void vmaskSrc9(uint64_t m[4], unsigned code) { if (code >= 256u && code < 512u) vmaskPut(m, code - 256u); }
+static inline void vmaskSrc9_64(uint64_t m[4], unsigned code) { if (code >= 256u && code < 512u) { vmaskPut(m, code - 256u); vmaskPut(m, code - 255u); } }
+static inline uint64_t gpuCodeHash(const gpuProgram *p) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
+  return h;
+}
+static inline uint32_t gpuCodeHash32(const gpuProgram *p) {
+  if (!p || !p->code || !p->words) return 0u;
+  uint32_t fnv = 2166136261u;
+  const uint8_t *cb = (const uint8_t *)p->code;
+  for (size_t i = 0; i < (size_t)p->words * 4u; i++) fnv = (fnv ^ cb[i]) * 16777619u;
+  return fnv;
+}
+static inline int atom64GlcApprox(void) {
+  const char *s = getenv("XNATIVE_ATOM64_GLC_APPROX");
+  return !(s && s[0] == '0' && s[1] == 0);
+}
+
+static inline int laneConstant(const Inst *inst, unsigned code, uint32_t *out) {
+  if (code >= 128u && code <= 192u) { *out = code - 128u; return 1; }
+  if (code >= 193u && code <= 208u) { *out = (uint32_t)(192 - (int)code); return 1; }
+  if (code == 255u) { *out = inst->literal; return 1; }
+  return 0;
+}
+static inline int inlineConstant(unsigned k, uint32_t *v) {
+  static const uint32_t f[9] = {0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000, 0x40000000, 0xc0000000, 0x40800000, 0xc0800000, 0x3e22f983};
+  if (k >= 128 && k <= 192) return *v = k - 128, 1;
+  if (k >= 193 && k <= 208) return *v = 192 - k, 1;
+  if (k >= 240 && k <= 248) return *v = f[k - 240], 1;
+  return 0;
+}
+
 // --- state.c: scalar registers and masks
 void markS(C *, unsigned reg);
 void markM(C *, unsigned reg);
@@ -200,7 +268,6 @@ void wrM(C *, unsigned reg, const char *expr);
 void wrMInGuard(C *, unsigned reg, const char *expr);
 const char *rdScc(C *);
 void wrScc(C *, const char *expr);
-int sccLive(const C *);
 int liveAfter(const C *, unsigned reg);
 int isMask(const C *, unsigned reg);               // held as a mask and not as a number
 const char *anyOf(C *, const char *mask);          // whether any lane of the wave has it
@@ -210,7 +277,6 @@ const char *src64f(C *, unsigned code);            // ulong (f64 inline constant
 const char *srcM(C *, unsigned code);              // a mask operand
 int srcConst(C *, unsigned code, uint32_t *value); // an inline constant or the literal
 int maskConst(const C *, unsigned code);           // 1: 0 or -1
-const char *execMask(C *);
 void needKind(C *, unsigned reg, int kind);        // at a block's end
 void endBlock(C *, int next);
 
@@ -231,7 +297,7 @@ typedef struct RtLoop {
   int is32;               // 0 = 64-bit single-loop RayQuery, 1 = 32-bit two-level wave-coherent RayQuery
   int header, innerHeader, postMerge, phase2Block, bvhBlock, instBlock, triCheckBlock, triMergeBlock, backBlock;
   const uint8_t *body;    // bitmap[nblock]: the natural loop's blocks (owned by the structurer)
-  uint8_t *phase12Blocks; // bitmap[nblock]: blocks in Phase 1/2 skipped on HW RT path
+  uint8_t *phase12Blocks; // The hardware ray path skips these traversal blocks.
   uint8_t *steer;         // bitmap[nblock]: 0=normal, 1=force next[0], 2=force next[1] on HW RT path
   unsigned tlasLoS, tlasHiS;
   unsigned tlasBaseS, activeMaskS, instNodeS, instOffLoS, instOffHiS, flagsS;
@@ -362,23 +428,23 @@ void stagePrologue(C *, Text *), stageEpilogue(C *, Text *);
 // --- metal.c
 int metalCompile(const char *text, size_t n, int fast_math, int preserve_inv, uint8_t **lib, size_t *bytes, char why[160]);
 extern const char gpucPrelude[], gpucApprox[], gpucMemory[], gpucFormats[], gpucImages[], gpucNative2[];
-extern const char gpucRawpages[];  // MC2-RAWPAGES helpers (rawpages.c)
+extern const char gpucRawpages[];
 void rpMark(C *, int lane, const char *cond, const char *addr, const char *span, char kind);
-const char *rpUavMark(C *, const char *mu, const char *row, int uniform);  // MC2-CUTOVER WP3: + the ticket's slot row (image.c)
+const char *rpUavMark(C *, const char *mu, const char *row, int uniform);  // Include the ticket's slot row when tracking writes.
 const char *rpRt(C *, const char *text);
-// MC2-RT-GPU (readthrough.c): one non-inlined call per raw read site; no-ops unless C.readthrough.
+// These helpers add read-through checks only when enabled.
 void rxEmitHelpers(C *, Text *);
-const char *rxDescHoist(C *, const char *name);  // (v-c) the hoisted descriptor's clean-range companion ("" unless desc mode)
+const char *rxDescHoist(C *, const char *name);  // Emit the known clear range when descriptor checks are enabled.
 void rxV(C *, int lane, const char *va, const char *step, unsigned n, const char *room, const char *v);
 void rxSb(C *, const char *d, const char *o, unsigned n, const char *va, const char *v);
 void rxS(C *, const char *va, unsigned nb, int sgn, const char *ok, const char *v);
 void rxF(C *, int kind, const char *f, const char *sel, const char *b, unsigned want, const char *v);
 int rxFFuse(C *, int kind, const char *b);
-void rxPFlush(C *);                          // POISON-COMPARE: the open cluster's cold fixup (no-op when none is open)
+void rxPFlush(C *);                          // Check the pending group of loads if any lane found a sentinel.
 void rxPBefore(C *);                         // before lowering c->now: flush unless it may join the open cluster
 void rxPDest(C *, unsigned dst);             // a load's first destination VGPR / SGPR (its sites' words follow in order)
-void rxPNoteV(C *, unsigned v);              // POISON-COMPARE: c->now names VGPR v (vop; passes before the text pass)
-void rxBvh(C *, const char *cond, const char *va, const char *span);  // MC2-RAWPAGES mode 1: the HW-RT candidate read marked (rt.c)
+void rxPNoteV(C *, unsigned v);              // Record a vector register used by the current instruction.
+void rxBvh(C *, const char *cond, const char *va, const char *span);  // Check a ray traversal read.
 #define NAME(c) ((c)->now->i.row->name)
 #define F_(at, w) instField(&c->now->i, at, w)
 #endif

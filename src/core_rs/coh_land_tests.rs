@@ -725,7 +725,7 @@ impl SlSim {
         self.waited.clear();
         for _ in 0..64 {
             let pb = is_write.then(|| self.part_bytes(pg, part));
-            let r = self.coh.touch_begin_page_ex(pg, part, is_write, first, by_hand, fva, 4, by_hand, true, false, pb.as_deref(), None);
+            let r = self.coh.touch_begin_page_ex(pg, part, is_write, first, by_hand, fva, 4, by_hand, false, pb.as_deref(), None);
             first = false;
             if self.trace { eprintln!("  fault pg {pg} part {part} w {is_write}: {r:?}"); }
             match r {
@@ -1197,14 +1197,14 @@ fn shared_linear_zero_copy_read_write() {
     // part is granted (A's bytes in it go Cpu), and the submit's sync makes it Both again with NO upload job.
     let pb = Box::new([7u8; 16384]);
     let fva = SL_VA_A + 2 * PART_BYTES + 12 * 1024;
-    match coh.touch_begin_page_ex(PA0, 2, true, true, false, fva, 4, false, true, false, Some(&pb), None) {
+    match coh.touch_begin_page_ex(PA0, 2, true, true, false, fva, 4, false, false, Some(&pb), None) {
         TouchBeginResult::SharedWait { readers: true, .. } => {}   // a write to a Both part first waits possible readers
         other => panic!("{other:?}"),
     }
     // (the host waited the readers frontier)
     let wg = coh_wg(&coh, sid);
     let _ = coh.touch_shared_done(&[(sid, 0, 2, wg)], true, true);
-    match coh.touch_begin_page_ex(PA0, 2, true, false, false, fva, 4, false, true, false, Some(&pb), None) {
+    match coh.touch_begin_page_ex(PA0, 2, true, false, false, fva, 4, false, false, Some(&pb), None) {
         TouchBeginResult::Done { grant_mask, .. } => assert_eq!(grant_mask & 4, 4),
         other => panic!("{other:?}"),
     }
@@ -1224,7 +1224,7 @@ fn shared_linear_zero_copy_read_write() {
     assert_eq!(part_state(&coh, sid, 1), PartState::Gpu);
     let (ep, fl, _) = coh.readback_scope(&[(sid, coh_wg(&coh, sid))]);
     assert_eq!((ep, fl & RB_SCOPE_UNKNOWN), (77, 0), "exact producer epoch for the frontier wait");
-    let items = match coh.touch_begin_page_ex(PA0, 1, false, true, false, SL_VA_A + 16384, 4, false, true, false, None, None) {
+    let items = match coh.touch_begin_page_ex(PA0, 1, false, true, false, SL_VA_A + 16384, 4, false, false, None, None) {
         TouchBeginResult::SharedWait { items, readers: false } => items,
         other => panic!("expected SharedWait (never Readback), got {other:?}"),
     };
@@ -1237,7 +1237,7 @@ fn shared_linear_zero_copy_read_write() {
     // GPU -> CPU, completed writer (exact own-slot tag 3 after the ticket ended): no protection at all, no wait.
     let (mut coh, tid, sid) = sl40();
     let s0 = coh.sl_stats();
-    assert!(coh.gpu_wrote_done_sl(tid, 78));
+    assert!(coh.gpu_wrote_done_sl_ex(tid, 78, false, &mut Vec::new()));
     for p in 0..3 { assert_ne!(part_state(&coh, sid, p), PartState::Gpu, "a completed writer never protects"); }
     assert!(coh.right_for(PA0, 2) & MEM_R != 0, "readable immediately: 0 wait, 0 GPU work");
     assert_eq!(coh.sl_stats()[SL_DONE_MARKS], s0[SL_DONE_MARKS] + 1);
@@ -1269,7 +1269,7 @@ fn store_until(coh: &mut Coherence, part: usize, fva: u64, fbytes: u32, by_hand:
     let pb = Box::new([9u8; 16384]);
     let (mut waits, mut rwaits) = (0, 0);
     for k in 0..8 {
-        match coh.touch_begin_page_ex(PA0, part, true, k == 0, by_hand, fva, fbytes, by_hand, true, false, Some(&pb), None) {
+        match coh.touch_begin_page_ex(PA0, part, true, k == 0, by_hand, fva, fbytes, by_hand, false, Some(&pb), None) {
             TouchBeginResult::Done { .. } => return ("done", waits, rwaits),
             TouchBeginResult::ByHand => return ("byhand", waits, rwaits),
             TouchBeginResult::SharedWait { items, readers } => {
@@ -1373,7 +1373,7 @@ fn shared_linear_disjoint_neighbor_write_byhand_nowait() {
         coh.neg_sl = neg;
         let own = SL_VA_A + 2 * PART_BYTES + 4 * 1024;
         let pb = Box::new([0u8; 16384]);
-        let r = coh.touch_begin_page_ex(PA0, 2, true, true, true, own, 4, true, true, false, Some(&pb), None);
+        let r = coh.touch_begin_page_ex(PA0, 2, true, true, true, own, 4, true, false, Some(&pb), None);
         match (neg, r) {
             (0, TouchBeginResult::SharedWait { readers: true, .. }) => assert!(!coh.is_shared_linear(tid)),
             (8, TouchBeginResult::ByHand) => {}   // the planted fault: under the readers
@@ -1401,7 +1401,7 @@ fn sl40_with_pt_neighbor_mode(direct: bool) -> (Coherence, u32, StorId, u32, Sto
 fn read_until(coh: &mut Coherence, fva: u64, fbytes: u32, by_hand: bool) -> (&'static str, u32, Vec<StorId>) {
     let (mut waits, mut exported) = (0, Vec::new());
     for k in 0..8 {
-        match coh.touch_begin_page_ex(PA0, 2, false, k == 0, by_hand, fva, fbytes, by_hand, true, false, None, None) {
+        match coh.touch_begin_page_ex(PA0, 2, false, k == 0, by_hand, fva, fbytes, by_hand, false, None, None) {
             TouchBeginResult::Done { .. } => return ("done", waits, exported),
             TouchBeginResult::ByHand => return ("byhand", waits, exported),
             TouchBeginResult::SharedWait { items, readers } => { waits += 1; let _ = host_shared_wait(coh, &items, readers); }
@@ -1477,7 +1477,7 @@ fn shared_linear_host_flip_waits_old_readers() {
         // A wait that began BEFORE the swap retires nothing.
         let pb = Box::new([1u8; 16384]);
         if neg == 0 {
-            let items = match coh.touch_begin_page_ex(PA0, 0, true, true, true, SL_VA_A + 8, 4, true, true, false, Some(&pb), None) {
+            let items = match coh.touch_begin_page_ex(PA0, 0, true, true, true, SL_VA_A + 8, 4, true, false, Some(&pb), None) {
                 TouchBeginResult::SharedWait { items, readers: true } => items,
                 other => panic!("{other:?}"),
             };
@@ -1510,7 +1510,7 @@ fn shared_linear_wait_sees_newer_writer() {
         let (mut coh, tid, sid) = sl40();
         coh.neg_sl = neg;
         let _ = coh.gpu_wrote_ep(tid, 1, 10);
-        let items = match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+        let items = match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
             TouchBeginResult::SharedWait { items, .. } => items,
             other => panic!("{other:?}"),
         };
@@ -1536,7 +1536,7 @@ fn shared_linear_sibling_part_store_waits_readers() {
         coh.neg_sl = neg;
         let fva = SL_VA_A + 2 * PART_BYTES + 12 * 1024;   // part 2, past A's last byte (A ends at +8 KiB in part 2)
         let pb = Box::new([0u8; 16384]);
-        let r = coh.touch_begin_page_ex(PA0, 2, true, true, false, fva, 4, false, true, false, Some(&pb), None);
+        let r = coh.touch_begin_page_ex(PA0, 2, true, true, false, fva, 4, false, false, Some(&pb), None);
         match (neg, r) {
             (0, TouchBeginResult::SharedWait { readers: true, .. }) => {}
             (4, TouchBeginResult::Done { grant_mask, .. }) => assert_ne!(grant_mask & 4, 0, "negative control grants"),
@@ -1557,7 +1557,7 @@ fn shared_linear_to_tiled_alias() {
     assert_eq!(part_state(&coh, sid, 0), PartState::Gpu, "a pending writer of the old texture stays pending (the swap copies it)");
     coh.sl_detach_done(sid, true);
     // A read of the pending part is now a PrivateTwin readback.
-    match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+    match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
         TouchBeginResult::Readback { items } => {
             let q: Vec<_> = items.iter().map(|it| (it.stor_id, it.slot_idx, it.part as usize, it.write_gen)).collect();
             coh.touch_readback_done_parts(1, &q);
@@ -1569,7 +1569,7 @@ fn shared_linear_to_tiled_alias() {
     let pb = Box::new([3u8; 16384]);
     let (mut granted, mut old_waits) = (false, 0);
     for first in [true, false, false, false] {
-        match coh.touch_begin_page_ex(PA0, 0, true, first, false, SL_VA_A + 8, 4, false, true, false, Some(&pb), None) {
+        match coh.touch_begin_page_ex(PA0, 0, true, first, false, SL_VA_A + 8, 4, false, false, Some(&pb), None) {
             TouchBeginResult::Done { .. } => { granted = true; break; }
             TouchBeginResult::Readback { items } => {
                 let q: Vec<_> = items.iter().map(|it| (it.stor_id, it.slot_idx, it.part as usize, it.write_gen)).collect();
@@ -1640,7 +1640,7 @@ fn recovered_writer_failed() {
     assert_eq!(coh.sl_note_failed(60), 0, "a ticket after the writer's epoch is not it");
     assert_eq!(coh.sl_note_failed(50), 1);
     let s = coh.sl_stats()[SL_FAILED];
-    let items = match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+    let items = match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
         TouchBeginResult::SharedWait { items, .. } => items,
         other => panic!("{other:?}"),
     };
@@ -1651,7 +1651,7 @@ fn recovered_writer_failed() {
     // (c) the host's producer wait says failed: reported.
     let (mut coh, tid, _sid) = sl40();
     let _ = coh.gpu_wrote_ep(tid, 1, 9);
-    let items = match coh.touch_begin_page_ex(PA0, 1, false, true, false, SL_VA_A + PART_BYTES, 4, false, true, false, None, None) {
+    let items = match coh.touch_begin_page_ex(PA0, 1, false, true, false, SL_VA_A + PART_BYTES, 4, false, false, None, None) {
         TouchBeginResult::SharedWait { items, .. } => items,
         other => panic!("{other:?}"),
     };
@@ -1663,13 +1663,13 @@ fn recovered_writer_failed() {
     let _ = coh.gpu_wrote_ep(tid, 1, 20);
     let _ = coh.sl_flip_handle(H_A);
     coh.sl_detach_done(sid, true);
-    if let TouchBeginResult::Readback { items } = coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+    if let TouchBeginResult::Readback { items } = coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
         let q: Vec<_> = items.iter().map(|it| (it.stor_id, it.slot_idx, it.part as usize, it.write_gen)).collect();
         coh.touch_readback_done_parts(1, &q);
     }
     let s = coh.sl_stats()[SL_FAILED];
-    assert!(coh.sl_note_failed(20) >= 1);
-    assert!(coh.sl_stats()[SL_FAILED] > s);
+    assert_eq!(coh.sl_note_failed(20), 1);
+    assert_eq!(coh.sl_stats()[SL_FAILED], s + 1);
 }
 
 /// A SharedLinear `Gpu` part keeps MEM_R and never gets MEM_W: a read touch (an old PTE) is Done at once. Planted fault
@@ -1688,7 +1688,7 @@ fn sl_direct_read_gpu_part_grants_r_not_w() {
         }
         assert!(marks.iter().all(|m| m.right == MEM_R), "{marks:?}");
         for p in 0..3 { assert_eq!(coh.right_for(PA0, p), MEM_R); }
-        match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+        match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
             TouchBeginResult::Done { .. } => {}
             other => panic!("a direct read never waits: {other:?}"),
         }
@@ -1803,7 +1803,7 @@ fn store_page_until(coh: &mut Coherence, page: u32, part: usize, fva: u64, fbyte
     let pb = Box::new([9u8; 16384]);
     let (mut waits, mut rwaits) = (0, 0);
     for k in 0..8 {
-        match coh.touch_begin_page_ex(page, part, true, k == 0, true, fva, fbytes, true, true, false, Some(&pb), None) {
+        match coh.touch_begin_page_ex(page, part, true, k == 0, true, fva, fbytes, true, false, Some(&pb), None) {
             TouchBeginResult::Done { grant_mask, .. } => return ("done", waits, rwaits, grant_mask),
             TouchBeginResult::ByHand => return ("byhand", waits, rwaits, 0),
             TouchBeginResult::SharedWait { items, readers } => {
@@ -2064,7 +2064,7 @@ fn sl_direct_read_off_restores_strict_none() {
     assert!(!coh.sl_direct_read());
     let mk = coh.gpu_wrote_ep(tid, 1, 5);
     assert!(mk.iter().all(|m| m.right == 0), "{mk:?}");
-    match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+    match coh.touch_begin_page_ex(PA0, 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
         TouchBeginResult::SharedWait { readers: false, .. } => {}
         other => panic!("{other:?}"),
     }
@@ -2123,7 +2123,7 @@ fn pt_cpu_part_gpu_mark_keeps_both_sides() {
         let (mut coh, tid, sid) = pt64();
         coh.neg_sl = neg;
         let pb = Box::new([0u8; 16384]);
-        match coh.touch_begin_page_ex(SL_PART, 0, true, true, false, SL_VA_B + 8, 4, false, true, false, Some(&pb), None) {
+        match coh.touch_begin_page_ex(SL_PART, 0, true, true, false, SL_VA_B + 8, 4, false, false, Some(&pb), None) {
             TouchBeginResult::Done { .. } => {}
             other => panic!("{other:?}"),
         }
@@ -2139,7 +2139,7 @@ fn pt_cpu_part_gpu_mark_keeps_both_sides() {
         assert_eq!(part_state(&coh, sid, 0), PartState::Gpu);
         assert_eq!(coh.pt_stats()[PT_CPU_MARK_MERGED], 1);
         // A read before the next sync: the readback item carries the merge (diff upload first, then the export).
-        match coh.touch_begin_page_ex(SL_PART, 0, false, true, false, SL_VA_B + 64, 4, false, true, false, None, None) {
+        match coh.touch_begin_page_ex(SL_PART, 0, false, true, false, SL_VA_B + 64, 4, false, false, None, None) {
             TouchBeginResult::Readback { items } => assert!(items.iter().any(|it| it.part == 0 && it.has_merge), "{items:?}"),
             other => panic!("{other:?}"),
         }
@@ -2218,21 +2218,21 @@ fn map_fence_acquire_release_blocks_new_busy_and_reports_existing() {
 
     // 2. A new touch on a fenced PrivateTwin address returns WaitTurn.
     let pb = Box::new([0u8; 16384]);
-    match coh.touch_begin_page_ex(701, 0, false, true, false, va_b + 16, 4, false, true, false, Some(&pb), None) {
+    match coh.touch_begin_page_ex(701, 0, false, true, false, va_b + 16, 4, false, false, Some(&pb), None) {
         TouchBeginResult::WaitTurn => {}
         other => panic!("expected WaitTurn on fenced PrivateTwin VA, got {other:?}"),
     }
     assert!(!coh.mapped_va_is_busy(va_b), "fenced VA must stay busy == 0");
 
     // 3. So does one on a fenced SharedLinear address.
-    match coh.touch_begin_page_ex(702, 0, true, true, true, va_sl + 16, 4, true, true, false, Some(&pb), None) {
+    match coh.touch_begin_page_ex(702, 0, true, true, true, va_sl + 16, 4, true, false, Some(&pb), None) {
         TouchBeginResult::WaitTurn => {}
         other => panic!("expected WaitTurn on fenced SharedLinear VA, got {other:?}"),
     }
     assert!(!coh.mapped_va_is_busy(va_sl), "fenced SharedLinear VA must stay busy == 0");
 
     // 4. A touch on va_a, which is NOT fenced, takes busy ONLY there, not on its fenced sibling va_b.
-    let rb_items = match coh.touch_begin_page_ex(700, 0, false, true, false, va_a + 16, 4, false, true, true, Some(&pb), None) {
+    let rb_items = match coh.touch_begin_page_ex(700, 0, false, true, false, va_a + 16, 4, false, true, Some(&pb), None) {
         TouchBeginResult::Readback { items } => items,
         other => panic!("expected Readback on unfenced va_a, got {other:?}"),
     };
@@ -2374,7 +2374,7 @@ fn sl_cpu_reads_gpu_prevents_demotion() {
         assert_eq!(coh.test_sl_cpu_reads_gpu(sid), Some(false));
         let _ = coh.gpu_wrote_ep(tid, 1, 10);
         // The CPU reads a Gpu part on page 0.
-        match coh.touch_begin_page_ex(pages[0], 0, false, true, false, SL_VA_A, 4, false, true, false, None, None) {
+        match coh.touch_begin_page_ex(pages[0], 0, false, true, false, SL_VA_A, 4, false, false, None, None) {
             TouchBeginResult::Done { .. } if direct => {}
             TouchBeginResult::SharedWait { items, readers: false } if !direct => {
                 let _ = host_shared_wait(&mut coh, &items, false);
@@ -2531,7 +2531,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
 
             // The frame's 1st CPU write to A: by hand, no readback.
             let r1 = coh.touch_begin_page_ex(
-                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, true, false, Some(&mem_part), None,
+                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, false, Some(&mem_part), None,
             );
             assert!(matches!(r1, TouchBeginResult::ByHand), "frame {frame} write #1: {r1:?}");
             assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu, "A transitioned Both -> Cpu");
@@ -2544,7 +2544,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
             for extra in 0..2u64 {
                 let off = 128 + extra * 32;
                 let rk = coh.touch_begin_page_ex(
-                    PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + off, 16, true, true, false, Some(&mem_part), None,
+                    PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + off, 16, true, false, Some(&mem_part), None,
                 );
                 assert!(matches!(rk, TouchBeginResult::ByHand), "frame {frame} extra write {extra}: {rk:?}");
                 assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu);
@@ -2573,7 +2573,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
 
         // A write over B's bytes still reads B back.
         let r_ov = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 44 * 1024 + 8, 8, true, true, false, Some(&mem_part), None,
+            PA0, 2, true, true, true, SL_VA_A + 44 * 1024 + 8, 8, true, false, Some(&mem_part), None,
         );
         match r_ov {
             TouchBeginResult::Readback { items } => {
@@ -2587,7 +2587,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
         // `needs_snap` with `part_bytes = None`: a readback, never a lost snapshot.
         let _ = coh.gpu_wrote_ep(tid_b, 1, 200);
         let r_nosnap = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, true, false, None, None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, false, None, None,
         );
         match r_nosnap {
             TouchBeginResult::Readback { items } => {
@@ -2602,7 +2602,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
         for (fbytes, allow_bh) in [(0u32, true), (16u32, false)] {
             let _ = coh.gpu_wrote_ep(tid_b, 1, 210 + u64::from(fbytes));
             let r = coh.touch_begin_page_ex(
-                PA0, 2, true, true, allow_bh, SL_VA_A + 2 * PART_BYTES + 64, fbytes, allow_bh, true, false, Some(&mem_part), None,
+                PA0, 2, true, true, allow_bh, SL_VA_A + 2 * PART_BYTES + 64, fbytes, allow_bh, false, Some(&mem_part), None,
             );
             match r {
                 TouchBeginResult::Readback { items } => {
@@ -2636,7 +2636,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
             let mut res = "";
             for step in 0..8 {
                 match coh.touch_begin_page_ex(
-                    PA0, 2, true, step == 0, true, SL_VA_A + 2 * PART_BYTES + 32, 8, true, true, false, Some(&pb), None,
+                    PA0, 2, true, step == 0, true, SL_VA_A + 2 * PART_BYTES + 32, 8, true, false, Some(&pb), None,
                 ) {
                     TouchBeginResult::ByHand => { res = "byhand"; break; }
                     TouchBeginResult::SharedWait { items, readers } => {
@@ -2660,7 +2660,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
 
             // 2nd write to A in the same frame: by hand at once.
             let r2 = coh.touch_begin_page_ex(
-                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 48, 8, true, true, false, Some(&pb), None,
+                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 48, 8, true, false, Some(&pb), None,
             );
             assert!(matches!(r2, TouchBeginResult::ByHand));
             let _ = sync_now(&mut coh);
@@ -2691,7 +2691,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
         let _ = coh.gpu_wrote_ep(tid_b, 1, 50);
         // On a retry (`first_iter = false`) a read of A's bytes still doesn't export B.
         let r = coh.touch_begin_page_ex(
-            PA0, 2, false, false, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, true, false, None, None,
+            PA0, 2, false, false, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, false, None, None,
         );
         assert!(matches!(r, TouchBeginResult::ByHand), "generalized read bypass: {r:?}");
         assert_eq!(part_state(&coh, sid_b, 2), PartState::Gpu);
@@ -2720,7 +2720,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
         let _ = coh.gpu_wrote_ep(tid_b, 1, 55);
         let pb = Box::new([0u8; 16384]);
         let r = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, true, false, Some(&pb), None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, false, Some(&pb), None,
         );
         assert!(matches!(r, TouchBeginResult::ByHand));
         assert_eq!(part_state(&coh, sid_a, 2), PartState::Both, "mutant skips transitioning A -> Cpu");
@@ -2749,7 +2749,7 @@ fn write_disjoint_pt_neighbor_skips_readback() {
         let _ = coh.gpu_wrote_ep(tid_b, 1, 60);
         let pb = Box::new([0u8; 16384]);
         let r = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, true, false, Some(&pb), None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, false, Some(&pb), None,
         );
         match r {
             TouchBeginResult::Readback { items } => {
@@ -2801,7 +2801,7 @@ fn write_disjoint_shared_linear_skips_wait() {
 
             // Write 1 to A: by hand, no wait, A -> Cpu with a snapshot, B stays Gpu.
             let r1 = coh.touch_begin_page_ex(
-                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, true, false, Some(&mem_part), None,
+                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 64, 16, true, false, Some(&mem_part), None,
             );
             assert!(matches!(r1, TouchBeginResult::ByHand), "direct={direct} frame {frame} w1: {r1:?}");
             assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu, "A transitioned Both -> Cpu");
@@ -2811,7 +2811,7 @@ fn write_disjoint_shared_linear_skips_wait() {
 
             // Write 2 to A in the same frame: by hand, the snapshot stays.
             let r2 = coh.touch_begin_page_ex(
-                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 128, 16, true, true, false, Some(&mem_part), None,
+                PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 128, 16, true, false, Some(&mem_part), None,
             );
             assert!(matches!(r2, TouchBeginResult::ByHand), "direct={direct} frame {frame} w2: {r2:?}");
             mem_part[128..144].fill(0x60 + frame);
@@ -2840,7 +2840,7 @@ fn write_disjoint_shared_linear_skips_wait() {
         if !direct {
             assert_eq!(part_state(&coh, sid_b, 2), PartState::Gpu);
             let rr = coh.touch_begin_page_ex(
-                PA0, 2, false, false, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, true, false, None, None,
+                PA0, 2, false, false, true, SL_VA_A + 2 * PART_BYTES + 16, 8, true, false, None, None,
             );
             assert!(matches!(rr, TouchBeginResult::ByHand), "read beside disjoint Gpu SL must return ByHand: {rr:?}");
             assert_eq!(part_state(&coh, sid_b, 2), PartState::Gpu, "B stays Gpu");
@@ -2872,7 +2872,7 @@ fn write_disjoint_shared_linear_skips_wait() {
 
         let mut mem_part = Box::new([0x44u8; 16384]);
         let r = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 32, 16, true, true, false, Some(&mem_part), None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 32, 16, true, false, Some(&mem_part), None,
         );
         assert!(matches!(r, TouchBeginResult::ByHand), "write to A beside Both (!wr_ok) SL B: {r:?}");
         assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu, "A transitioned Both -> Cpu");
@@ -2893,7 +2893,7 @@ fn write_disjoint_shared_linear_skips_wait() {
 
         // A later write to B's own bytes must still wait for B's readers.
         let r_own = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 44 * 1024 + 16, 8, true, true, false, Some(&mem_part), None,
+            PA0, 2, true, true, true, SL_VA_A + 44 * 1024 + 16, 8, true, false, Some(&mem_part), None,
         );
         match r_own {
             TouchBeginResult::SharedWait { items, readers: true } => {
@@ -2939,7 +2939,7 @@ fn aliased_both_pt_and_gpu_sl_waits_before_snapshot() {
         let pb_before = Box::new([0x11u8; 16384]);
         // A write to A's prefix [32 KiB + 16, 32 KiB + 32) waits for B first.
         let r1 = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, true, false, Some(&pb_before), None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, false, Some(&pb_before), None,
         );
         match r1 {
             TouchBeginResult::SharedWait { items, readers: false } => {
@@ -2955,7 +2955,7 @@ fn aliased_both_pt_and_gpu_sl_waits_before_snapshot() {
         // Retry: B is Both now, so A can change by hand.
         let pb_after = Box::new([0x22u8; 16384]);
         let r2 = coh.touch_begin_page_ex(
-            PA0, 2, true, false, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, true, false, Some(&pb_after), None,
+            PA0, 2, true, false, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, false, Some(&pb_after), None,
         );
         assert!(matches!(r2, TouchBeginResult::ByHand), "retry after B published completes ByHand: {r2:?}");
         assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu);
@@ -2990,7 +2990,7 @@ fn aliased_both_pt_and_gpu_sl_waits_before_snapshot() {
 
         let pb_stale = Box::new([0xAAu8; 16384]);
         let r1 = coh.touch_begin_page_ex(
-            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, true, false, Some(&pb_stale), None,
+            PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, false, Some(&pb_stale), None,
         );
         match r1 {
             TouchBeginResult::SharedWait { items, readers: false } => {
@@ -3006,7 +3006,7 @@ fn aliased_both_pt_and_gpu_sl_waits_before_snapshot() {
         // Retry with guest memory that has B's GPU write (0xBB), then the CPU store lands (0xCC).
         let mut pb_fresh = Box::new([0xBBu8; 16384]);
         let r2 = coh.touch_begin_page_ex(
-            PA0, 2, true, false, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, true, false, Some(&pb_fresh), None,
+            PA0, 2, true, false, true, SL_VA_A + 2 * PART_BYTES + 16, 16, true, false, Some(&pb_fresh), None,
         );
         assert!(matches!(r2, TouchBeginResult::ByHand), "retry after B waited snapshots A and returns ByHand: {r2:?}");
         assert_eq!(part_state(&coh, sid_a, 2), PartState::Cpu);
@@ -3035,7 +3035,7 @@ fn non_byhand_neighbor_write_demotes_sl() {
         let pb = Box::new([0x55u8; 16384]);
         let (mut waits, mut rwaits) = (0u32, 0u32);
         for k in 0..8 {
-            match coh.touch_begin_page_ex(PA0, 2, true, k == 0, false, fva, 16, false, true, false, Some(&pb), None) {
+            match coh.touch_begin_page_ex(PA0, 2, true, k == 0, false, fva, 16, false, false, Some(&pb), None) {
                 TouchBeginResult::Done { .. } => return (waits, rwaits),
                 TouchBeginResult::SharedWait { items, readers } => {
                     waits += 1;
@@ -3157,7 +3157,7 @@ fn non_byhand_neighbor_write_demotes_sl() {
 
         // A CPU read of B's Gpu part sets the flag.
         let _ = coh.gpu_wrote_ep(tid_b, 1, 300);
-        let _ = coh.touch_begin_page_ex(PA0, 2, false, true, false, SL_VA_A + 44 * 1024 + 16, 4, false, true, false, None, None);
+        let _ = coh.touch_begin_page_ex(PA0, 2, false, true, false, SL_VA_A + 44 * 1024 + 16, 4, false, false, None, None);
         assert_eq!(coh.test_sl_cpu_reads_gpu(sid_b), Some(true));
 
         for ep in 1..=(SL_KEEP_ON_WRITE_DEFAULT + 4) {
@@ -3251,7 +3251,7 @@ fn narrow_view_settles_only_its_mips() {
 /// pre-store guest bytes (`zeros`) as the part's snapshot.
 fn cpu_store_bytes(coh: &mut Coherence, sid: StorId, part: usize, off: u64, snap: Option<&[u8; 16384]>) {
     let fva = SL_VA_B + (part as u64) * PART_BYTES + off;
-    match coh.touch_begin_page_ex(SL_PART, part, true, true, false, fva, 4, false, true, false, snap, None) {
+    match coh.touch_begin_page_ex(SL_PART, part, true, true, false, fva, 4, false, false, snap, None) {
         TouchBeginResult::Done { .. } => {}
         other => panic!("store into part {part}: {other:?}"),
     }
@@ -3989,7 +3989,7 @@ fn all_both(lay: CohLayout, ta: Box<CohTexAll>) -> (Coherence, u32, StorId) {
 /// The CPU accesses the first bytes of slot `slot`: the write-backs into game memory, as (level, slice).
 fn written_back(coh: &mut Coherence, va: u64, slot: u32, store: bool) -> Vec<(u32, u32)> {
     let bytes = Box::new([0u8; 16384]);
-    match coh.touch_begin_page_ex(900 + slot, 0, store, true, false, va + u64::from(slot) * MEM_PAGE, 4, false, true, false, Some(&bytes), None) {
+    match coh.touch_begin_page_ex(900 + slot, 0, store, true, false, va + u64::from(slot) * MEM_PAGE, 4, false, false, Some(&bytes), None) {
         TouchBeginResult::Readback { items } => {
             let q: Vec<_> = items.iter().map(|i| (i.stor_id, i.slot_idx, i.part as usize, i.lo, i.hi, i.has_merge)).collect();
             coh.touch_readback_jobs(None, &q, false).iter().filter(|j| j.to_title != 0).map(|j| (u32::from(j.level), u32::from(j.slice))).collect()
@@ -4125,7 +4125,7 @@ fn a_write_by_address_beside_a_drawn_slice_is_kept() {
     let slice = |s: u32| CohArea { levels: 1, slice: s, slices: 1 };
     let uploads = |coh: &mut Coherence, sid: StorId| -> Vec<u32> {
         let bytes = Box::new([0u8; 16384]);
-        match coh.touch_begin_page_ex(900, 0, false, true, false, va, 4, false, true, false, Some(&bytes), None) {
+        match coh.touch_begin_page_ex(900, 0, false, true, false, va, 4, false, false, Some(&bytes), None) {
             TouchBeginResult::Readback { items } => {
                 let q: Vec<_> = items.iter().map(|i| (i.stor_id, i.slot_idx, i.part as usize, i.lo, i.hi, i.has_merge)).collect();
                 let mut v: Vec<u32> = coh.touch_readback_jobs(None, &q, false).iter().filter(|j| j.to_title == 0).map(|j| u32::from(j.slice)).collect();
@@ -4219,7 +4219,7 @@ fn stale_a_gpu_b_ex(shared: bool, on: bool, synced: bool) -> (Coherence, u32, St
 /// A store by hand of `n` bytes at `at` of part 2.
 fn stale_store_at(coh: &mut Coherence, at: u64, n: u32) -> TouchBeginResult {
     let pb = Box::new([0x11u8; 16384]);
-    coh.touch_begin_page_ex(PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + at, n, true, true, false, Some(&pb), None)
+    coh.touch_begin_page_ex(PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + at, n, true, false, Some(&pb), None)
 }
 /// One sync as tex_store.c does it: (A's whole parts, A's merge parts, the upload jobs of the merges).
 fn stale_sync(coh: &mut Coherence, sid_a: StorId, between: impl FnOnce(&mut Coherence)) -> (u8, u8, Vec<(u32, u16, u64, u64)>) {
@@ -4279,7 +4279,7 @@ fn stale_alias_store_does_not_wait() {
         // Still a wait: B's own bytes, and a store that may not be done by hand.
         assert!(!matches!(stale_store_at(&mut coh, 9 * 1024, 16), TouchBeginResult::ByHand | TouchBeginResult::Done { .. }));
         let (mut coh, _, _, _, _) = stale_a_gpu_b(shared, true);
-        let r = coh.touch_begin_page_ex(PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, false, true, false, None, None);
+        let r = coh.touch_begin_page_ex(PA0, 2, true, true, true, SL_VA_A + 2 * PART_BYTES + 16, 16, false, false, None, None);
         assert!(!matches!(r, TouchBeginResult::ByHand | TouchBeginResult::Done { .. }), "{r:?}");
     }
 }
@@ -4478,7 +4478,7 @@ impl Over3 {
             if open { break; }
             let pb = self.part_bytes(part);
             let n = if write { 1024 } else { 4 };
-            match self.coh.touch_begin_page_ex(PA0, part, write, turn == 0, true, SL_VA_A + c as u64 * 1024, n, by_hand, true, false, Some(&pb), None) {
+            match self.coh.touch_begin_page_ex(PA0, part, write, turn == 0, true, SL_VA_A + c as u64 * 1024, n, by_hand, false, Some(&pb), None) {
                 TouchBeginResult::Done { .. } | TouchBeginResult::ByHand => open = true,
                 TouchBeginResult::SharedWait { items, readers } => { assert!(host_shared_wait(&mut self.coh, &items, readers).is_empty(), "G stays shared"); }
                 TouchBeginResult::Readback { items } => {

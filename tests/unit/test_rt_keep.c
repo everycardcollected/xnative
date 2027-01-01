@@ -106,14 +106,14 @@ static void keptMap(void) {
 // 4. The size we remember for an object is the one the title was told, whatever wish it is built with.
 static uint64_t madeUpSize(uint32_t usage, uint32_t tris, uint32_t quickPart) { return (uint64_t)tris * (usage == EXEC_RT_USAGE_PREFER_FAST_BUILD ? quickPart : 100u); }
 static uint32_t neighbourGone(uint32_t quickPart, int rule) {   // two objects back to back, as the title lays them by the sizes it was told
-  const uint32_t told = execRtBlasUsageBits(0u, 0, 1), built = execRtQuickUsage(told, 0u, 2u, 0);
+  const uint32_t told = execRtBlasUsageBits(0u, 0, 1), built = execRtQuickUsage(told, 0u);
   assert(told == EXEC_RT_USAGE_PREFER_FAST_INTERSECTION && built == EXEC_RT_USAGE_PREFER_FAST_BUILD);
   const uint64_t span = madeUpSize(rule == NOW ? told : built, 64u, quickPart), room = madeUpSize(told, 64u, quickPart);
   Obj o[2] = {{.va = 0x10000, .span = span, .gen = 1}, {.va = 0x10000 + room, .span = span, .gen = 2}};
   return roomByOverlap(o, 2u, NOW);
 }
 static uint32_t overwrittenSeen(uint32_t quickPart, int rule) {   // the second one starts in the last tenth of the first
-  const uint32_t told = execRtBlasUsageBits(0u, 0, 1), built = execRtQuickUsage(told, 0u, 2u, 0);
+  const uint32_t told = execRtBlasUsageBits(0u, 0, 1), built = execRtQuickUsage(told, 0u);
   Obj o[2] = {{.va = 0x10000, .span = madeUpSize(rule == NOW ? told : built, 64u, quickPart), .gen = 1}, {.va = 0x10000 + 64u * 95u, .gen = 2}};
   return roomByOverlap(o, 2u, NOW);
 }
@@ -121,8 +121,8 @@ static void toldSize(void) {
   assert(neighbourGone(120u, BEFORE) == 1u && neighbourGone(120u, NOW) == 0u);       // the quick tree larger: a living neighbour counted as overwritten
   assert(overwrittenSeen(80u, BEFORE) == 0u && overwrittenSeen(80u, NOW) == 1u);     // smaller: an overwritten one was not seen
   const uint32_t fi = EXEC_RT_USAGE_PREFER_FAST_INTERSECTION, fb = EXEC_RT_USAGE_PREFER_FAST_BUILD;
-  assert(execRtQuickUsage(fi, 0u, 0u, 1) == fi && execRtQuickUsage(fi, 0u, 1u, 0) == fi && execRtQuickUsage(fi, 0u, 1u, 1) == fb && execRtQuickUsage(fi, 0u, 3u, 0) == EXEC_RT_USAGE_NONE);
-  assert(execRtQuickUsage(fi, EXEC_RT_BUILD_ALLOW_UPDATE, 2u, 0) == fi && execRtQuickUsage(fi, EXEC_RT_BUILD_PERFORM_UPDATE, 2u, 0) == fi && execRtQuickUsage(EXEC_RT_USAGE_REFIT, 0u, 2u, 0) == EXEC_RT_USAGE_REFIT);
+  assert(execRtQuickUsage(fi, 0u) == fb);
+  assert(execRtQuickUsage(fi, EXEC_RT_BUILD_ALLOW_UPDATE) == fi && execRtQuickUsage(fi, EXEC_RT_BUILD_PERFORM_UPDATE) == fi && execRtQuickUsage(EXEC_RT_USAGE_REFIT, 0u) == EXEC_RT_USAGE_REFIT);
 }
 
 int main(void) {

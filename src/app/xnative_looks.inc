@@ -137,7 +137,7 @@ static void rt_look_detail_install(XnRuntime *rt) {
   g_look_detail = xnLookStart("XNATIVE_LOOK_DETAIL");
   if (!g_look_detail || g_look_detail > 100u) g_look_detail = 100u;   // 0 means off, as for the other look switches
   if (scale_signature(rt, XN_LOOK_DETAIL_STORE, "\xc5\xfa\x11\x05\xe6\xab\xf1\x07", 8)) g_look_detail_rt = rt;   // vmovss [+0xa15e200], xmm0
-  if (!g_look_detail_rt) rt_log("[LOOK_DETAIL] cannot be used: the game's code at +0x%x is not what it was on 25 Dec 2026", XN_LOOK_DETAIL_STORE);
+  if (!g_look_detail_rt) rt_log("[LOOK_DETAIL] cannot be used: the game's code at +0x%x does not match the expected instructions", XN_LOOK_DETAIL_STORE);
   else if (g_look_detail < 100u) rt_log("[LOOK_DETAIL] starts at %u percent, NOT the exact picture", g_look_detail);
 }
 

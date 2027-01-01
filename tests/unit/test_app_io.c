@@ -133,7 +133,7 @@ static HRESULT mock_custom_xor_decompress(void *ctx, DSTORAGE_COMPRESSION_FORMAT
 
 static void test_dstorage_positive(void) {
   printf("Running DirectStorage positive tests...\n");
-  char tmpdir[] = "/tmp/xn_ds_pos_XXXXXX";
+  char tmpdir[] = XN_TEST_TMP "/xn_ds_pos_XXXXXX";
   CHECK(mkdtemp(tmpdir) != NULL, "mkdtemp failed");
 
   const uint32_t kNumReqs = 64;
@@ -515,7 +515,7 @@ static void ds_batch_hook_run(int neg) {
 
 static void test_dstorage_negative(void) {
   printf("Running DirectStorage negative tests...\n");
-  char tmpdir[] = "/tmp/xn_ds_neg_XXXXXX";
+  char tmpdir[] = XN_TEST_TMP "/xn_ds_neg_XXXXXX";
   CHECK(mkdtemp(tmpdir) != NULL, "mkdtemp failed");
 
   char short_path[512];

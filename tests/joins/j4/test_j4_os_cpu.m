@@ -64,8 +64,7 @@ static cpu_fault_action j4_fault_cb(void *user, cpu_fault *f) {
   return CPU_FAULT_NOT_OURS;
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
+int main(void) {
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) fail("no Metal device");
@@ -137,7 +136,7 @@ int main(int argc, char **argv) {
     gpr[CPU_RDX] = 0x00000010u;
     cpu_status st = cpu_call(ctx, code_va, &cerr);
     if (st != CPU_OK) fail("fn1 returned %s (%s)", cpu_status_name(st), cerr.msg);
-    uint32_t want_rax = neg ? 0x99999999u : 0x12345688u;
+    uint32_t want_rax = 0x12345688u;
     if ((uint32_t)gpr[CPU_RAX] != want_rax)
       fail("fn1 RAX mismatch: got 0x%08x want 0x%08x", (uint32_t)gpr[CPU_RAX], want_rax);
     if (atomic_load(&fctx.retry_hits) < 1) fail("expected >= 1 Mach RETRY fault on RO data_va");

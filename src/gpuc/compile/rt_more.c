@@ -5,7 +5,7 @@
 //   { the first turn, with the nearest triangle }  if (another turn) { what the program does before it
 //     if (the search is over) { a turn without a triangle; if (another turn) { what the program does before it } }
 //     if (another turn) { the loop as it was: all it reads goes in by value, all it may have changed and somebody still reads comes back by value } }
-// The last one is written as a function, for its own names, and marked always_inline: as a real call it took 0.005 to 0.03 ms longer in a403e76e, 9b3b4265 and 4e0ef3bd (teach-rays-4).
+// Inline the final function so its local names stay separate without a call.
 // Every form is the same text, so nothing about the program has to be understood. What must hold: lanes leave the loop one by one (Block.laneLoopAt), as only those that go on are in the last form, and
 // the loop has this one end. The names a turn uses are sorted by what they are; with a name that is not known the loop stays as it is.
 #include "gpuc.h"

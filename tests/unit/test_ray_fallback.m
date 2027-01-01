@@ -158,7 +158,7 @@ static int chosen(ExecHandle pipe) {   // 2 the pack's version, 1 ours, 3 the co
   enum { ARGS = 40 * MEM_PAGE };
   uint32_t none[3] = {0, 0, 0};
   guest(io + ARGS, none, sizeof none, 1);
-  char path[64] = "/tmp/xn_ray_row.XXXXXX", line[1024];
+  char path[] = XN_TEST_TMP "/xn_ray_row.XXXXXX", line[1024];
   const int fd = mkstemp(path), old = dup(2);
   if (fd < 0) stop("no temporary file");
   unlink(path); fflush(stderr); dup2(fd, 2);

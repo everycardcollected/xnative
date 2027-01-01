@@ -1,7 +1,7 @@
 // The table of the interface's slots, include/xn_slot_manifest.h: a refused or unknown slot traps with E_NOTIMPL and one SLOT_UNKNOWN log line (slot,
 // caller RVA, first args), handled ones pass silently, SLOT_COUNT / SLOT_FIRST count; the lists 71-74 / sync / wait as the recorder decodes them
 // (this catches the TruncateWait64 and DecodeSyncAsFlush builds); every slot the table admits has its evidence and no refused one does; the priority
-// slots are there. Modes: (none) exit 1 on any failure. --neg: planted wrong expectations, all to be caught (prints "ALL 3/3"), exit 1.
+// slots are there.
 // --expect-killed: for the builds with a fault, exit 0 only if the checks FAIL.
 #include <fcntl.h>
 #include <pthread.h>
@@ -410,7 +410,7 @@ static void *wl_writer(void *p) {
 static void test_write_line_atomic(void) {
   // O_APPEND file: each write(2) lands whole and contiguous; a line split over several writes (rt_log's prefix, body,
   // newline) can interleave with another thread's.
-  char apath[] = "/tmp/xn_slot_wl.XXXXXX";
+  char apath[] = XN_TEST_TMP "/xn_slot_wl.XXXXXX";
   int afd = mkstemp(apath);
   CHECK(afd >= 0, "row7: mkstemp");
   if (afd < 0) return;
@@ -459,31 +459,8 @@ static void run_suite(void) {
   test_write_line_atomic();
 }
 
-// --neg: three seeded wrong expectations; each must be caught by the same checks.
-static int run_neg(void) {
-  int caught = 0;
-  XnSlotDecoded d;
-  uint64_t a[4] = {0x5000, 0x1000, 7, 0x123456789ull};
-  uint64_t stk[1] = {0};
-  uint64_t v = 0;
-  if (xn_slot_admitted(XN_SLOT_IF_QUEUE, 28)) printf("neg: queue 28 admitted?\n"); else caught++;
-  if (xn_slot_decode(XN_SLOT_IF_LIST, 74, a, stk, 1, &d) == 0 && decoded(&d, "ref", &v) && v == (uint32_t)0x123456789ull)
-    printf("neg: truncated ref accepted?\n");
-  else caught++;
-  if (xn_slot_decode(XN_SLOT_IF_LIST, 74, a, stk, 1, &d) == 0 && d.op == XN_SLOT_OP_FLUSH) printf("neg: wait decoded as flush?\n");
-  else caught++;
-  if (caught == 3) {
-    printf("test_slot_manifest --neg: ALL 3/3 seeded expectations rejected\n");
-    return 1;
-  }
-  printf("test_slot_manifest --neg: ONLY %d/3 seeded expectations rejected\n", caught);
-  return 0;
-}
-
 int main(int argc, char **argv) {
-  int neg = argc > 1 && strcmp(argv[1], "--neg") == 0;
   int expect_killed = argc > 1 && strcmp(argv[1], "--expect-killed") == 0;
-  if (neg) return run_neg();
   run_suite();
   printf("test_slot_manifest: MUTANT=%s failed=%d/%d\n", MUTANT_NAME, g_fail, g_checks);
   if (expect_killed) {

@@ -54,12 +54,11 @@ static int freed(uint32_t edits) {
   return 0;
 }
 static uint64_t by_group;
-static void run(uint64_t seed, const char *memo) {
+static void run(uint64_t seed, uint32_t fast) {
   uint64_t s = seed * 0x9e3779b97f4a7c15ull | 1u;
   norder = 0;
-  const EnvPin pin = env_pin("XNATIVE_SPLICE_MEMO", memo);   // 0: no answer is kept, every question goes over the queues
+  g_xn_choose_fast = fast;
   Exec *e = make_exec(&D, seed & 1u ? EXEC_HW_QUEUES : 1, 0);
-  env_unpin(pin);
   ExecHandle t[TEX];
   for (uint32_t k = 0; k < TEX; k++) t[k] = up_tex(e);
   static SimpleStream draw;
@@ -80,7 +79,7 @@ static void run(uint64_t seed, const char *memo) {
   }
   execGate(e, 0);
   execDrain(e);
-  if (atoi(memo)) by_group += execTestEditFreed(e);
+  if (fast) by_group += execTestEditFreed(e);
   execDestroy(e);
 }
 int main(int argc, char **argv) {
@@ -92,13 +91,13 @@ int main(int argc, char **argv) {
   const uint32_t seeds = argc > 1 ? (uint32_t)atoi(argv[1]) : 200u;
   uint32_t wrong = 0;
   for (uint64_t seed = 1; seed <= seeds; seed++) {
-    run(seed, "0");
+    run(seed, 0);
     const uint32_t n = norder;
     memcpy(want, order, n * sizeof *want);
-    run(seed, "1");
+    run(seed, 3);
     uint32_t at = 0;
     while (at < n && at < norder && want[at] == order[at]) at++;
-    if ((at < n || norder != n) && !wrong++) printf("FAIL seed %llu: job %u of %u/%u is not the one that a look at the whole queue takes\n", (unsigned long long)seed, at, norder, n);
+    if ((at < n || norder != n) && !wrong++) printf("FAIL seed %llu: job %u of %u/%u is not the one that the basic queue search takes\n", (unsigned long long)seed, at, norder, n);
   }
   printf("%u of %u random queues in another order; %llu uploads were freed by a group of edits\n", wrong, seeds, (unsigned long long)by_group);
   if (!by_group) { printf("FAIL no upload waited for an edit of a group\n"); bad = 1; }

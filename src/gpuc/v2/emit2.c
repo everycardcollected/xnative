@@ -4,7 +4,6 @@
 #include "shader.h"
 #include "v2.h"
 #include "tables2.h"
-#include "shader.h"
 #include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -594,8 +593,7 @@ static const char v2ImgGatherHelpers[] =
   "#undef V2_G2AI\n";
 
 static const char v2ImgStoreHelpers[] =
-  // R86-24b (L5): also the ticket's RB-1b slot row (images.metal g_mark_slot: env.tag bits 31..25 = slot + 1, view
-  // row 0's word3 / levels = the slot buffer address, slot k at k * 32768 B).
+  // Record the written view row in the ticket slot selected by the environment tag.
   "__attribute__((always_inline)) static inline void v2_mark_uav(uint row, constant gpuEnv &env, bool unif) {\n"
   "  if (!unif || simd_is_first()) {\n"
   "    ulong p = VIEWS_U[0].write;\n"
@@ -821,12 +819,12 @@ typedef struct {
   uint32_t *val_slot;   // Out-of-SSA colored slot tag ((cls<<24)|slot) for hoisted vals, else UINT32_MAX
   uint8_t *is_dag_blk;  // 1 if conditional branch `blk` requires localized acyclic DAG dispatch
   uint8_t *promote_blk; // 1 if conditional branch `blk` is promoted from if(ANY(m)) to per-lane if(m)
-  uint8_t *skip_any;    // 1 if V2_OP_ANY inst id is dead due to C1-C4 promotion
+  uint8_t *skip_any;    // Skip the wave test when each lane can take its own branch.
   BddId    lane_pred;   // BDD predicate known TRUE on every lane executing current structured scope
   int      compute_rounds;
   int      share_mr;    // 1 if all non-IMG V2_OP_RESULT_PARTs immediately follow their producer (reuse _tmr1.._tmr15)
   uint32_t tg64_bank;   // uints per ping-pong bank in xchg_[] (24 normally, 10 when LDS > 32576 B)
-  // Rank 1 Phase 3/4: binding-time native resource specialization (buffer 1 = NativeRoot)
+  // Native bindings use the resource table at buffer 1.
   const BindPlan     *bp;
   const VariantProof *vp;
   uint32_t           *val_nb_slot; // val -> static NativeSlot index (UINT32_MAX if unbound)
@@ -836,7 +834,7 @@ typedef struct {
   int      temp_id;
   int     *unwritten;   // counts reads of a question that is not written (skip_any): no text may have one
   uint8_t *view_once;   // SHADER_FORM_VIEW: value -> 1 if it is a view row whose picture handle is fetched where the row is made (e2PlanViewOnce)
-  int      lip_hz;      // R86-61 Opt3: mark side-effecting insts with /*R61HZ*/ for gpuc2LateIpSplice
+  int      lip_hz;      // Mark side effects so later interpolation setup cannot cross them.
 } Emit2;
 
 static inline uint32_t e2NbSlot(const Emit2 *e, V2Val v) {
@@ -962,15 +960,6 @@ static const char *e2TypeStr(const V2Inst *in) {
   }
 }
 
-static const char *e2CName(char t) {
-  return t == 'f' ? "float" : t == 'h' ? "half" : t == 'i' ? "int"
-       : t == 'w' ? "ushort" : t == 's' ? "short"
-       : (t == 'U' || t == 'D') ? "ulong" : t == 'L' ? "long"
-       : t == 'm' ? "bool" : "uint";
-}
-
-static int e2Is16(char t) { return t == 'h' || t == 'w' || t == 's'; }
-
 // Format an SSA value reference (inlines small constants cleanly!)
 static void e2FmtVal(const Emit2 *e, V2Val v, char buf[64]) {
   if (v >= e->fn->nval) { snprintf(buf, 64, "0u"); return; }
@@ -1007,7 +996,7 @@ static void e2FmtModOp(const Emit2 *e, V2Val v, char ty, int neg, int abs_, int 
   }
   char cur[192];
   snprintf(cur, sizeof cur, "%s", raw);
-  if (e2Is16(ty)) {
+  if (gpuIs16(ty)) {
     char t1[224];
     if (sel == 5) snprintf(t1, sizeof t1, "ushort(%s >> 16)", cur);
     else if (sel < 4) snprintf(t1, sizeof t1, sext ? "ushort(int(%s << %d) >> 24)" : "ushort(%s >> %d & 0xffu)", cur, sext ? 24 - 8 * sel : 8 * sel);
@@ -1017,7 +1006,7 @@ static void e2FmtModOp(const Emit2 *e, V2Val v, char ty, int neg, int abs_, int 
     else if (abs_)   snprintf(t2, sizeof t2, "ushort(%s & 0x7fffu)", t1);
     else if (neg)    snprintf(t2, sizeof t2, "ushort(%s ^ 0x8000u)", t1);
     else snprintf(t2, sizeof t2, "%s", t1);
-    snprintf(buf, 256, "as_type<%s>(%s)", e2CName(ty), t2);
+    snprintf(buf, 256, "as_type<%s>(%s)", gpuTypeName(ty), t2);
     return;
   }
   char t1[208];
@@ -1032,7 +1021,7 @@ static void e2FmtModOp(const Emit2 *e, V2Val v, char ty, int neg, int abs_, int 
   else snprintf(t2, sizeof t2, "%s", t1);
   if (ty == 'u' || ty == 'b') snprintf(buf, 256, "%s", t2);
   else if (ty == 'f') snprintf(buf, 256, "_gF(%s)", t2);
-  else snprintf(buf, 256, "as_type<%s>(%s)", e2CName(ty), t2);
+  else snprintf(buf, 256, "as_type<%s>(%s)", gpuTypeName(ty), t2);
 }
 
 static void e2EmitLhs(Emit2 *e, const V2Inst *in) {
@@ -1061,9 +1050,6 @@ static void e2EmitSubst(Text *out, const char *expr, const char *va, const char 
     else textAdd(out, "%c", *p);
   }
 }
-
-static int e2IsUintTgt(const C *c, unsigned k) { return c->p->export_format[k] == 7 || ((c->uintTargets >> k) & 1u); }
-static int e2IsSintTgt(const C *c, unsigned k) { return c->p->export_format[k] == 8 || ((c->sintTargets >> k) & 1u); }
 
 // Decode a compile-time constant raw RDNA2 S# descriptor into an exact Metal `constexpr sampler`
 // matching image.c:staticSampler bit-for-bit!
@@ -1680,13 +1666,6 @@ static void e2EmitImgBatch(Emit2 *e, const V2Inst **batch, uint32_t nb, const E2
   }
 }
 
-// R86-69 (Neon #4 Bug 3A): approximate a returning (glc=1) 64-bit image atomic (default ON; "0" refuses strictly).
-// gfx folds XNATIVE_ATOM64_GLC_APPROX=0 into the stage-cache key as "XN_ATOM64_GLC_STRICT".
-static int e2Atom64GlcApprox(void) {
-  const char *s = getenv("XNATIVE_ATOM64_GLC_APPROX");
-  return !(s && s[0] == '0' && s[1] == 0);
-}
-
 static void e2EmitImg(Emit2 *e, const V2Inst *in) {
   const C *c = e->c;
   const Op *op = &c->op[in->aux0];
@@ -1811,13 +1790,12 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
     int ak = -1;
     for (int k = 0; k < 11; k++) if (!strcmp(kA[k].n, nm + 13)) { ak = k; break; }
     if (ak < 0 || dim == 3u) { e2Fail(e, "img atomic %s", nm); return; }
-    // R86-20b-1: 64-bit (DMASK 0x3) atomic. Metal has only void ulong atomic_max/min on
-    // texture*<ulong, access::read_write> (RG32Uint + ShaderAtomic, Apple9): no fetch, no other ops.
+    // Metal's 64-bit texture min and max operations discard the previous value.
     int atom64 = V2_IMG_IS_ATOM64(nm, in->aux1);
     int atom64_ret = atom64 && in->type != V2_T_VOID;
     if (atom64) {
       if ((ak != 4 && ak != 6) || dim != 1u) { e2Fail(e, "img atomic64 %s dim %u", nm, dim); return; }
-      if (atom64_ret && !e2Atom64GlcApprox()) { e2Fail(e, "img atomic64 return"); return; }
+      if (atom64_ret && !atom64GlcApprox()) { e2Fail(e, "img atomic64 return"); return; }
     }
     char cx[96], cy[96] = "", cz[96] = "", d0[64], d1[64] = "0u";
     e2ImgCo(cx, abuf, 0u, 0u, a16, 0);
@@ -1853,7 +1831,7 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
               kDim[dim], ty, kDim[dim], ty, vs);
     } else {
       if (atom64)
-        // R86-26: the row's view class is in word1 (ViewRow has no `kind`; 18eaeeb8's `.kind` did not compile).
+        // The view class is encoded in word1.
         textAdd(e->out, "if (%s%s%s != 0u && %s[%s].write != 0ul && v2_vcls(%s[%s].word1) == 1u) {\n", eg, eand, vbuf, vtab, vbuf, vtab, vbuf);
       else
         textAdd(e->out, "if (%s%s%s != 0u && %s[%s].write != 0ul) {\n", eg, eand, vbuf, vtab, vbuf);
@@ -1863,8 +1841,7 @@ static void e2EmitImg(Emit2 *e, const V2Inst *in) {
     }
     textAdd(e->out, "  if (%s) { v2_mark_uav(_vr%d, env, %s);\n", incond, tid, view_unif ? "true" : "false");
     if (atom64 && atom64_ret)
-      // XNATIVE_ATOM64_GLC_APPROX=1 only: the stored max/min is exact; the returned value is a racy pre-read,
-      // i.e. a bound of the true pre-op value (owner option, R86-20b-1 design §5.1(c)).
+      // The store is exact, but another lane can change the value between the read and the atomic operation.
       textAdd(e->out, "    const ulong _o%d = t.read(%s).x; t.atomic_%s(%s, ulong4((ulong(%s) << 32) | ulong(%s))); _ia%d = uint(_o%d); _iah%d = uint(_o%d >> 32);\n",
               tid, pstr, ak == 6 ? "max" : "min", pstr, d1, d0, tid, tid, tid, tid);
     else if (atom64)
@@ -2672,12 +2649,12 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
         if (n >= 1u) {
           char t0 = sr->type[1];
           if (t0 == 'u' || t0 == 'U') snprintf(ta, sizeof ta, "%s", a[ai++]);
-          else snprintf(ta, sizeof ta, "as_type<%s>(%s)", e2CName(t0), a[ai++]);
+          else snprintf(ta, sizeof ta, "as_type<%s>(%s)", gpuTypeName(t0), a[ai++]);
         }
         if (n >= 2u) {
           char t1 = sr->type[2];
           if (t1 == 'u' || t1 == 'U') snprintf(tb, sizeof tb, "%s", a[ai++]);
-          else snprintf(tb, sizeof tb, "as_type<%s>(%s)", e2CName(t1), a[ai++]);
+          else snprintf(tb, sizeof tb, "as_type<%s>(%s)", gpuTypeName(t1), a[ai++]);
         }
         if (sr->expr && strstr(sr->expr, "d ") == sr->expr && ai < in->nargs) snprintf(td, sizeof td, "%s", a[ai++]);
       }
@@ -2686,7 +2663,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
       if (in->aux1 == 1u || !sr->expr) {
         if (ai < in->nargs) {
           char rt = sr->type[0];
-          if (rt == 'i' || rt == 'L') snprintf(tr, sizeof tr, "as_type<%s>(%s)", e2CName(rt), a[ai]);
+          if (rt == 'i' || rt == 'L') snprintf(tr, sizeof tr, "as_type<%s>(%s)", gpuTypeName(rt), a[ai]);
           else snprintf(tr, sizeof tr, "%s", a[ai]);
         }
         textAdd(e->out, "bool(");
@@ -2811,7 +2788,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
                    v2ModNeg(mods, (int)k), v2ModAbs(mods, (int)k), v2ModSext(mods, (int)k), v2ModSel(mods, (int)k), ops[k]);
       }
       if (has_old && n < in->nargs) {
-        int dsel = (e2Is16(rt) && (opsel & 8u)) ? 5 : 6;
+        int dsel = (gpuIs16(rt) && (opsel & 8u)) ? 5 : 6;
         e2FmtModOp(e, e->fn->args[in->arg_off + n], rt, 0, 0, 0, dsel, ops[3]);
       }
       // Split expr on '@' if present (pick alt after '@' when use_alt is set!)
@@ -2853,7 +2830,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
 
       unsigned omod = (in->flags & V2_F_OMOD_MASK) >> V2_F_OMOD_SHIFT;
       int clamp = (in->flags & V2_F_CLAMP) != 0u;
-      if (!omod && !clamp && !is_sdwa && !e2Is16(rt) && rt != 'U' && rt != 'L' && rt != 'D') {
+      if (!omod && !clamp && !is_sdwa && !gpuIs16(rt) && rt != 'U' && rt != 'L' && rt != 'D') {
         // Compact single-line emission (eliminates ~40% of MSL size & thousands of _vr temporaries!)
         e2EmitLhs(e, in);
         if (rt == 'f') textAdd(e->out, "_gU(");
@@ -2866,7 +2843,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
       }
 
       int tid = ++e->temp_id;
-      textAdd(e->out, "%s _vr%d = ", e2CName(rt), tid);
+      textAdd(e->out, "%s _vr%d = ", gpuTypeName(rt), tid);
       e2EmitSubst(e->out, expr_buf, n>=1?ops[0]:NULL, n>=2?ops[1]:NULL, n>=3?ops[2]:NULL, (has_old && n<in->nargs)?ops[3]:NULL, NULL, NULL);
       textAdd(e->out, ";\n");
       if (omod && rt == 'f') {
@@ -2884,7 +2861,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
       char bits[96];
       if (rt == 'f') snprintf(bits, sizeof bits, "as_type<uint>(_vr%d)", tid);
       else if (rt == 'i') snprintf(bits, sizeof bits, "uint(_vr%d)", tid);
-      else if (e2Is16(rt)) snprintf(bits, sizeof bits, "uint(as_type<ushort>(_vr%d))", tid);
+      else if (gpuIs16(rt)) snprintf(bits, sizeof bits, "uint(as_type<ushort>(_vr%d))", tid);
       else snprintf(bits, sizeof bits, "_vr%d", tid);
 
       e2EmitLhs(e, in);
@@ -2894,7 +2871,7 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
         uint32_t m = (wd == 8 ? 0xffu : 0xffffu) << lo;
         if (dstUnused == 2u && has_old) textAdd(e->out, "((%s & 0x%xu) | ((%s) << %d & 0x%xu));\n", a[n], ~m, bits, lo, m);
         else textAdd(e->out, "((%s) << %d & 0x%xu);\n", bits, lo, m);
-      } else if (e2Is16(rt) && !is_sdwa && has_old) {
+      } else if (gpuIs16(rt) && !is_sdwa && has_old) {
         if (opsel & 8u) textAdd(e->out, "((%s & 0xffffu) | (%s) << 16);\n", a[n], bits);
         else textAdd(e->out, "((%s & 0xffff0000u) | (%s));\n", a[n], bits);
       } else {
@@ -3469,13 +3446,8 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
       }
       textAdd(e->out, "}\n");
       e2EmitLhs(e, in); textAdd(e->out, "_br%u.x;", in->dst);
-      if (e->share_mr) {
-        for (unsigned k = 1u; k < nregs; k++) textAdd(e->out, " _tmr%u = _br%u.%c;", k, in->dst, "xyzw"[k]);
-        textAdd(e->out, "\n");
-      } else {
-        textAdd(e->out, "\n");
-        for (unsigned k = 1u; k < nregs; k++) textAdd(e->out, "const uint _mr%u_%u = _br%u.%c;\n", in->dst, k, in->dst, "xyzw"[k]);
-      }
+      textAdd(e->out, "\n");
+      for (unsigned k = 1u; k < nregs; k++) textAdd(e->out, "const uint _mr%u_%u = _br%u.%c;\n", in->dst, k, in->dst, "xyzw"[k]);
       break;
     }
     case V2_OP_BUF_STORE: {
@@ -4068,8 +4040,8 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
       if (tgt < 8u) {
         unsigned f = e->c->p->export_format[tgt];
         if (!compr && en == 0xfu) {
-          textAdd(e->out, e2IsUintTgt(e->c, tgt) ? "  o%u_ = uint4(%s, %s, %s, %s);\n"
-                        : e2IsSintTgt(e->c, tgt) ? "  o%u_ = as_type<int4>(uint4(%s, %s, %s, %s));\n"
+          textAdd(e->out, isUintTarget(e->c, tgt) ? "  o%u_ = uint4(%s, %s, %s, %s);\n"
+                        : isSintTarget(e->c, tgt) ? "  o%u_ = as_type<int4>(uint4(%s, %s, %s, %s));\n"
                                                  : "  o%u_ = as_type<float4>(uint4(%s, %s, %s, %s));\n",
                   tgt, a[0], a[1], a[2], a[3]);
         } else {
@@ -4082,9 +4054,9 @@ static void e2EmitInst(Emit2 *e, const V2Inst *in) {
             if (f == 4u) textAdd(e->out, "  o%u_.%c = float(as_type<half>(ushort(%s)));\n", tgt, "xyzw"[k], x);
             else if (f == 5u) textAdd(e->out, "  o%u_.%c = float(%s) / 65535.0f;\n", tgt, "xyzw"[k], x);
             else if (f == 6u) textAdd(e->out, "  o%u_.%c = max(float(as_type<short>(ushort(%s))) / 32767.0f, -1.0f);\n", tgt, "xyzw"[k], x);
-            else if (f == 7u || e2IsUintTgt(e->c, tgt)) textAdd(e->out, "  o%u_.%c = %s;\n", tgt, "xyzw"[k], x);
+            else if (f == 7u || isUintTarget(e->c, tgt)) textAdd(e->out, "  o%u_.%c = %s;\n", tgt, "xyzw"[k], x);
             else if (f == 8u) textAdd(e->out, "  o%u_.%c = int(as_type<short>(ushort(%s)));\n", tgt, "xyzw"[k], x);
-            else if (e2IsSintTgt(e->c, tgt)) textAdd(e->out, "  o%u_.%c = as_type<int>(%s);\n", tgt, "xyzw"[k], x);
+            else if (isSintTarget(e->c, tgt)) textAdd(e->out, "  o%u_.%c = as_type<int>(%s);\n", tgt, "xyzw"[k], x);
             else textAdd(e->out, "  o%u_.%c = as_type<float>(%s);\n", tgt, "xyzw"[k], x);
           }
         }
@@ -4142,16 +4114,7 @@ static int e2IsTg64Exch(const Emit2 *e, uint32_t iid) {
   return 0;
 }
 
-static int e2ConstU32Val(const V2Func *fn, V2Val v, uint32_t *out) {
-  if (v >= fn->nval) return 0;
-  const V2Inst *di = &fn->insts[fn->def_inst[v]];
-  if (di->kind == V2_OP_CONST && di->type == V2_T_U32) { *out = (uint32_t)di->imm64; return 1; }
-  return 0;
-}
-
-// Emit all live instructions of block `bk`:
-//  - Fuses Wave64 cross-half reduction pairs `SHUFFLE(x,32) + op(x) + SHUFFLE(res,0)` into 1 barrier!
-//  - Coalesces 2..8 consecutive independent mixed tg64 exchanges (ANY/BALLOT64/RFL/READLANE) into 1 barrier!
+// Group independent exchanges between the two halves of a wave behind one barrier.
 static void e2EmitBlockInsts(Emit2 *e, const V2Block *bk) {
   const V2Func *fn = e->fn;
   int tg = (e->c->tg64 != 0);
@@ -4162,60 +4125,6 @@ static void e2EmitBlockInsts(Emit2 *e, const V2Block *bk) {
     if (in->flags & V2_F_DEAD) continue;
     if (e->lip_hz && (in->flags & V2_F_SIDE_FX)) textAdd(e->out, "/*R61HZ*/");
 
-    // Pattern 1: Wave64 cross-half reduction pair `SHUFFLE(x, 32) + commut_op(x) + SHUFFLE(sum, 0)` -> 1 barrier!
-    if (tg && in->kind == V2_OP_READLANE && in->nargs == 2u && in->dst < fn->nval && fn->use_cnt[in->dst] == 1u) {
-      uint32_t l0 = 0u;
-      if (e2ConstU32Val(fn, fn->args[in->arg_off + 1u], &l0) && ((l0 & 63u) == 32u || (l0 & 63u) == 0u)) {
-        uint32_t j1 = k + 1u;
-        while (j1 < bk->ninst && ((fn->insts[bk->insts[j1]].flags & V2_F_DEAD) || fn->insts[bk->insts[j1]].kind == V2_OP_CONST)) j1++;
-        uint32_t j2 = j1 + 1u;
-        while (j2 < bk->ninst && ((fn->insts[bk->insts[j2]].flags & V2_F_DEAD) || fn->insts[bk->insts[j2]].kind == V2_OP_CONST)) j2++;
-        if (j1 < bk->ninst && j2 < bk->ninst) {
-          const V2Inst *op1 = &fn->insts[bk->insts[j1]];
-          const V2Inst *sh2 = &fn->insts[bk->insts[j2]];
-          uint32_t l2 = 0u;
-          if (op1->kind == V2_OP_VALU && op1->nargs == 2u && op1->aux0 < (uint32_t)V2_NVECTOR_ROWS &&
-              op1->aux1 == 0u && !(op1->flags & (V2_F_CLAMP | V2_F_OMOD_MASK)) && !((op1->imm64 >> 12) & 1u) &&
-              op1->dst < fn->nval && fn->use_cnt[op1->dst] == 1u &&
-              sh2->kind == V2_OP_READLANE && sh2->nargs == 2u && fn->args[sh2->arg_off] == op1->dst &&
-              e2ConstU32Val(fn, fn->args[sh2->arg_off + 1u], &l2) && ((l2 & 63u) == ((l0 & 63u) ^ 32u))) {
-            V2Val x = fn->args[in->arg_off];
-            V2Val a0 = fn->args[op1->arg_off], a1 = fn->args[op1->arg_off + 1u];
-            if ((a0 == in->dst && a1 == x) || (a1 == in->dst && a0 == x)) {
-              const char *vnm = v2VectorRows[op1->aux0].name;
-              const char *cexpr = !strcmp(vnm, "v_add_nc_u32") ? "(%s + %s)" :
-                                  !strcmp(vnm, "v_or_b32")     ? "(%s | %s)" :
-                                  !strcmp(vnm, "v_and_b32")    ? "(%s & %s)" :
-                                  !strcmp(vnm, "v_xor_b32")    ? "(%s ^ %s)" :
-                                  !strcmp(vnm, "v_min_u32")    ? "min(%s, %s)" :
-                                  !strcmp(vnm, "v_max_u32")    ? "max(%s, %s)" :
-                                  !strcmp(vnm, "v_min_i32")    ? "uint(min(as_type<int>(%s), as_type<int>(%s)))" :
-                                  !strcmp(vnm, "v_max_i32")    ? "uint(max(as_type<int>(%s), as_type<int>(%s)))" : NULL;
-              if (cexpr) {
-                char xb[64]; e2FmtVal(e, x, xb);
-                int tid = ++e->temp_id;
-                textAdd(e->out, "const uint _rs%d = simd_shuffle(%s, 0u); const uint _rb%d = xp_ * XCHG_BANK; xp_ ^= 1u; if (simd_ == 0u) xchg_[_rb%d + sg_] = _rs%d; threadgroup_barrier(mem_flags::mem_threadgroup);\n",
-                        tid, xb, tid, tid, tid);
-                char r0[48], r1[48];
-                snprintf(r0, sizeof r0, "xchg_[_rb%d]", tid);
-                snprintf(r1, sizeof r1, "xchg_[_rb%d + 1u]", tid);
-                e2EmitLhs(e, sh2);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wformat-nonliteral"
-#pragma clang diagnostic ignored "-Wformat-security"
-                textAdd(e->out, cexpr, r0, r1);
-#pragma clang diagnostic pop
-                textAdd(e->out, ";\n");
-                k = j2;
-                continue;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Pattern 2: General mixed tg64 exchange batching (ANY / BALLOT64 / RFL / READLANE) -> ONE barrier!
     if (tg && e2IsTg64Exch(e, iid)) {
       const V2Inst *batch[12];
       uint32_t last_k = k;
@@ -4289,13 +4198,13 @@ static void e2EmitBlockInsts(Emit2 *e, const V2Block *bk) {
 
       if (nb >= 2u) {
         int tid = ++e->temp_id;
-        // Phase 1: Compute per-mask SIMD32 ballots & first active lanes
+        // Find the active lanes and the first active lane for each mask.
         for (uint32_t m = 0; m < nmask; m++) {
           char mb[64]; e2FmtVal(e, masks[m], mb);
           textAdd(e->out, "const uint _xm%d_%u = uint(ulong(simd_ballot(%s))); const ushort _xf%d_%u = ushort(_xm%d_%u ? ctz(_xm%d_%u) : 0u);\n",
                   tid, m, mb, tid, m, tid, m, tid, m);
         }
-        // Phase 2: Compute each op's SIMD32 half value (all lanes participate before barrier!)
+        // Compute each half's result before the barrier.
         for (uint32_t b = 0; b < nb; b++) {
           const V2Inst *bi = batch[b];
           if (bi->kind == V2_OP_ANY) {
@@ -4313,7 +4222,7 @@ static void e2EmitBlockInsts(Emit2 *e, const V2Block *bk) {
                     tid, b, lb, tid, b, vb, tid, b);
           }
         }
-        // Phase 3: Write all half results into disjoint slots of one xchg_ bank + ONE single barrier!
+        // Write each result to a separate slot and synchronize the group once.
         textAdd(e->out, "const uint _xb%d = xp_ * XCHG_BANK; xp_ ^= 1u;\nif (simd_ == 0u) {", tid);
         for (uint32_t m = 0; m < nmask; m++)
           textAdd(e->out, " xchg_[_xb%d + %uu + sg_] = _xm%d_%u;", tid, mask_off[m], tid, m);
@@ -4322,7 +4231,7 @@ static void e2EmitBlockInsts(Emit2 *e, const V2Block *bk) {
           textAdd(e->out, " xchg_[_xb%d + %uu + sg_] = _xv%d_%u;", tid, op_off[b], tid, b);
         }
         textAdd(e->out, " }\nthreadgroup_barrier(mem_flags::mem_threadgroup);\n");
-        // Phase 4: Read Wave64 results at block scope (preserving non-hoisted const SSA declarations!)
+        // Read the combined results in the enclosing block.
         for (uint32_t b = 0; b < nb; b++) {
           const V2Inst *bi = batch[b];
           e2EmitLhs(e, bi);
@@ -4721,8 +4630,7 @@ static int e2CheckStruct(const V2Func *fn, uint32_t blk, int32_t stop, int32_t l
   }
 }
 
-// What the branch at the end of block blk tests: its value, or the lane's own mask where the branch was handed to the lane and the question itself is not written anywhere (skip_any). Testing the value then
-// reads whatever its variable held before (until 30 Dec 2026 the jump table below did).
+// When the wave test is omitted, the branch must read the lane mask directly.
 static void e2FmtCond(const Emit2 *e, uint32_t blk, const V2Inst *term, char cb[64]) {
   V2Val v = e->fn->args[term->arg_off];
   if (e->promote_blk && e->promote_blk[blk] && e->skip_any && e->skip_any[e->fn->def_inst[v]]) v = e->fn->args[e->fn->insts[e->fn->def_inst[v]].arg_off];
@@ -4759,9 +4667,7 @@ static V2Val e2ValWhenNotM(const V2Func *fn, V2Val v, BddId m_bdd, int *steps) {
   return v;
 }
 
-// Bottom-up C1-C4 EXEC-mask-to-control planner: promotes single-entry/single-exit `if (ANY(m)) { R }`
-// into native per-lane SIMT `if (m) { R }` whenever R has no unpromoted cross-lane ops, no pixel implicit-LOD
-// sample, all side-effects are already gated by `<= m`, and all exit PHIs preserve `!m` lane values!
+// Replace a wave test with a branch per lane only when lanes are independent and inactive lanes keep their values.
 void v2PlanPromotions(V2Func *fn, uint8_t *promote_blk, uint8_t *skip_any) {
   v2ComputeUseCounts(fn);
   uint32_t nb = fn->nblock;
@@ -6037,7 +5943,7 @@ static uint32_t *e2ColorSlots(const V2Func *fn, const uint8_t *hoist, const uint
   return val_slot;
 }
 
-// R86-61 Opt3 (XNATIVE_GPUC_LATE_IP): late interpolation-plane placement.
+// Place interpolation setup as late as the shader's side effects allow.
 //
 // Each plane is `A = in_.aN.c; X = dfdx(A); Y = dfdy(A)` plus pure float math on
 // stage_in values, so its value depends only on which quad lanes are alive when the
@@ -6169,7 +6075,7 @@ int gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp,
   const C *c = fn->c;
   const gpuProgram *p = c->p;
   memset(r, 0, sizeof *r);
-  size_t lip_at = SIZE_MAX;   // R86-61 Opt3: text offset of the deferred plane block
+  size_t lip_at = SIZE_MAX;   // This offset marks the start of the deferred interpolation setup.
   uint8_t lip_planes[32] = {0};
 
   int bound_on = (bp != NULL && vp != NULL && vp->enabled && bp->nslots > 0u);
@@ -6524,7 +6430,7 @@ int gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp,
     textAdd(out, "struct Out {\n");
     int dsb = c->dualSourceBlend && ((fn->exported_mask & 3u) == 3u);
     for (unsigned k = 0; k < 8u; k++) if ((fn->exported_mask >> k) & 1u) {
-      const char *ty = e2IsUintTgt(c, k) ? "uint4" : e2IsSintTgt(c, k) ? "int4" : "float4";
+      const char *ty = isUintTarget(c, k) ? "uint4" : isSintTarget(c, k) ? "int4" : "float4";
       if (dsb && k <= 1u) textAdd(out, "%s o%u_ [[color(0), index(%u)]];\n", ty, k, k);
       else textAdd(out, "%s o%u_ [[color(%u)]];\n", ty, k, k);
     }
@@ -6585,7 +6491,7 @@ int gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp,
         }
     }
     for (unsigned k = 0; k < 8u; k++) if ((fn->exported_mask >> k) & 1u)
-      textAdd(out, "%s o%u_ = 0;\n", e2IsUintTgt(c, k) ? "uint4" : e2IsSintTgt(c, k) ? "int4" : "float4", k);
+      textAdd(out, "%s o%u_ = 0;\n", isUintTarget(c, k) ? "uint4" : isSintTarget(c, k) ? "int4" : "float4", k);
     if (fn->depth_out) textAdd(out, "float depth_ = 0.0f;\n");
     if (fn->stencil_out) textAdd(out, "uint stencil_ = 0u;\n");
     if (fn->coverage_out) textAdd(out, "uint coverage_ = ~0u;\n");
@@ -7004,8 +6910,4 @@ int gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp,
     free(e.view_once); return GPU2_FALLBACK;
   }
   free(e.view_once); return GPU2_OK;
-}
-
-int gpuc2EmitMetal(V2Func *fn, Text *out, gpuReflect *r, char why[160]) {
-  return gpuc2EmitBound(fn, NULL, NULL, out, r, why);
 }

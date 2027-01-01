@@ -1,5 +1,4 @@
-// access2.h: Rank 1 binding-time native resource specialization — symbolic access recovery
-// and shared C/Metal ABI layout for NativeSlot (32 B) and NativeRoot (48 B).
+// The compiler and runtime share these resource binding layouts.
 #ifndef XNATIVE_GPUC_V2_ACCESS2_H
 #define XNATIVE_GPUC_V2_ACCESS2_H
 
@@ -62,7 +61,7 @@ _Static_assert(offsetof(NativeRoot, variant_id) == 36u, "NativeRoot.variant_id o
 _Static_assert(offsetof(NativeRoot, epoch_lo) == 40u, "NativeRoot.epoch_lo offset");
 _Static_assert(offsetof(NativeRoot, epoch_hi) == 44u, "NativeRoot.epoch_hi offset");
 
-// ---- Symbolic Access Program (Phase 1) ----
+// Describe how the shader finds each resource.
 
 typedef enum {
   BIND_SPACE_RESOURCE = 0, // 32-bit resource descriptor heap (env.addr_hi[0])
@@ -148,7 +147,7 @@ enum {
   BIND_PLAN_F_WAVE64       = 1u << 11,
   BIND_PLAN_F_DUAL         = 1u << 12,
   BIND_PLAN_F_TG64         = 1u << 13,
-  BIND_PLAN_F_HAS_ATOMIC64 = 1u << 14, // Any V2_IMG_ATOM64 image atomic (R86-20b-1)
+  BIND_PLAN_F_HAS_ATOMIC64 = 1u << 14, // The shader uses a 64-bit image atomic.
 };
 
 #define BIND_PLAN_MAX_ROOTS 16u
@@ -181,14 +180,11 @@ typedef struct {
   uint32_t         user_words;
   uint8_t          plan_digest[32];
   uint64_t         plan_hash64;
-  // R86-24b (L2): positive-only proof, 1 = every live image_store / image_atomic writes through a view operand that is
-  // a V2_OP_RESOLVE_VIEW whose BindUse is BIND_F_STATIC (not DYNAMIC / ESCAPED) with an assigned slot; 0 = unknown.
-  // Vacuously 1 with no image store. NOT in plan_flags and NOT hashed (the bind plan digest is unchanged). Consumers
-  // must also require the slot table to be extracted whole (gpuc2BindPlanExtractSlots == nslots).
+  // Every live image write must resolve to a static view slot for this flag to be set.
   uint32_t         img_wr_static;
 } BindPlan;
 
-// ---- Phase 3/4: Fact-Keyed Specialization Contract (never keyed on raw addresses/handles!) ----
+// Specialization keys use resource properties and exclude raw addresses and handles.
 
 #define VARIANT_MAX_SLOTS  256u
 #define VARIANT_MAX_TB     64u
@@ -222,22 +218,21 @@ typedef struct {
   uint64_t uint_view_mask[4];   // Bit s=1: VIEW slot s is provably vcls == 1 (uint)
   uint64_t sint_view_mask[4];   // Bit s=1: VIEW slot s is provably vcls == 2 (sint)
   uint64_t linear_buf_mask[4];  // Bit s=1: BUF slot s is provably linear fast path
-  uint64_t unorm_view_mask[4];  // R86-69: Bit s=1: VIEW slot s is provably UNORM ([0.0f, 1.0f])
-  uint64_t snorm_view_mask[4];  // R86-69: Bit s=1: VIEW slot s is provably SNORM ([-1.0f, 1.0f])
+  uint64_t unorm_view_mask[4];  // Each set bit identifies a view whose values are in the range [0, 1].
+  uint64_t snorm_view_mask[4];  // Each set bit identifies a view whose values are in the range [-1, 1].
   uint64_t msc_float_mask;      // Bit i=1: DXIL res_heap[i] observed vcls == 0 (float)
   uint64_t msc_uint_mask;       // Bit i=1: DXIL res_heap[i] observed vcls == 1 (uint)
   uint64_t msc_sint_mask;       // Bit i=1: DXIL res_heap[i] observed vcls == 2 (sint)
   uint32_t n_tb_specs;          // Count of typed-buffer format observations/specializations
   VariantTbSpec tb_specs[VARIANT_MAX_TB];
-  uint32_t n_min_bufs;          // R86-69: Count of CB/BUF minimum byte-length observations
+  uint32_t n_min_bufs;          // Count buffers with a known minimum byte length.
   VariantMinBuf min_bufs[VARIANT_MAX_MINBUF];
   uint32_t guess;               // SLOT_CLASSES: where no fact stands above, the converter takes what the shader's own code suggests (V2_GUESS_*); the bind checks it like a fact
 } VariantProof;
 enum { V2_GUESS_SIZES = 1u,     // every buffer is as long as the reads at fixed offsets need
        V2_GUESS_KINDS = 2u };   // a texture has the kind of number its values are used as, where all uses agree
 
-// R86-69: Classify RDNA2 T# IMG_FORMAT ((word1 >> 20) & 0x1ffu) into exact normalized range class:
-//   1 = UNORM ([0.0f, 1.0f], finite & non-negative), 2 = SNORM ([-1.0f, 1.0f], finite), 0 = other/float/int.
+// Classify normalized image formats by their exact value range.
 static inline uint32_t v2ViewNormKind(uint32_t word1) {
   switch ((word1 >> 20) & 0x1ffu) {
     case 1u: case 7u: case 14u: case 23u: case 50u: case 56u: case 65u:
@@ -284,7 +279,7 @@ static inline void vproofMergeMinBuf(VariantProof *vp, uint16_t bp_slot, uint16_
   }
 }
 
-// Facts for shaders that run our own Metal text (src/gfx/text_facts.tsv, runs/research/text-facts.md). Kept as min_bufs, because more is always as good:
+// The Metal path also uses min_bufs to record row strides and element widths.
 //  - V2_ROW_KEY(slot): BUF slot s is an array of rows (bounds mode 0 or 1, linear, one address window); min_bytes = bytes in a row.
 //  - bp_slot 0xfffe, user_word, first_byte: the descriptor the shader itself loads from there names a typed buffer whose elements are plain dwords
 //    (32 bits a channel, channels in order), linear and in one address window; min_bytes = dwords in an element. An all-zero descriptor counts as 4: nothing is in range.
@@ -364,7 +359,6 @@ typedef struct V2Func V2Func;
 
 void     gpuc2BindPlanInit(BindPlan *p);
 void     gpuc2BindPlanFree(BindPlan *p);
-int      gpuc2BindPlanCopy(BindPlan *dst, const BindPlan *src);
 int      gpuc2PlanBindings(const V2Func *fn, BindPlan *out);
 uint32_t gpuc2BindPlanExtractSlots(const BindPlan *p, BindSlotDesc *out, uint32_t max_slots);
 void     gpuc2VariantProofDigest(const BindPlan *p, const VariantProof *vp, uint8_t out_sha256[32]);

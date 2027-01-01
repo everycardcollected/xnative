@@ -33,9 +33,9 @@ static uint32_t protOf(uint32_t r) {
   return r & OS_GUARD ? p | 0x100 : p;
 }
 HostRegion *hostRegionAt(HostRt *rt, uint64_t va) { for (uint32_t i = 0; i < rt->nregion; i++) if (va >= rt->region[i].base && va - rt->region[i].base < rt->region[i].bytes) return &rt->region[i]; return NULL; }
-bool hostRegionAdd(HostRt *rt, uint64_t base, uint64_t n, uint32_t r, int phys) {
+bool hostRegionAdd(HostRt *rt, uint64_t base, uint64_t n, uint32_t r) {
   if (rt->nregion == rt->cregion) { rt->cregion = rt->cregion ? rt->cregion * 2 : 64; rt->region = realloc(rt->region, rt->cregion * sizeof *rt->region); }
-  rt->region[rt->nregion++] = (HostRegion){base, n, r, phys}; return true;
+  rt->region[rt->nregion++] = (HostRegion){base, n, r}; return true;
 }
 uint64_t hostVirtualAlloc(HostCall *c, uint64_t va, uint64_t n, uint32_t type, uint32_t prot) {
   const OsMemOps *m = &c->rt->o.mem; uint32_t r; uint64_t at = 0;
@@ -54,12 +54,11 @@ uint64_t hostVirtualAlloc(HostCall *c, uint64_t va, uint64_t n, uint32_t type, u
   if ((type & 0x4000u) && va && existing) {
     // MEM_REPLACE_PLACEHOLDER on an already-reserved placeholder region: reuse underlying mem reservation.
     existing->rights = r;
-    if (type & 0x00400000u) existing->phys = 1;
     at = va;
   } else if (!va || type & 0x2000) {
     uint64_t lo = va & ~(OS_MEM_PAGE - 1), size = ((va ? va + n - lo : n) + OS_MEM_PAGE - 1) & ~(OS_MEM_PAGE - 1);
     int e = m->reserve(m->ctx, lo, size, align, 0, 0, &at);
-    if (e) err = va ? 487 : 8; else hostRegionAdd(c->rt, at, size, r, (type & 0x00400000u) ? 1 : 0);
+    if (e) err = va ? 487 : 8; else hostRegionAdd(c->rt, at, size, r);
     if (!e && !va) va = at;
   } else if (!existing) err = 487;
   uint64_t unit = want_gpu ? OS_MEM_PAGE : OS_MEM_UNIT;
@@ -179,7 +178,7 @@ static void openAs(HostCall *c, char *p, uint32_t access, uint32_t disp, uint32_
   if (!(wr || app) && fl & O_TRUNC) fl = (fl & ~O_ACCMODE) | O_RDWR;
   int fd = open(p, fl, 0666), e = errno; free(p);
   if (fd < 0) { setWinErr(c, disp == 1 && e == EEXIST ? 80 : winErr(e)); ret(c, ~0ull); return; }
-  HostObj *o = hostObjNew(c->rt, OBJ_FILE); o->fd = fd; o->manual = rd; o->count = wr || app; o->append = app;
+  HostObj *o = hostObjNew(c->rt, OBJ_FILE); o->fd = fd; o->manual = rd; o->count = wr || app;
   uint64_t h = hostObjAdd(c->rt, o); if (!h) { hostObjPut(o); setWinErr(c, 4); ret(c, ~0ull); return; }
   setWinErr(c, was && (disp == 2 || disp == 4) ? 183 : 0); ret(c, h);
 }
@@ -308,7 +307,7 @@ static void load(HostCall *c, bool wide) {
 static void handleA(HostCall *c) { handleOf(c, false); } static void handleW(HostCall *c) { handleOf(c, true); }
 static void loadA(HostCall *c) { load(c, false); } static void loadW(HostCall *c) { load(c, true); }
 static void freeLib(HostCall *c) { if (moduleName(c, hostArg(c, 0))) ret32(c, 1); else lose(c, 6); } // modules stay loaded: a reference is only ever given back
-static void noThreadCalls(HostCall *c) { if (!moduleName(c, hostArg(c, 0))) { lose(c, 126); return; } c->rt->disabled_thread_calls++; ret32(c, 1); }
+static void noThreadCalls(HostCall *c) { if (!moduleName(c, hostArg(c, 0))) { lose(c, 126); return; } ret32(c, 1); }
 static void procAddr(HostCall *c) {
   const uint64_t n = hostArg(c, 1); const char *m = moduleName(c, hostArg(c, 0)); uint64_t va = 0; uint32_t which; OsDiag d;
   if (!m) { lose(c, hostArg(c, 0) ? 126 : 127); return; }

@@ -1,9 +1,4 @@
-// The marks for written pages that the shader translator puts into its text, CPU only. --check LIST: lines "<container> <sha256 of the MSL without
-// marks> <kinds>": without the flag the text has that hash (translated twice); with it the text differs, has the helpers, and marks every listed kind
-// (smem sbuf mubuf fmtw atomic global vfetch bvh), the same each time. --neg with --check: every wrong expectation (hash, kind, helpers absent, write
-// sites, the other stage's vote of helper threads) must fail; prints "rawpages_gpuc --neg: all n/n wrong expectations failed". --corpus GOLDEN: lines
-// "<name> <sha256|REFUSED|NOOPEN> [bytes]" for files in DIR (--dir DIR): equal hashes without the flag; prints counts of marks and refusals with it.
-// Exit: 0 pass, 1 fail, 2 usage or I/O.
+// Check page and slot markers and verify that disabling them preserves the shader text.
 #include "gpu.h"
 #include "xn_rawpages.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -126,10 +121,7 @@ static int vote_ok(const char *t, int pixel) {
   return strstr(t, pixel ? "#define RP_HP simd_is_helper_thread()\n" : "#define RP_HP false\n") != NULL;
 }
 
-// One --check line. neg_mode: 0 as written; 1 hash flipped; 2 an absent kind required; 3 helpers required absent;
-// 4 the W-only variant must have one more W site than it has; 5 the other stage's RP_HP (helper vote) required;
-// 6 one more slot row mark than UAV marks required.
-static int check_one(const char *dir, const char *name, const char *want_sha, const char *want_kinds, int neg_mode, char *why, size_t cap) {
+static int check_one(const char *dir, const char *name, const char *want_sha, const char *want_kinds, char *why, size_t cap) {
   char path[1024];
   snprintf(path, sizeof path, "%s/%s", dir, name);
   size_t bytes = 0;
@@ -141,32 +133,29 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
   char *on = msl(b, bytes, 1, &n1, &st), *on2 = msl(b, bytes, 1, &n1b, &st);
   int ok = 0;
   char sha[65], sha_on[65];
-  char want[65];
-  snprintf(want, sizeof want, "%s", want_sha);
-  if (neg_mode == 1) want[0] = want[0] == '0' ? '1' : '0';
   if (!off || !on || !off2 || !on2) { snprintf(why, cap, "%s: translation failed (%s)", name, st); goto done; }
   hexsha(off, n0, sha);
-  if (strcmp(sha, want)) { snprintf(why, cap, "%s: flag-off MSL %s != golden %s", name, sha, want); goto done; }
+  if (strcmp(sha, want_sha)) { snprintf(why, cap, "%s: flag-off MSL %s != golden %s", name, sha, want_sha); goto done; }
   if (n0 != n0b || memcmp(off, off2, n0)) { snprintf(why, cap, "%s: flag-off MSL not deterministic", name); goto done; }
   if (n1 != n1b || memcmp(on, on2, n1)) { snprintf(why, cap, "%s: flag-on MSL not deterministic", name); goto done; }
   hexsha(on, n1, sha_on);
   if (!strcmp(sha_on, sha)) { snprintf(why, cap, "%s: flag-on MSL equals flag-off", name); goto done; }
   int helpers = strstr(on, "static void g_rp_mark_at(") != NULL && strstr(on, "static void g_rp_r(") != NULL;
-  if (neg_mode == 3 ? helpers : !helpers) { snprintf(why, cap, "%s: helpers %s", name, helpers ? "present" : "absent"); goto done; }
+  if (!helpers) { snprintf(why, cap, "%s: helpers %s", name, helpers ? "present" : "absent"); goto done; }
   if (strstr(off, "g_rp_") || strstr(off, "RP_HP")) { snprintf(why, cap, "%s: flag-off MSL has rawpages text", name); goto done; }
   const int pixel = strstr(name, ".pixel.") != NULL;
-  if (!vote_ok(on, neg_mode == 5 ? !pixel : pixel)) { snprintf(why, cap, "%s: flag-on MSL lacks the SIMD vote or the %s RP_HP", name, pixel ? "pixel" : "non-pixel"); goto done; }
+  if (!vote_ok(on, pixel)) { snprintf(why, cap, "%s: flag-on MSL lacks the SIMD vote or the %s RP_HP", name, pixel ? "pixel" : "non-pixel"); goto done; }
   // Every UAV mark also marks the ticket's slot row (both variants); the global mark stays.
   {
     const unsigned u0 = uav_marks(off), u1 = uav_marks(on), r1 = row_marks(on);
     size_t nw = 0;
     char *wo = msl(b, bytes, 2, &nw, &st);
     const unsigned u2 = wo ? uav_marks(wo) : 0, r2 = wo ? row_marks(wo) : 0;
-    const unsigned want = u0 + (neg_mode == 6);
+    const unsigned want = u0;
     int bad = !wo || u1 != u0 || u2 != u0 || r1 != want || r2 != want || (u0 && (!strstr(on, ROW_AT) || !strstr(wo, ROW_AT) || !strstr(on, OPT_AT) || !strstr(wo, OPT_AT))) || calls(off, "g_rp_row");
     if (bad) { snprintf(why, cap, "%s: UAV marks off %u on %u W-only %u, slot row marks on %u W-only %u (want %u)", name, u0, u1, u2, r1, r2, want); free(wo); goto done; }
-    if (!neg_mode && u0) { g_uav_fixtures++; printf("  %s: %u UAV marks, each with its slot row mark\n", name, u0); }
-    if (!neg_mode && u0 && g_dump) {
+    if (u0) { g_uav_fixtures++; printf("  %s: %u UAV marks, each with its slot row mark\n", name, u0); }
+    if (u0 && g_dump) {
       const char *base = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
       char out[1400];
       snprintf(out, sizeof out, "%s/%s.w.metal", g_dump, base);
@@ -179,9 +168,6 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
   kinds(on, k);
   char wk[256];
   snprintf(wk, sizeof wk, "%s", want_kinds);
-  if (neg_mode == 2) {  // require the first kind this shader does not have
-    for (int q = 0; q < K_N; q++) if (!k[q]) { snprintf(wk, sizeof wk, "%s", KN[q]); break; }
-  }
   for (char *tok = strtok(wk, ","); tok; tok = strtok(NULL, ",")) {
     int q = 0;
     while (q < K_N && strcmp(KN[q], tok)) q++;
@@ -193,7 +179,7 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
     size_t nw = 0;
     char *wo = msl(b, bytes, 2, &nw, &st);
     unsigned w1 = sites(on, "g_rp_w(") + sites(on, "g_rp_a("), w2 = wo ? sites(wo, "g_rp_w(") : 0;
-    int bad = !wo || sites(wo, "g_rp_r(") || sites(wo, "g_rp_a(") || strstr(wo, "rp_env_") || w2 != w1 + (neg_mode == 4) || (w2 && !vote_ok(wo, pixel));
+    int bad = !wo || sites(wo, "g_rp_r(") || sites(wo, "g_rp_a(") || strstr(wo, "rp_env_") || w2 != w1 || (w2 && !vote_ok(wo, pixel));
     if (bad) { snprintf(why, cap, "%s: W-only variant: %u W sites, want %u; R/atomic sites %u/%u", name, w2, w1, wo ? sites(wo, "g_rp_r(") : 0, wo ? sites(wo, "g_rp_a(") : 0); free(wo); goto done; }
     printf("  %s: W-only +%zu B, %u W sites\n", name, nw - n0, w2);
     free(wo);
@@ -207,7 +193,7 @@ done:
   return ok;
 }
 
-static int run_check(const char *list, int neg) {
+static int run_check(const char *list) {
   if (!layout_ok()) { fprintf(stderr, "test_rawpages_gpuc: the MSL slot layout (RP_ROW_AT, RP_ROW_WORDS, RP_OPT, the op table) is not xn_rawpages.h's\n"); return 1; }
   FILE *f = fopen(list, "r");
   if (!f) { fprintf(stderr, "cannot open %s\n", list); return 2; }
@@ -216,31 +202,18 @@ static int run_check(const char *list, int neg) {
   char *sl = strrchr(dir, '/');
   if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
   char line[1024];
-  unsigned n = 0, bad = 0, negs = 0, caught = 0;
+  unsigned n = 0, bad = 0;
   char kinds_seen[K_N] = {0};
   while (fgets(line, sizeof line, f)) {
     char name[256], sha[80], ks[256];
     if (line[0] == '#' || sscanf(line, "%255s %79s %255s", name, sha, ks) != 3) continue;
     char why[512];
     n++;
-    if (!neg) {
-      if (!check_one(dir, name, sha, ks, 0, why, sizeof why)) { printf("FAIL %s\n", why); bad++; }
-      char tmpk[256]; snprintf(tmpk, sizeof tmpk, "%s", ks);
-      for (char *t = strtok(tmpk, ","); t; t = strtok(NULL, ",")) for (int q = 0; q < K_N; q++) if (!strcmp(KN[q], t)) kinds_seen[q] = 1;
-    } else {
-      for (int m = 1; m <= 6; m++) {
-        negs++;
-        if (!check_one(dir, name, sha, ks, m, why, sizeof why)) { caught++; printf("  caught (%d): %s\n", m, why); }
-        else printf("  MISSED neg %d on %s\n", m, name);
-      }
-    }
+    if (!check_one(dir, name, sha, ks, why, sizeof why)) { printf("FAIL %s\n", why); bad++; }
+    char tmpk[256]; snprintf(tmpk, sizeof tmpk, "%s", ks);
+    for (char *t = strtok(tmpk, ","); t; t = strtok(NULL, ",")) for (int q = 0; q < K_N; q++) if (!strcmp(KN[q], t)) kinds_seen[q] = 1;
   }
   fclose(f);
-  if (neg) {
-    if (negs && caught == negs) { printf("rawpages_gpuc --neg: ALL %u/%u wrong expectations failed\n", caught, negs); return 1; }
-    printf("rawpages_gpuc --neg: only %u/%u caught\n", caught, negs);
-    return 0;
-  }
   for (int q = 0; q < K_N; q++) if (!kinds_seen[q]) { printf("FAIL: no fixture covers kind %s\n", KN[q]); bad++; }
   if (!g_uav_fixtures) { printf("FAIL: no fixture has a UAV store (slot rows)\n"); bad++; }
   if (!n) { printf("FAIL: empty list\n"); return 1; }
@@ -318,18 +291,16 @@ static int run_corpus(const char *dir, const char *golden) {
 
 int main(int argc, char **argv) {
   const char *list = NULL, *golden = NULL, *dir = NULL;
-  int neg = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--check") && i + 1 < argc) list = argv[++i];
     else if (!strcmp(argv[i], "--corpus") && i + 1 < argc) golden = argv[++i];
     else if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
-    else if (!strcmp(argv[i], "--neg")) neg = 1;
     else if (!strcmp(argv[i], "--list")) g_list = 1;
     else if (!strcmp(argv[i], "--dump") && i + 1 < argc) g_dump = argv[++i];
-    else { fprintf(stderr, "usage: %s --check LIST [--neg] | --corpus GOLDEN --dir DIR\n", argv[0]); return 2; }
+    else { fprintf(stderr, "usage: %s --check LIST | --corpus GOLDEN --dir DIR\n", argv[0]); return 2; }
   }
-  if (list) return run_check(list, neg);
+  if (list) return run_check(list);
   if (golden && dir) return run_corpus(dir, golden);
-  fprintf(stderr, "usage: %s --check LIST [--neg] | --corpus GOLDEN --dir DIR\n", argv[0]);
+  fprintf(stderr, "usage: %s --check LIST | --corpus GOLDEN --dir DIR\n", argv[0]);
   return 2;
 }

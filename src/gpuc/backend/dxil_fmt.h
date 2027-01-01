@@ -1,6 +1,4 @@
-// dxil_fmt.h: GFX10 buffer formats (the 7-bit V# w[3] bits 18:12 / MTBUF FORMAT field) for the DXIL typed-buffer
-// lowering (R86-24a T1-1). Layout and number follow src/gpuc/compile/formats.metal g_format / g_formatBits / g_split
-// exactly; tests/unit/test_typed_fmt_dxil.c checks every format 0..127 against a transliteration of formats.metal.
+// Buffer layouts and number formats must match the Metal decoder in formats.metal.
 #ifndef XNATIVE_GPUC_DXIL_FMT_H
 #define XNATIVE_GPUC_DXIL_FMT_H
 

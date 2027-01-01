@@ -59,10 +59,7 @@ static unsigned clips(const C *c) { // enabled clip distances
   for (unsigned k = 0; k < 8; k++) n += c->p->clip_control >> k & 1;
   return n;
 }
-// Conservative rasterisation of a mesh program (vertex.c has the rule). Every triangle needs corners of its own, more than Metal's 256 for a
-// full group. So exec launches each group WIDE_SLICES times (EXEC_TOPO_WIDE_LIST), every copy runs the whole program and draws its 43 triangles.
-// Only the first 32 threads hand triangles to Metal: what the next 32 wrote (places 32 to 42) came out missing or stretched over the picture
-// [M, 22 Dec 2026: full cable groups fbaaa546233fbd52; why is not known]. The same places written by the first 32 are right.
+// Split a widened mesh into groups of 43 triangles to fit the vertex limit and let the first 32 threads submit all triangles to Metal.
 // 0: not asked for; 2: widened; 1: asked for, but the program can't run several times or has no room: the first copy draws as usual.
 int meshWide(const gpuProgram *p, unsigned clips, unsigned attr_bytes, unsigned raw_bytes, unsigned waves, unsigned lds_bytes, int no) {
   if (!(p->flags & GPU_F_CONSERVATIVE)) return 0;

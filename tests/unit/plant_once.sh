@@ -1,7 +1,7 @@
 #!/bin/bash
 # plant_once.sh N DIR: for test_dxil_once.c: the old way of a read, cut out of dxil_emit.c (once_old.inc), and dxil_once.h with fault N (0: none). Fails if the line it should change is no longer there.
 set -e; H=src/gpuc/backend; mkdir -p "$2"; : > "$2/once_old.inc"
-for f in dxGuestBandHandleEx dxGuestBandHandle dxGuestRawLoadAt dxGuestRawLoad dxDecodeBufDesc dxEmitDynBufDwordOld; do
+for f in dxGuestBandHandleEx dxGuestRawLoadAt dxGuestRawLoad dxDecodeBufDesc dxEmitDynBufDwordOld; do
   awk -v f="$f" '!on && $0 ~ "^static .*[ *]" f "\\(" && !/;$/ {on=1; n++} on {print} on && /^}/ {on=0} END {exit n != 1}' $H/dxil_emit.c >> "$2/once_old.inc"
 done
 case $1 in

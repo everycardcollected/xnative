@@ -1,4 +1,4 @@
-// Shaders swapped for changed copies while the game runs. For measuring only: nothing here acts without its variables.
+// Draws use the original pipeline until its replacement is ready.
 //   XNATIVE_SHADER_ALT=<folder>[,<folder>[,<folder>]]   up to three sets of copies. In each, <first 16 hex digits of the SHA-256 of a library>.metallib is the changed copy of that library. Same
 //                                     arguments, same entry point. The library is what the pipeline would have used: the pack's or ours.
 //   set SHADER_ALT 0|1|2|3            draws and dispatches with the copies of that set, where it has one; 0: the libraries themselves (the start value)
@@ -9,25 +9,15 @@
 // Every pipeline with a copy exists once more per set from the first draw that asks for it. The extra ones are compiled on threads of their own;
 // until one is ready its draws use the usual pipeline and are counted as late. They live until the end of the program. So: draw with every set
 // in every view first, wait, then measure. Each change of the set logs what was drawn since the last one, and how much of it came late.
-// An open game that answers many questions (tools/bench/xn_ask.py):
+// Live mode reloads individual sets while the program runs.
 //   XNATIVE_SHADER_ALT_LIVE=<folder>  the sets are <folder>/1, /2 and /3, and may change while the game runs. Then every pipeline is remembered, not only those with a copy.
 //   set SHADER_ALT_LOAD 1|2|3         reads that folder anew, away from the game's threads. Not the set drawn with at that moment: "set SHADER_ALT 0" and a few frames first.
 //                                     Pipelines drawn with during the last second are compiled at once, others when a draw first asks for them. The log says
 //                                     [SHADER_ALT] load <n> of set <k> ready: ... when every one of the first kind is done. Pipelines of the folder's earlier content stay in memory unused.
-// Two more sets belong to the menu's row "Power lines" (WIRES, g_xn_wires): 1 draws with the copies of <folder>/thin, 2 with <folder>/bold, whatever SHADER_ALT says; 3, the menu's "Thin", is xn_wires_after.inc; 0, the start value, draws
-// what the game draws. The folder: XNATIVE_WIRE_SHADERS, else data/shader-packs/wires_2; without it the row does nothing. NOT the exact picture: wires under a pixel come out unbroken and darker.
-// Where such a pipeline has a copy in set 1, too (its pixel shader, say), it keeps that one: shader_alt_fill.
-// One more set belongs to the row "Smooth road near cars" (SMOOTH_ROAD, g_xn_smooth_road; start value 0, or XNATIVE_SMOOTH_ROAD): 1 dispatches with the copies of XNATIVE_ROAD_SHADERS, else data/shader-packs/smooth_road_2,
-// whatever SHADER_ALT says. One copy, of the time step of the bounced and the rough reflected light (guest aadfa55d): on what is no vehicle (stencil bit 0x40) and has little older light it takes the mean of 7 x 7
-// neighbours on the same plane, in the new light and in the older bounced light. Where a pixel has few pictures behind it, the older bounced light is also
-// pulled up to 80% towards that mean: else road out from under a car keeps its old dark light, with a jagged edge. NOT the exact picture, our own addition. 0.08 to 0.15 ms more (29 Dec 2026, one recorded picture replayed) and seen in one drive).
-// It needs the pack r87_16_plain: there the shader is the game's own again. Until version 66 the pack's file smoothed the bounced light on road without older light (r87_10_number); that was taken out,
-// so 0 is without any smoothing of ours. With an older pack the copy is not found and 1 does nothing.
-// Without a pack there is no copy: our translator makes the program itself, xn_road_form.inc.
-// Included once by exec_metal.m.
+// Outside live mode, wire settings 1 and 2 select thin and bold replacements, and setting 3 draws wires after upscaling.
+// SMOOTH_ROAD selects a separate lighting shader that smooths dark patches left by moving vehicles.
 extern unsigned char *CC_SHA256(const void *data, uint32_t bytes, unsigned char *md);   // its header does not fit beside this file's macros
 enum { SHADER_ALT_ASKED = 3, SHADER_ALT_WIRES = SHADER_ALT_ASKED, SHADER_ALT_ROAD = SHADER_ALT_WIRES + 2, XN_SHADER_ALT_SETS = SHADER_ALT_ROAD + 1, SHADER_ALT_JOBS = 8 };   // the sets SHADER_ALT names, then the two of WIRES, then SMOOTH_ROAD's
-// How often each compute copy was picked, for the lines at the end of the log: a folder can hold a copy no pipeline ever asks for (27 Dec 2026: cloud class 3, where the pack's file plays).
 typedef struct { char file[40]; uint64_t guest; unsigned set; _Atomic uint64_t runs, late; } ShaderAltCount;
 typedef struct ShaderAltCell {
   ShaderAltCount *count[XN_SHADER_ALT_SETS];   // compute only
@@ -89,8 +79,7 @@ static uint32_t shader_alt_least(NSString *dir) {
   for (uint32_t n = 1; n <= 8u; n++) if ([NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingFormat:@"/colours%u", n]]) least = n;
   return least;
 }
-// Which guest shaders the first set has copies for (own_copies.tsv: guest, copy). One of them that asks with other bytes has lost its copies: the converter or the pack changed
-// after the folder was made, and the game plays the slower usual shader without a word (28 Dec 2026: 678 of 1,812 after the helper pixels). Counted per guest, said at the end.
+// Track when the active shader no longer matches a saved copy.
 static NSMutableDictionary<NSNumber *, NSNumber *> *g_shader_alt_own;   // under g_shader_alt_lock: 0 not asked for, 1 lost, 2 a copy ran
 static void shader_alt_own_read(NSString *dir) {
   NSString *const text = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"own_copies.tsv"] encoding:NSUTF8StringEncoding error:NULL];
@@ -261,7 +250,7 @@ static void *shader_alt_pipe(ExecMetal *d, const CacheDesc *c, const uint64_t gu
   atomic_fetch_add(&g_shader_alt_ready, 1);
   return (void *)CFRetain(p);
 }
-// A copy that needs no memory of its own: a mapped file without a name, whose pages macOS may drop and read again. All libraries together are about 1 GB (ask-1).
+// Unlink the mapped file so the system can reclaim its pages without leaving a file behind.
 static NSData *shader_alt_mapped(const void *p, size_t n) {
   char path[] = "/tmp/xnative-alt-XXXXXX";
   const int fd = mkstemp(path);

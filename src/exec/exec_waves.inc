@@ -68,54 +68,10 @@ static void wave_ind_done(ExecFrame *f) {   // the GPU is done with the ticket: 
   }
   f->nWaveInd = 0;
 }
-// set COPY_AGAIN 1..2047, measuring only: the light probes' copies from their old place to the new one run twice, right behind each other. One bit a shader, in the order of kCopy.
-// Plain copies without atomics, so the picture stays the same, and what the second run adds is what the copies cost beside their neighbours.
-// The bits above them repeat other steps of the lighting that write the same again: 32 final gather, 64 bent cones and the probes' resolve over time, 128 world cache shading,
-// 256 hit shading without counters, 512 filters, 1024 light clusters and sorting. Left out because a second run changes something: 754f2461, 1a69ef39, 278109fa, 022d37ad, 15546cd6, 840af24a, 96fe4c00, 9b3b4265 and the rest of the hit shading.
-enum { AGAIN = 11 };
-static const uint32_t kCopy[5] = {0x5aa09342u, 0xac98cb2cu, 0xe33fa569u, 0xc45877c6u, 0x71b7ae83u};   // world cache: hits, light, values; near cache: hits, light
-static const struct { uint32_t shader, bit; } kAgain[] = {{0x55d87af2u, 5}, {0xb9759034u, 5}, {0x0cddab16u, 6}, {0xaadfa55du, 6}, {0x58f54c27u, 7}, {0x794a572cu, 9}, {0xe81986f1u, 9}, {0x532c6c60u, 9}, {0xe619379au, 9}, {0x3b51c4f5u, 9}, {0x97880fcdu, 10}, {0x854f2916u, 10}};
-static const uint32_t kAgainHits[] = {
-#include "exec_again_hits.inc"
-};
-static uint32_t copy_again_kind(uint32_t key) {   // 0 none, else 1 + the bit. Encoding thread only
-  static struct { uint32_t key, kind; } seen[8192];
-  uint32_t i = (key * 2654435761u) >> 19;
-  for (uint32_t k = 0; k < 8192u; k++, i = (i + 1u) & 8191u) {
-    if (seen[i].key == key) return seen[i].kind;
-    if (seen[i].key) continue;
-    uint64_t gh[3] = {0}; if (!keymap_audit_get(key, gh)) return 0;   // not known yet: asked again
-    const uint32_t h = (uint32_t)(gh[2] >> 32);
-    seen[i].key = key;
-    for (uint32_t c = 0; c < 5u; c++) if (h == kCopy[c]) seen[i].kind = c + 1u;
-    for (uint32_t c = 0; c < sizeof kAgain / sizeof *kAgain; c++) if (h == kAgain[c].shader) seen[i].kind = kAgain[c].bit + 1u;
-    for (uint32_t c = 0; c < sizeof kAgainHits / sizeof *kAgainHits; c++) if (h == kAgainHits[c]) seen[i].kind = 9u;
-    return seen[i].kind;
-  }
-  return 0;
-}
-static __attribute__((noinline, cold)) void copy_again(ExecMetal *d, const ExecStream *s, const ExecDispatch *x, uint32_t op, uint64_t clamped_args, uint32_t which) {
-  static uint64_t runs[AGAIN][4], bars, n;
-  const uint32_t kind = copy_again_kind(execObject(x->pipeline)->key32);
-  if (!kind) return;
-  runs[kind - 1u][g_cs_form]++;   // the form the game's own run took, whether it is repeated or not
-  if (which & (1u << (kind - 1u))) {
-    const uint64_t b0 = g_wave_bars;
-    dispatch_now(d, s, x, op, clamped_args);
-    bars += g_wave_bars - b0;   // a wait between the two would be a price the copies don't have
-  }
-  if (!(++n & 4095u)) {
-    fprintf(stderr, "[COPY_AGAIN] which=%u waits between=%llu ticket=%llu runs as pack/fixed/general/text:", which, (unsigned long long)bars, d->f ? (unsigned long long)d->f->ticket : 0ull);
-    for (uint32_t c = 0; c < AGAIN; c++) fprintf(stderr, " %u: %llu/%llu/%llu/%llu", 1u << c, (unsigned long long)runs[c][0], (unsigned long long)runs[c][1], (unsigned long long)runs[c][2], (unsigned long long)runs[c][3]);
-    fputc('\n', stderr);
-  }
-}
 static void dispatch(ExecMetal *d, const ExecStream *s, const ExecDispatch *x, uint32_t op, uint64_t clamped_args) {
   const uint32_t mode = __atomic_load_n(&g_xn_waves, __ATOMIC_RELAXED);
   if (__builtin_expect((!mode && !g_wv.state) || d->curHw || !d->f, 1)) {
     dispatch_now(d, s, x, op, clamped_args);
-    const uint32_t again = __atomic_load_n(&g_xn_copy_again, __ATOMIC_RELAXED);
-    if (__builtin_expect(again != 0u, 0) && d->f) copy_again(d, s, x, op, clamped_args, again);
     return;
   }
   const ExecObject *o = execObject(x->pipeline);

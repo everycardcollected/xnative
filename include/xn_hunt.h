@@ -1,5 +1,4 @@
-// [HUNT]: counts for faults that are possible by reading the code but were never seen in play. Counters only: nothing here changes what the game or
-// the GPU does. One line every 10 seconds and at the exit, and a line of its own for the first four cases. Always on.
+// Count possible faults and report the first few occurrences separately.
 #ifndef XN_HUNT_H
 #define XN_HUNT_H
 #include <stdatomic.h>
@@ -7,7 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// The names in the line. Those that end in _of are no faults: they show that the place was reached at all.
+// Counters ending in _of count visits even when no fault occurs.
 #define XN_HUNT_LIST(X) \
   X(A01, "a01") X(A06, "a06") X(A06_OF, "a06_of") X(A08, "a08") X(A08_OF, "a08_of") X(A08M, "a08m") X(A10, "a10") X(A11, "a11") \
   X(A13, "a13") X(A18, "a18") X(A18Z, "a18z") X(A19, "a19") X(A23, "a23") X(A24, "a24") X(A25S, "a25s") X(A25C, "a25c") X(A27, "a27") \

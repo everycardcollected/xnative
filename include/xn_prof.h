@@ -50,9 +50,8 @@ void xnProfAddMemBlocked(uint64_t ns);
 void xnProfAddMemDrain(int drained);
 void xnProfAddMemPreciseHw0(int waited);
 void xnProfAddReadback(uint64_t ns, uint64_t va, uint32_t access);
-// xnProfAddReadback plus a run split by kind (0 = sync fault readback, 1 = WAIT_EAGER wait), printed once as [READBACK_SPLIT] (per frame:
-// xnProfNoteFrame's last frame number) by xnProfReadbackSplitReport.
-void xnProfAddReadbackKind(uint64_t ns, uint64_t va, uint32_t access, int kind);
+// Count synchronous fault readbacks separately from shared texture waits.
+void xnProfAddReadbackKind(uint64_t ns, uint64_t va, uint32_t access);
 void xnProfReadbackSplitReport(const char *why);
 // The [READBACK_SPLIT] body (run totals so far) into out; returns its length (0: nothing).
 size_t xnProfReadbackSplitLine(char *out, size_t max);
@@ -226,9 +225,6 @@ extern bool g_xn_tm_again;
 // bytes [lo, hi) it may write through buffers it has bound. shader: its key32. Set it before work is queued.
 enum { XN_STORE_BLIND = 1 /* not all of its ranges are known */, XN_STORE_DRAW = 2 };
 extern void (*g_exec_store_note)(const uint64_t (*phys)[2], uint32_t n, uint32_t flags, uint32_t shader);
-// NULL = off. For each view row that a fixed slot of a draw or dispatch names, when it is encoded; may come more than once. gen: the row's;
-// levels: a bit for each level of the texture that the view has; work: execDrawArrival. The executor's thread.
-extern void (*g_exec_row_note)(uint32_t row, uint32_t gen, uint32_t levels, uint32_t shader, uint32_t stage, uint64_t work);
 extern void (*g_exec_convert_note)(const void *jobs, uint32_t n);   // the same for each batch of conversions, GpuConvertJob
 void xnStallAdd(XnStallKind k, uint64_t ns);
 // Spans of time on one thread, for the rows C, X and M of the pass trace (xn_pass_trace.h). NULL = off; set once, before the game starts,

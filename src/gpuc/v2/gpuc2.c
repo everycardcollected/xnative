@@ -16,14 +16,6 @@ void (*gpuc2TextFuncTap)(const V2Func *fn);
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t v2CodeFnv32(const gpuProgram *p) {
-  if (!p || !p->code || !p->words) return 0u;
-  uint32_t fnv = 2166136261u;
-  const uint8_t *cb = (const uint8_t *)p->code;
-  for (size_t i = 0; i < (size_t)p->words * 4u; i++) fnv = (fnv ^ cb[i]) * 16777619u;
-  return fnv;
-}
-
 static int v2MatchTok(const char *tok, size_t n, const gpuProgram *p, uint32_t fnv, const char hex[16]) {
   if (n == 0u) return 0;
   const char *st = (p->stage == GPU_COMPUTE) ? "cs" : (p->stage == GPU_VERTEX) ? "vs" :
@@ -52,7 +44,7 @@ int gpuc2Enabled(const gpuProgram *p, const gpuOptions *o) {
   const char *env = getenv("XNATIVE_GPUC2");
   if (!env || !env[0] || !strcmp(env, "0")) return 0;
   if (!strcmp(env, "1") || !strcmp(env, "all")) return 1;
-  uint32_t fnv = v2CodeFnv32(p);
+  uint32_t fnv = gpuCodeHash32(p);
   char hex[16];
   snprintf(hex, sizeof hex, "%08x", fnv);
   int on = 0, saw_pos = 0;
@@ -85,7 +77,7 @@ int gpuc2MscEnabled(const gpuProgram *p, const gpuOptions *o) {
                            p->stage == GPU_PIXEL ? "XNATIVE_MSC_PS" : "XNATIVE_MSC_CS");
   if (!env || !env[0] || !strcmp(env, "0")) return 0;
   if (!strcmp(env, "1") || !strcmp(env, "all")) return 1;
-  uint32_t fnv = v2CodeFnv32(p);
+  uint32_t fnv = gpuCodeHash32(p);
   char hex[16];
   snprintf(hex, sizeof hex, "%08x", fnv);
   int on = 0, saw_pos = 0;
@@ -109,16 +101,36 @@ int gpuc2MscEnabled(const gpuProgram *p, const gpuOptions *o) {
 
 static void v2DiagDump(const V2Func *fn) {
   static const char *const kOps[] = {
-    "NOP","PARAM","CONST","PHI","PSEL","SELECT","COPY","BITCAST","PACK2","EXLO","EXHI","RPART",
-    "NOT","AND","OR","XOR","ANDN2","ORN2","NAND","NOR","XNOR","WQM","NONH",
-    "SALU","VALU","MULL","MADL","CMP","CADD","CSUB","COUT",
-    "ANY","BALLOT","MBIT","RFL","RLANE","WLANE","MBCNT","PLM","DPP","DPPV","PRED",
-    "UPTR","RODATA","SMEM","LWB","WBLD","LCB","CBLD","BLD","BST","BATM","GLD","GST","GATM","RVIEW","RSAMP","IMG","BVH","LDS",
-    "INTERP","VFETCH","SMSG","EXP","KILL","BAR","FENCE","MODE","JMP","BR","END"
+    [V2_OP_NOP] = "NOP", [V2_OP_PARAM] = "PARAM", [V2_OP_CONST] = "CONST",
+    [V2_OP_PHI] = "PHI", [V2_OP_PSEL] = "PSEL", [V2_OP_SELECT] = "SELECT",
+    [V2_OP_COPY] = "COPY", [V2_OP_BITCAST] = "BITCAST", [V2_OP_PACK2] = "PACK2",
+    [V2_OP_EXTRACT_LO] = "EXLO", [V2_OP_EXTRACT_HI] = "EXHI", [V2_OP_RESULT_PART] = "RPART",
+    [V2_OP_BOOL_NOT] = "NOT", [V2_OP_BOOL_AND] = "AND", [V2_OP_BOOL_OR] = "OR",
+    [V2_OP_BOOL_XOR] = "XOR", [V2_OP_BOOL_ANDN2] = "ANDN2", [V2_OP_BOOL_ORN2] = "ORN2",
+    [V2_OP_BOOL_NAND] = "NAND", [V2_OP_BOOL_NOR] = "NOR", [V2_OP_BOOL_XNOR] = "XNOR",
+    [V2_OP_WQM] = "WQM", [V2_OP_NONHELPER] = "NONH", [V2_OP_SALU] = "SALU",
+    [V2_OP_VALU] = "VALU", [V2_OP_MUL_LEGACY] = "MULL", [V2_OP_MAD_LEGACY] = "MADL",
+    [V2_OP_CMP] = "CMP", [V2_OP_CARRY_ADD] = "CADD", [V2_OP_CARRY_SUB] = "CSUB",
+    [V2_OP_CARRY_OUT] = "COUT", [V2_OP_ANY] = "ANY", [V2_OP_BALLOT] = "BALLOT",
+    [V2_OP_MASK_BIT] = "MBIT", [V2_OP_READFIRSTLANE] = "RFL", [V2_OP_READLANE] = "RLANE",
+    [V2_OP_WRITELANE] = "WLANE", [V2_OP_MBCNT] = "MBCNT", [V2_OP_PERMLANE] = "PLM",
+    [V2_OP_DPP] = "DPP", [V2_OP_DPP_VALID] = "DPPV", [V2_OP_PIXEL_REDUCE] = "PRED",
+    [V2_OP_USER_PTR] = "UPTR", [V2_OP_RODATA_ADDR] = "RODATA", [V2_OP_SMEM_LOAD] = "SMEM",
+    [V2_OP_LOAD_WB] = "LWB", [V2_OP_WB_LOAD] = "WBLD", [V2_OP_LOAD_CB] = "LCB",
+    [V2_OP_CB_LOAD] = "CBLD", [V2_OP_LOAD_BD] = "LBD", [V2_OP_BD_LOAD] = "BDLD",
+    [V2_OP_BD_STORE] = "BDST", [V2_OP_BUF_LOAD] = "BLD", [V2_OP_BUF_STORE] = "BST",
+    [V2_OP_BUF_ATOMIC] = "BATM", [V2_OP_GLOBAL_LOAD] = "GLD", [V2_OP_GLOBAL_STORE] = "GST",
+    [V2_OP_GLOBAL_ATOMIC] = "GATM", [V2_OP_RESOLVE_VIEW] = "RVIEW", [V2_OP_RESOLVE_SAMP] = "RSAMP",
+    [V2_OP_IMG_OP] = "IMG", [V2_OP_BVH_INTERSECT] = "BVH", [V2_OP_LDS_OP] = "LDS",
+    [V2_OP_INTERP] = "INTERP", [V2_OP_VFETCH] = "VFETCH", [V2_OP_SENDMSG] = "SMSG",
+    [V2_OP_EXPORT] = "EXP", [V2_OP_KILL] = "KILL", [V2_OP_BARRIER] = "BAR",
+    [V2_OP_FENCE] = "FENCE", [V2_OP_SET_MODE] = "MODE", [V2_OP_JUMP] = "JMP",
+    [V2_OP_BRANCH] = "BR", [V2_OP_END] = "END", [V2_OP_TABLE] = "TABLE",
   };
+  _Static_assert(sizeof kOps / sizeof *kOps == V2_OP_COUNT, "Missing V2 operation name");
   uint32_t n_psel = 0, d_true = 0, d_other = 0, d_false = 0, d_none = 0, p_phi = 0;
   uint32_t n_smem = 0, n_smem_u = 0, n_cb = 0, n_lwb = 0, n_wbld = 0, n_rfl = 0, n_sgphi = 0, n_sgphi_u = 0;
-  uint32_t true_root[72] = {0};
+  uint32_t true_root[V2_OP_COUNT] = {0};
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *in = &fn->insts[i];
     if (in->flags & V2_F_DEAD) continue;
@@ -149,7 +161,7 @@ static void v2DiagDump(const V2Func *fn) {
       for (uint32_t a = 0; a < in->nargs; a++) {
         V2Val av = fn->args[in->arg_off + a];
         if (av < fn->nval_demand && fn->val_demand[av] == BDD_TRUE && fn->insts[fn->def_inst[av]].type != V2_T_BOOL) {
-          if (in->kind < 72) true_root[in->kind]++;
+          if (in->kind < V2_OP_COUNT) true_root[in->kind]++;
           break;
         }
       }
@@ -176,12 +188,12 @@ static void v2DiagDump(const V2Func *fn) {
     }
   }
   fprintf(stderr, "[V2DIAG %08x w=%u blk=%u] bdd=(%u/%u oom=%d) psel=(live=%u elim=%u | T=%u O=%u F=%u N=%u pvPhi=%u)\n",
-          v2CodeFnv32(fn->c->p), fn->c->p->words, fn->nblock, fn->bdd.nnodes, fn->bdd.nvars, fn->bdd.oom,
+          gpuCodeHash32(fn->c->p), fn->c->p->words, fn->nblock, fn->bdd.nnodes, fn->bdd.nvars, fn->bdd.oom,
           n_psel, fn->stat_psel_elim, d_true, d_other, d_false, d_none, p_phi);
   fprintf(stderr, "  smem=(ld:%u/%u wb:%u/%u cb:%u sgphi:%u/%u rfl:%u) wf=(%u/%u) loops=(hdr:%u self_wf:%u impl:%u) true_roots:",
           n_smem_u, n_smem, n_lwb, n_wbld, n_cb, n_sgphi_u, n_sgphi, n_rfl,
           fn->stat_wf_elim, fn->stat_wf_found, n_hdr, n_wf, n_wf_impl);
-  for (int k = 0; k < 71; k++) if (true_root[k]) fprintf(stderr, " %s=%u", kOps[k], true_root[k]);
+  for (int k = 0; k < V2_OP_COUNT; k++) if (true_root[k]) fprintf(stderr, " %s=%u", kOps[k], true_root[k]);
   fprintf(stderr, "\n");
 }
 
@@ -275,12 +287,12 @@ int gpuc2TranslateFromCtx(const C *c, char **text, size_t *n, gpuReflect *r, cha
   int have_bp = gpuc2PlanBindings(&fn, &bp);
   if (have_bp && getenv("XNATIVE_GPUC2_BIND_DIAG")) {
     char lbl[32];
-    snprintf(lbl, sizeof lbl, "%08x", v2CodeFnv32(c->p));
+    snprintf(lbl, sizeof lbl, "%08x", gpuCodeHash32(c->p));
     gpuc2BindPlanDump(&bp, stderr, lbl);
   }
 
   Text out = {0};
-  rc = gpuc2EmitMetal(&fn, &out, r, why);
+  rc = gpuc2EmitBound(&fn, NULL, NULL, &out, r, why);
   v2FuncFree(&fn);
   if (rc != GPU2_OK) {
     gpuc2BindPlanFree(&bp);
@@ -373,7 +385,7 @@ int gpuc2TranslateBoundFromCtx(const C *c, const VariantProof *vp, char **text, 
   if (have_bp && vp) gpuc2ReoptMulLegacy(&fn, &bp, vp);
   if (have_bp && getenv("XNATIVE_GPUC2_BIND_DIAG")) {
     char lbl[32];
-    snprintf(lbl, sizeof lbl, "%08x", v2CodeFnv32(c->p));
+    snprintf(lbl, sizeof lbl, "%08x", gpuCodeHash32(c->p));
     gpuc2BindPlanDump(&bp, stderr, lbl);
   }
 
@@ -397,7 +409,7 @@ int gpuc2TranslateBoundFromCtx(const C *c, const VariantProof *vp, char **text, 
     r->bind_n_static_buf  = (uint16_t)(bp.n_static_buf > UINT16_MAX ? UINT16_MAX : bp.n_static_buf);
     r->bind_n_dynamic     = (uint16_t)(bp.n_dynamic > UINT16_MAX ? UINT16_MAX : bp.n_dynamic);
     r->bind_n_escaped     = (uint16_t)(bp.n_escaped > UINT16_MAX ? UINT16_MAX : bp.n_escaped);
-    // R86-24b (L2): the caller (compile.c metalSource) clears it again if the slot table is not extracted whole.
+    // The caller clears this flag if it cannot extract every slot.
     r->img_wr_static      = bp.img_wr_static ? 1u : 0u;
   }
   if (bp_out) {
@@ -412,9 +424,7 @@ int gpuc2TranslateBoundFromCtx(const C *c, const VariantProof *vp, char **text, 
   return GPU2_OK;
 }
 
-// R86-24b (L2): the MSC side of BindPlan.img_wr_static. Exec (LS) enumerates an MSC stage's image writes through its
-// ABI's DX_BIND_UAV entries, so the proof holds for the ABI only when every static WRITE view slot of the plan has a
-// DX_BIND_UAV entry with that bp_slot; otherwise (or with a malformed ABI) it is 0.
+// The executor can enumerate all image writes only if every static write slot has a matching UAV entry.
 static int gpuc2ImgStaticAbiOk(const BindPlan *bp, const DxilAbi *abi) {
   if (!bp || !abi || !bp->img_wr_static || abi->n_res_heap > DXIL_MAX_RES_HEAP) return 0;
   for (uint32_t i = 0; i < bp->nuses; i++) {
@@ -505,7 +515,7 @@ int gpuc2CompileMscFromCtx(const C *c, const VariantProof *vp, uint8_t **out_mli
   xnBetween(XN_BETWEEN_STEP);
   rc = gpuc2EmitDxilEx(&fn, &bp, vp, r, &mlib, &mlib_len, &abi, why);
   if (rc != GPU2_OK || !mlib || !mlib_len) {
-    // R86-47a: every refusal names itself (no blank / generic "msc refused" downstream).
+    // Preserve the reason for the refusal.
     if (why && !why[0]) snprintf(why, 160, "msc: DXIL emit %s (rc %d, %zu bytes)", rc == GPU2_NEED_DUAL ? "needs dual wave64" : "refused", rc, mlib_len);
     free(mlib);
     gpuc2BindPlanFree(&bp);

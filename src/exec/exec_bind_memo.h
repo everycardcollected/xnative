@@ -389,7 +389,6 @@ typedef struct {
 
 typedef struct {
   uint64_t serial;                          // ticket tag (0 or != table serial: empty)
-  uint64_t stamp;                           // store order (replacement reads MscMemoSet.use, not this)
   MscMemoKey key;
   uint32_t kw_act[MSC_MEMO_MAX_KW];         // the stored bind's actual root words (== key.kw unless KF_CBN)
   const MscBindPlan *plan;

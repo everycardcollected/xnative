@@ -3,16 +3,11 @@
 #include "stated.h"
 #include "shader.h"
 
-static uint64_t codeHash(const gpuProgram *p) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
-  return h;
-}
 static const StRow *rowOf(const C *c) {
   const gpuProgram *p = c->p;
   int some = 0;
   for (unsigned i = 0; p->code && i < sizeof kStated / sizeof *kStated; i++) some |= kStated[i].words == p->words;
-  return some ? stFind(codeHash(p), p->words) : NULL;
+  return some ? stFind(gpuCodeHash(p), p->words) : NULL;
 }
 static uint32_t source(const uint32_t s[ST_REGS], unsigned code, uint32_t literal) { return code == 128u || (code == 255u && !literal) ? (uint32_t)ST_ZERO : code < ST_REGS ? s[code] : (uint32_t)ST_ANY; }
 static void step(const Op *op, uint32_t s[ST_REGS]) {
@@ -41,7 +36,7 @@ static void listOne(const C *c, const Op *op, const uint32_t s[ST_REGS]) {
   const unsigned rs = instField(i, 48, 5) * 4u, so = instField(i, 56, 8);
   int one = rs + 4u <= ST_REGS && (s[rs] & ST_TABLE);
   for (unsigned k = 1; one && k < 4u; k++) one = s[rs + k] == s[rs] + k;
-  fprintf(stderr, "[STATED] %016llx %u %s ", (unsigned long long)codeHash(c->p), c->p->words, i->row->name);
+  fprintf(stderr, "[STATED] %016llx %u %s ", (unsigned long long)gpuCodeHash(c->p), c->p->words, i->row->name);
   if (one) fprintf(stderr, "t%u+%u", s[rs] >> 20 & 0xffu, (s[rs] & 0xfffffu) * 4u); else fprintf(stderr, "-");
   fprintf(stderr, " at %u idxen %u offen %u soff %u glc %u dlc %u\n", (unsigned)instField(i, 0, 12), (unsigned)instField(i, 13, 1), (unsigned)instField(i, 12, 1), so != R_NULL && so != 128u, (unsigned)instField(i, 14, 1), (unsigned)instField(i, 15, 1));
 }

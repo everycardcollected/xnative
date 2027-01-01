@@ -1,5 +1,4 @@
-// shader.h: C FFI to the native RDNA2 -> Metal AIR compiler (src/shader, Rust).
-// Emits Metal AIR consuming buffer 0 = GpuEnv (gpu_abi.h).
+// The C compiler in src/gpuc translates RDNA2 shaders to Metal and expects GpuEnv at buffer 0.
 #ifndef XNATIVE_SHADER_H
 #define XNATIVE_SHADER_H
 
@@ -30,8 +29,8 @@ typedef enum {
 } ShaderStage;
 
 enum {
-  SHADER_OPT_ENGINE_ABI = 1u << 0,      // Emit GpuEnv buffer-0 ABI (production mode)
-  SHADER_OPT_COMPAT_FP16_RTZ = 1u << 1, // Strictly for ww8i incumbent comparison config ONLY
+  SHADER_OPT_ENGINE_ABI = 1u << 0,      // The compiler uses the engine buffer layout for every shader.
+  SHADER_OPT_COMPAT_FP16_RTZ = 1u << 1, // This bit requests compatibility rounding for half precision.
   SHADER_OPT_FAULT_TRAP = 1u << 2,      // Record bad/stale descriptor tags into GpuEnv.fault
   SHADER_OPT_FAST_MATH = 1u << 3,       // Opt-in native hardware FP32 math (bypassing noinline g_fp32)
   SHADER_OPT_RECT = 1u << 4,            // Vertex shader for console RECTLIST primitive topology (3->6 verts)
@@ -44,19 +43,16 @@ enum {
   SHADER_OPT_NO_HW_RT = 1u << 11,         // Disable HW RT loop lowering (XNATIVE_HW_RT_COMPILE=0)
   SHADER_OPT_ENV_RESOLVED = 1u << 12,     // Caller already resolved TG64/FORCE_DUAL/TRIPWIRES/HW_RT into flags
   SHADER_OPT_GPUC_LOOK = 1u << 13,        // GPUC_LOOK override dir active -> bypass stage-cache read/write
-  SHADER_OPT_RAWPAGES = 1u << 14,         // MC2-RAWPAGES variant: raw guest accesses mark per-ticket page bits (XNATIVE_RAWPAGES=1)
+  SHADER_OPT_RAWPAGES = 1u << 14,         // Raw accesses mark the pages they touch for each ticket.
   SHADER_OPT_RAWPAGES_W = 1u << 15,       // with SHADER_OPT_RAWPAGES: raw WRITES (stores, atomics) only (XNATIVE_RAWPAGES=w)
-  SHADER_OPT_READTHROUGH = 1u << 16,      // MC2-RT-GPU variant: raw reads check the deferred-page bitmap (XNATIVE_READTHROUGH=1)
-  SHADER_OPT_NO_READTHROUGH = 1u << 17,   // MC2-RT-GPU: retired (was the rt_unchecked fallback; unchecked is now a hard FAIL)
-  SHADER_OPT_READTHROUGH_COUNT = 1u << 18, // MC2-RT-GPU measurement variant (XNATIVE_READTHROUGH=count): sites count, no check
-  SHADER_OPT_READTHROUGH_INLINE = 1u << 19, // MC2-RT-GPU: the variant with always_inline site helpers (gfx retries a pipeline the
-                                           // runtime compiler failed on with it: the probe-proven workaround of the mesh ICE)
-  SHADER_OPT_READTHROUGH_DESC = 1u << 20,  // MC2-RT-GPU (v-c, XNATIVE_READTHROUGH=desc): buffer-descriptor-level range check; an
-                                           // access through a clean descriptor skips its per-access check
-  SHADER_OPT_READTHROUGH_POISON = 1u << 21, // MC2-RT-GPU POISON-COMPARE (XNATIVE_READTHROUGH=poison): sites compare the loaded bits
-                                           // with the sentinel; one cold call per cluster (fingerprint: RT_COUNT | RT_DESC)
-  SHADER_OPT_NATIVE_BIND = 1u << 22,       // Rank 1: binding-time native resource specialization (buffer 1 = NativeSlot*)
-  SHADER_OPT_PS_RT_MASK = 1u << 23,        // Rank 3: ps_rt_chan_mask carries live RGBA channel mask per color target (4 bits/RT)
+  SHADER_OPT_READTHROUGH = 1u << 16,      // Raw reads check the bitmap of deferred pages.
+  SHADER_OPT_NO_READTHROUGH = 1u << 17,   // This retired flag shares its bit with SHADER_OPT_ONE_LANE.
+  SHADER_OPT_READTHROUGH_COUNT = 1u << 18, // Count raw reads without checking the bitmap.
+  SHADER_OPT_READTHROUGH_INLINE = 1u << 19, // Force the compiler to inline the read helpers.
+  SHADER_OPT_READTHROUGH_DESC = 1u << 20,  // A clean buffer descriptor lets reads skip the page check.
+  SHADER_OPT_READTHROUGH_POISON = 1u << 21, // Check the loaded bits for the sentinel and check matching reads together.
+  SHADER_OPT_NATIVE_BIND = 1u << 22,       // Specialize resource bindings using the slot table at buffer 1.
+  SHADER_OPT_PS_RT_MASK = 1u << 23,        // Use four bits per target to select live color channels.
   SHADER_OPT_STIPPLE = 1u << 24,           // PS variant for nontrivial 2x2 single-sample coverage
   SHADER_OPT_NO_MSC = 1u << 25,            // Internal fallback flag: bypass MSC and emit legacy MSL
   SHADER_OPT_RT_NATIVE = 1u << 26,         // Compute, --hw-rt only: lower every ray loop to a Metal ray query and answer the shader's own
@@ -122,8 +118,8 @@ enum {
 typedef struct {
   uint32_t flags;               // SHADER_OPT_*
   uint32_t simd_width;          // 0 = compiler default (32)
-  uint32_t static_sampler_base; // First row in GpuEnv.samplers for static samplers (0 => nsamplers - 1 - k)
-  uint32_t target_uint_mask;    // Bitmask of color attachments with unsigned integer pixel formats (pixel stage); compute stage: SHADER_FORM_* (such a program has no targets, and its option bits have run out)
+  uint32_t static_sampler_base; // Reserved for the static sampler base.
+  uint32_t target_uint_mask;    // Pixel shaders use unsigned target bits and SHADER_PIXEL_FORMS, compute and mesh shaders use their own form bits.
   uint32_t target_sint_mask;    // Bitmask of color attachments with signed integer pixel formats (pixel stage)
   uint32_t extra_attr_mask;     // Bitmask of extra user(aK) semantics for VS/MS to zero-emit if unwritten
   uint32_t extra_attr_l_mask;   // Bitmask of extra user(lK) semantics for VS/MS to zero-emit if unwritten
@@ -133,7 +129,7 @@ typedef struct {
   uint8_t  vfetch_slot[32];     // ISG1 row -> vb_table index (0xff = unbound)
   uint8_t  vfetch_instanced[32];// ISG1 row -> 0 per-vertex, 1 per-instance
   uint32_t vfetch_step[32];     // ISG1 row -> InstanceDataStepRate
-  uint32_t ps_rt_chan_mask;     // Rank 3: 4 bits/RT live RGBA channel mask (valid when SHADER_OPT_PS_RT_MASK set)
+  uint32_t ps_rt_chan_mask;     // Each target has four channel bits when SHADER_OPT_PS_RT_MASK is set.
 } ShaderCompileOpts;
 
 typedef struct {
@@ -145,7 +141,7 @@ typedef struct {
   uint32_t lds_bytes;
   uint32_t scratch_bytes_per_lane;
   uint32_t targets_written;       // Bitmask of color targets written (pixel)
-  uint32_t targets_uint_mask;     // Bitmask of integer color targets (pixel)
+  uint32_t targets_uint_mask;     // The compiler leaves this field zero.
   uint32_t attr_read_a;           // Bitmask of user(aK) semantics read by pixel stage
   uint32_t attr_read_l;           // Bitmask of user(lK) semantics read by pixel stage
   uint32_t attr_read_h;           // Bitmask of user(hK) semantics read by pixel stage
@@ -159,16 +155,16 @@ typedef struct {
   uint32_t kills;
   uint32_t static_sampler_count;
   uint32_t static_samplers[8][4]; // Native RDNA2 SQ_IMG_SAMP_WORD0..3 for SmpStatic(k)
-  // Rank 1 Phase 1: symbolic resource binding plan digest & summary.
+  // The digest identifies the resource binding plan.
   uint8_t  bind_plan_digest[32];
   uint32_t bind_plan_flags;
   uint16_t bind_nslots;
   uint16_t bind_n_static_cb, bind_n_static_view, bind_n_static_samp, bind_n_static_buf;
   uint16_t bind_n_dynamic, bind_n_escaped;
   uint16_t cs_no_1d; // Proven free of 1D/1D-array image ops. Zero includes unknown.
-  uint32_t atomic64; // R86-20b-1: legacy MSL uses 64-bit (ulong) texture atomics (Apple9 + RG32Uint/Sint ShaderAtomic)
-  uint32_t img_wr_static; // R86-24b (L2): every image store / atomic is through a static slotted view (gpuReflect)
-  uint32_t rb_slot_mark;  // R86-24b (L5): legacy MSL of this build marks the ticket's RB-1b slot row (gpuReflect)
+  uint32_t atomic64; // A 64-bit texture atomic requires atomic access to a pair of 32-bit channels.
+  uint32_t img_wr_static; // Every image write uses a known view slot.
+  uint32_t rb_slot_mark;  // The Metal code marks each image write in the ticket's slot row.
 } ShaderReflect;
 
 typedef struct {
@@ -177,10 +173,10 @@ typedef struct {
   ShaderReflect reflect;
   char entry[64];
   char why[160];        // Exact refusal reason when return != SHADER_OK
-  void *bind_slots;     // Optional owned ExecBindSlot[nbind_slots] (Rank 1 native binding; free via shaderFree)
+  void *bind_slots;     // shaderFree releases these binding slots.
   uint32_t nbind_slots;
   uint64_t bind_plan_hash;
-  void *msc_abi;        // Optional owned DxilAbi (Rank 2B DXIL->MSC compute; free via shaderFree)
+  void *msc_abi;        // shaderFree releases this optional converter binding layout.
   uint32_t msc_abi_bytes;
 } ShaderOutput;
 
@@ -193,13 +189,13 @@ int gpuc2Corners(void);   // XNATIVE_CORNERS (alone2.c)
 // Compile a guest console shader container (.guest / DXBC-wrapped native RDNA2) to Metal AIR IR.
 ShaderErr shaderCompile(const uint8_t *guest_bytes, size_t guest_len,
                         const ShaderCompileOpts *opts, ShaderOutput *out);
-// Rank 1 Phase 4: compile with optional VariantProof specialization (NULL = general bound when SHADER_OPT_NATIVE_BIND is set).
+// A null variant proof selects general bindings when native binding is enabled.
 ShaderErr shaderCompileBound(const uint8_t *guest_bytes, size_t guest_len,
                              const ShaderCompileOpts *opts, const void *variant_proof,
                              ShaderOutput *out);
 void shaderFree(ShaderOutput *out);
 
-// ABI layout parity verification called by `./xn build` and `./xn gate`.
+// Check that the compiler and runtime agree on the layout of shared data.
 int shaderVerifyAbiLayout(void);
 
 // Parse shader codegen env strings into canonical SHADER_OPT_* bits (always sets SHADER_OPT_ENV_RESOLVED).
@@ -211,25 +207,12 @@ uint32_t shaderEnvFlags(void);
 // Resolve SHADER_OPT_ENV_MASK consistently: preserve caller bits when SHADER_OPT_ENV_RESOLVED is set,
 // otherwise replace SHADER_OPT_ENV_MASK with shaderEnvFlags().
 uint32_t shaderResolveFlags(uint32_t flags);
-// R86-61: gpuc optimization toggles; env "0" turns one OFF, "1" turns it ON, unset = production default:
-//   XNATIVE_GPUC_EXEC_DEMAND (opt2 lane-demand BDD growth budget 16 -> 2048 nodes), XNATIVE_GPUC_CB_RAW_REUSE (opt2
-//   component-level CB_LOAD reuse, MSC non-pixel >= 16K words), XNATIVE_GPUC_LATE_IP (emit2 late interpolation planes).
-//   The R86-61 returning-atomic operand-demand fix in opt2 is a soundness fix and is not toggled.
-// Production defaults: CB_RAW_REUSE and LATE_IP on, EXEC_DEMAND OFF (R86-61 offline eval: net-neutral G17S stack with
-// ~1 in 8 touched stages worse, it rewrites the stock of 29 / 289 gold105_r86_60a_pack rows and changed one stage's
-// bind-plan hash, losing its slot-class facts). shaderGpucR61OffMask: bit set = option off.
-// shaderGpucR61KeyMask: deviation from the production defaults; gfx_pso.c hashes a non-zero value into every
-// stage-cache key, so an ablation never reads or writes a production stage.
+// The cache key records changes from the defaults of buffer reuse and late interpolation on and extra lane analysis off.
 enum { SHADER_GPUC_R61_EXEC_DEMAND = 1u, SHADER_GPUC_R61_CB_RAW_REUSE = 2u, SHADER_GPUC_R61_LATE_IP = 4u };
 #define SHADER_GPUC_R61_DEFAULT_OFF SHADER_GPUC_R61_EXEC_DEMAND
 uint32_t shaderGpucR61OffMask(void);
 uint32_t shaderGpucR61KeyMask(void);
-// R86-69: gpuc optimization toggles (all default ON; env "0" disables):
-//   XNATIVE_GPUC_MIN_BUF_SIZE   (static CB/BUF min_bytes bounds-check elision in .st.classes)
-//   XNATIVE_GPUC_MUL_LEGACY_EXT (UNORM/SNORM texture finiteness + wider optZeroSignUse)
-//   XNATIVE_GPUC_ATOM_U32_ONLY  (DX_ATOM_U32_ONLY guarded-atomic-only null UAV)
-//   XNATIVE_GPUC_NATIVE_F16     (R86-69B: native DX_TY_HALF binary16 ALU + fpext/fptrunc + 16-bit pack folding)
-//   XNATIVE_GPUC_DXIL_FMF       (R86-69B: LLVM 3.7 FMF 0x19 UnsafeAlgebra|NoSignedZeros|AllowReciprocal + float CSE/folding)
+// These options default to on, with XNATIVE_GPUC_DXIL_FMF allowing NoSignedZeros and AllowReciprocal (0x18) only in fast math mode.
 enum {
   SHADER_GPUC_R69_MIN_BUF_SIZE   = 1u << 0,
   SHADER_GPUC_R69_MUL_LEGACY_EXT = 1u << 1,
@@ -240,31 +223,26 @@ enum {
 uint32_t shaderGpucR69OffMask(void);
 // Resolved Metal toolchain version string (cached once per process; "" if probe failed -> bypass disk caches).
 const char *shaderToolchainVersion(void);
-// SHA-256 hex digest of all gpuc compiler sources & embedded Metal helper texts (XN_GPUC_BUILD_ID).
+// The build ID identifies the compiler sources and embedded Metal text after any cache mapping.
 const char *shaderGpucBuildId(void);
 // Non-empty GPUC_LOOK override directory if set in process env, else NULL.
 const char *shaderGpucLookDir(void);
-// MC2-RAWPAGES: 1 when XNATIVE_RAWPAGES=1, 2 when =w (writes only) (read once by src/app/xn_config.c, which defines it strongly; the weak
-// default in metal.c returns 0, so binaries without xn_config never build the variant).
+// Raw page tracking uses 1 for all accesses, 2 for writes and 0 to disable tracking.
 int xnRawpagesFlag(void);
-// MC2-RT-GPU: 1 when XNATIVE_READTHROUGH=1 (xn_config.c strong; weak default 0 in metal.c).
+// The weak definition in metal.c disables read-through.
 int xnReadthroughFlag(void);
 
 enum {
   XN_SHADER_FP_VERSION = 1,
   XN_SHADER_FP_BUILD_ID_MAX = 96,
   XN_SHADER_FP_TOOLCHAIN_MAX = 256,
-  XN_SHADER_FP_READTHROUGH = 0x10,   // in XnShaderFingerprint.rawpages: the MC2-RT-GPU read-through variant
+  XN_SHADER_FP_READTHROUGH = 0x10,   // This bit selects read-through in the shader fingerprint.
   XN_SHADER_FP_RT_COUNT = 0x20,      //   ... its counting measurement form
   XN_SHADER_FP_RT_INLINE = 0x40,     //   ... its always_inline form
-  XN_SHADER_FP_RT_DESC = 0x80        //   ... its descriptor-level (v-c) form; RT_COUNT | RT_DESC: its POISON-COMPARE form
+  XN_SHADER_FP_RT_DESC = 0x80        // Combining this descriptor bit with the count bit selects sentinel checks.
 };
 
-// Unified shader codegen fingerprint (TA §2.8 item 4).
-// Lists every input that changes generated MSL / Metal AIR code and is hashed by both
-// the stage-cache key (src/gfx/gfx_pso.c) and the metallib key (src/gpuc/compile/metal.c).
-// The number of the native ray text (rt.c) in every key. Raise it whenever that text changes, here and nowhere else: compile.c and the cache key both read it. (29 Dec 2026: raised in compile.c
-// alone, the cache went on handing out the text of number 8 in every game.)
+// The compiler and the cache key must use the same version of the native ray code.
 #define XN_RT_NATIVE_TEXT 31u
 typedef struct {
   char    gpuc_build_id[XN_SHADER_FP_BUILD_ID_MAX];      // XN_GPUC_BUILD_ID (64-hex SHA-256)
@@ -275,8 +253,7 @@ typedef struct {
   uint8_t fast_math;      // 0 = strict/exact, 1 = relaxed fast-math (SHADER_OPT_FAST_MATH)
   uint8_t fault_trap;     // 0 = off, 1 = record bad/stale descriptor tags (SHADER_OPT_FAULT_TRAP)
   uint8_t rt_compile;     // 1 = HW RT loop lowering enabled (default), 0 = disabled (SHADER_OPT_NO_HW_RT), XN_RT_NATIVE_TEXT = SHADER_OPT_RT_NATIVE
-  uint8_t rawpages;       // MC2-RAWPAGES: 1 R+W marks, 2 W marks only (low 4 bits); MC2-RT-GPU: XN_SHADER_FP_READTHROUGH;
-                          // each hashed only when non-zero, so off keys are unchanged
+  uint8_t rawpages;       // The low four bits select page tracking and the upper bits select read-through modes.
   uint8_t reserved[1];    // Explicit padding; ignored when hashing
 } XnShaderFingerprint;
 
@@ -379,12 +356,12 @@ static inline void xnShaderFingerprintFeed(const XnShaderFingerprint *fp,
   };
   update(ctx, modes, sizeof modes);
   const uint8_t rp_mode = (uint8_t)(fp->rawpages & 0x0fu);
-  if (rp_mode) {  // MC2-RAWPAGES: appended only for the variant, so every flag-off key stays byte-identical
-    static const char rp_tag[16] = "XN_RAWPAGES_V2";  // V2: MC2-CUTOVER WP3 (slot UAV rows; WMARK-BYTE block masks)
+  if (rp_mode) {  // Only shaders that track pages include this tag.
+    static const char rp_tag[16] = "XN_RAWPAGES_V2";  // This version includes slot rows and block masks.
     update(ctx, rp_tag, sizeof rp_tag);
     update(ctx, &rp_mode, 1);
   }
-  if (fp->rawpages & XN_SHADER_FP_READTHROUGH) {  // MC2-RT-GPU: likewise only for the read-through variant
+  if (fp->rawpages & XN_SHADER_FP_READTHROUGH) {  // Only shaders with read-through include this tag.
     static const char rt_tag[18] = "XN_READTHROUGH_V1";
     const uint8_t on = (uint8_t)(1u | (fp->rawpages & (XN_SHADER_FP_RT_COUNT | XN_SHADER_FP_RT_INLINE | XN_SHADER_FP_RT_DESC)));  // 1: the shipped variant (keys unchanged)
     update(ctx, rt_tag, sizeof rt_tag);

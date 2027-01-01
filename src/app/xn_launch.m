@@ -289,8 +289,7 @@ uint32_t xlRenderHeight(NSString *res, NSString *scale) {
 }
 
 NSString *xlEffectiveUpscaler(NSDictionary *s) {
-  NSString *up = xlEnum(s, @"upscaler");
-  return up;   // FSR 4 also runs in Series S mode: the title picks FSR there by itself (rt_scale_configure)
+  return xlEnum(s, @"upscaler");
 }
 
 NSString *xlCacheDir(NSDictionary *s) {
@@ -341,7 +340,7 @@ NSString *xlPackSha(NSString *dir) {
   return h;
 }
 
-static NSDictionary *xlStamp(NSString *cacheDir) {
+NSDictionary *xlStamp(NSString *cacheDir) {
   NSData *d = [NSData dataWithContentsOfFile:[cacheDir stringByAppendingPathComponent:@"precompile_stamp.json"]];
   id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
   return [j isKindOfClass:NSDictionary.class] ? j : nil;
@@ -557,7 +556,6 @@ static XlLaunch xlBuild(NSDictionary *s, NSString *exe, NSArray<NSString *> *ext
   NSMutableArray<NSString *> *a = [NSMutableArray arrayWithObject:runPath];
   NSMutableArray<NSString *> *notes = [NSMutableArray array];
   NSString *scale = xlEnum(s, @"render_scale"), *res = xlEnum(s, @"display_res"), *up = xlEffectiveUpscaler(s);
-  if (![up isEqualToString:xlEnum(s, @"upscaler")]) [notes addObject:@"FSR 4 needs Series X: using MetalFX"];
 
   if ([scale isEqualToString:@"native"]) [a addObjectsFromArray:@[@"--render-scale", @"native"]];
   else [a addObjectsFromArray:@[@"--perf-mode", scale]];

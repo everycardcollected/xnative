@@ -49,8 +49,8 @@ typedef XnManEntry ManEntry;
   BOOL rejected;
   BOOL compact;   // written by the re-packer (manifest XN_MAN_ENTRY_COMPACT); set before the shard is shared
   BOOL hasMirror; // external-volume mmap mirror: mirrorVerified matches a verified copy in c->mirrorFd
-  // archive != nil <=> inLru (counted in openCount / openBytes), both changed only under `lock`.
-  BOOL inLru;
+  // archive != nil <=> countedOpen (counted in openCount / openBytes), both changed only under `lock`.
+  BOOL countedOpen;
 } @end
 @implementation XNShard @end
 
@@ -101,8 +101,8 @@ enum { CACHE_LIB_MAX_ENTRIES = 256, CACHE_LIB_MAX_BYTES = 64 << 20 };
   dispatch_queue_t sealQ;
   CacheStats st;
   // the open MTL4Archives (they stay open).
-  // Lock order: a shard's `lock` may be held while taking lruLock; never take a shard lock while holding lruLock.
-  os_unfair_lock lruLock;
+  // Lock order: a shard's `lock` may be held while taking openLock; never take a shard lock while holding openLock.
+  os_unfair_lock openLock;
   uint64_t openBytes;
   uint32_t openCount;
   // compact re-pack. Under mu: rpSeen, rpBuf, rpPending (hits buffered + dispatched, not yet processed),
@@ -226,7 +226,7 @@ static int writeAtomic(XNCache *c, NSString *name, NSData *d) {
 static NSData *manifestData(XNCache *c) {
   NSMutableData *d = [NSMutableData data];
   uint32_t n = 0, ns = 0;
-  // R86-25: a shard whose every key moved to a compact shard is left out (swept as an orphan on the next writable open;
+  // a shard whose every key moved to a compact shard is left out (swept as an orphan on the next writable open;
   // it stays in c->shards this session because the open-archive LRU may still reference it).
   for (XNShard *s in c->shards) { n += (uint32_t)s->keys.count; ns += s->keys.count != 0; }
   uint32_t magic = (c->flags & CACHE_SHADER_VALIDATION) ? MANIFEST_MAGIC_VAL : MANIFEST_MAGIC;
@@ -694,7 +694,7 @@ static void refreshDisk(XNCache *c) {
   c->st.shards = 0;
   c->st.shard_bytes = c->st.largest_shard = c->st.entries = 0;
   for (XNShard *s in c->shards) {
-    if (!s->keys.count) continue;   // R86-25: superseded by compact shards, not in the manifest
+    if (!s->keys.count) continue;   // superseded by compact shards, not in the manifest
     c->st.shards++;
     c->st.shard_bytes += s->rec.bytes;
     c->st.largest_shard = MAX(c->st.largest_shard, s->rec.bytes);
@@ -1056,14 +1056,14 @@ static NSString *openShard(XNCache *c, XNShard *s) {
 // ---- count of open archives ----
 
 // s->lock held (or s not yet shared) and s->archive != nil: count s as open.
-static void lruTouch(XNCache *c, XNShard *s) {
-  os_unfair_lock_lock(&c->lruLock);
-  if (!s->inLru) {
-    s->inLru = YES;
+static void countOpenShard(XNCache *c, XNShard *s) {
+  os_unfair_lock_lock(&c->openLock);
+  if (!s->countedOpen) {
+    s->countedOpen = YES;
     c->openBytes += s->rec.bytes;
     c->openCount++;
   }
-  os_unfair_lock_unlock(&c->lruLock);
+  os_unfair_lock_unlock(&c->openLock);
 }
 
 static BOOL loadShards(XNCache *c, NSString **why) {
@@ -1094,7 +1094,7 @@ static BOOL loadShards(XNCache *c, NSString **why) {
       good[i] = !bad;
     }
   });
-  // R86-25: each key goes to its newest verified shard (shards are listed in seal order, so a compact re-pack beats the
+  // each key goes to its newest verified shard (shards are listed in seal order, so a compact re-pack beats the
   // sparse shard it came from, and a rejected compact shard falls back to the older copy). Superseded entries are
   // dropped from older shards; a shard left with no keys leaves the manifest and is swept below as an orphan.
   uint64_t ne64 = 0;
@@ -1138,10 +1138,9 @@ static BOOL loadShards(XNCache *c, NSString **why) {
   for (NSUInteger i = 0; i < n; i++) {
     XNShard *s = list[i];
     if (!good[i]) { c->st.corrupt_shards++; dirty = YES; continue; }
-    if (!s->keys.count) { dirty = YES; continue; }   // R86-25: every key lives in a newer shard
+    if (!s->keys.count) { dirty = YES; continue; }   // every key lives in a newer shard
     [c->shards addObject:s];
     for (NSData *k in s->keys) c->where[k] = s;
-    if (s->archive) lruTouch(c, s);   // preloaded (hinted or eager); the cache is not shared yet
   }
   free(good);
   BOOL hasValManifest = (d != nil && classifyManifestData(d) == MAN_VAL);
@@ -1224,7 +1223,7 @@ Cache *cacheOpen(void *device, const CacheConfig *cfg, char why[160]) {
     // (including via our external-volume mmap mirror) it mmaps clean file-backed pages (~0 MB malloc /
     // phys_footprint), whereas on external volumes it falls back to dirty NSConcreteData heap memory
     // that Metal permanently pins once any PSO is created from it (so evict+reopen doubles RAM).
-    c->lruLock = OS_UNFAIR_LOCK_INIT;
+    c->openLock = OS_UNFAIR_LOCK_INIT;
     c->dev.shouldMaximizeConcurrentCompilation = YES;
     NSError *e = nil;
     c->plain = [c->dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
@@ -1264,7 +1263,7 @@ Cache *cacheOpen(void *device, const CacheConfig *cfg, char why[160]) {
       }
     } else c->readOnly = YES;
     c->st.read_only = c->readOnly;
-    // R86-25 compact re-pack (default on; XNATIVE_CACHE_REPACK=0 is the kill switch). Never when read only.
+    // compact re-pack (default on; XNATIVE_CACHE_REPACK=0 is the kill switch). Never when read only.
     c->rp = xn_repack_cfg(getenv("XNATIVE_CACHE_REPACK"), c->readOnly, wantVal, c->dir != nil);
     c->st.repack_on = (uint32_t)c->rp.enabled;
     if (c->rp.enabled) {
@@ -1596,8 +1595,8 @@ static id lookup(XNCache *c, XNShard *s, MTL4PipelineDescriptor *d, NSError **e,
       p = [s->archive newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)d error:e];
     else
       p = [s->archive newRenderPipelineStateWithDescriptor:d error:e];
-    if (p && usedArch) *usedArch = s->archive;   // R86-25: the re-capture looks the binary up in this archive
-    lruTouch(c, s);   // s->lock -> lruLock (the only nesting order)
+    if (p && usedArch) *usedArch = s->archive;   // the re-capture looks the binary up in this archive
+    countOpenShard(c, s);   // s->lock -> openLock (the only nesting order)
   }
   os_unfair_lock_unlock(&s->lock);
   if (bad) rejectShard(c, s, bad);
@@ -1620,7 +1619,7 @@ static XNOpen *newOpen(XNCache *c) {
 
 static void drop(XNCache *c, NSUInteger n, BOOL io, NSString *what, BOOL compact) {
   pthread_mutex_lock(&c->mu);
-  if (compact) c->st.repack_failed += n;   // R86-25: still served by their sparse shards; queued again next session
+  if (compact) c->st.repack_failed += n;   // still served by their sparse shards; queued again next session
   else c->st.unpersisted += n;
   if (io) { c->st.io_errors++; c->ioBad = YES; }
   pthread_mutex_unlock(&c->mu);
@@ -1675,7 +1674,7 @@ static void persist(XNCache *c, XNOpen *o) {
       }
     }
   }
-  if (!ok || sfd < 0 || !leaf || fstatat(sfd, leaf.fileSystemRepresentation, &sb, AT_SYMLINK_NOFOLLOW) || !S_ISREG(sb.st_mode)) {
+  if (!ok || !leaf || fstatat(sfd, leaf.fileSystemRepresentation, &sb, AT_SYMLINK_NOFOLLOW) || !S_ISREG(sb.st_mode)) {
     if (sfd >= 0) close(sfd);
     removeStageDirAt(c->dirFd, stageC);
     drop(c, list.count, YES, errText(e), o->compact);
@@ -1701,7 +1700,7 @@ static void persist(XNCache *c, XNOpen *o) {
       if (!n) { drop(c, part.count, YES, @"no serializer", o->compact); continue; }
       n->compact = o->compact;
       for (XNEntry *en in part) {
-        // A compact entry keeps no descriptor (R86-25); xn_repack_shard_full keeps compact shards well under the cap.
+        // A compact entry keeps no descriptor; xn_repack_shard_full keeps compact shards well under the cap.
         if (en->desc && compile(n->comp, en->desc, opt, &e)) [n->entries addObject:en];
         else drop(c, 1, NO, en->desc ? errText(e) : @"re-pack entry has no descriptor to split", o->compact);
       }
@@ -1728,7 +1727,7 @@ static void persist(XNCache *c, XNOpen *o) {
   pthread_mutex_lock(&c->mu);
   [c->shards addObject:s];
   if (s->compact) {
-    // R86-25: newest wins. The key leaves its sparse shard (which drops out of the manifest once empty) and routes here.
+    // newest wins. The key leaves its sparse shard (which drops out of the manifest once empty) and routes here.
     // This session's pipelines keep the old archive open; the saving starts with the next session.
     for (NSData *k in s->keys) {
       XNShard *old = c->where[k];
@@ -1766,7 +1765,7 @@ static void seal(XNCache *c, XNOpen *o) {
   pthread_mutex_unlock(&c->mu);
 }
 
-// ---- R86-25 compact re-pack ----
+// compact re-pack
 // About 7 of each opened sparse shard's 64 pipelines are used, and every pipeline built from an archive pins that whole
 // archive in memory (macOS 27), so a session opens ~950 shards / 3.6 GiB to serve ~6.8k hits. Each archive hit from a
 // sparse shard is re-captured once, in the background, into a dense compact shard: a serializer-bound compiler with
@@ -1854,8 +1853,7 @@ static void repackNote(XNCache *c, NSData *key, MTL4PipelineDescriptor *md, XNSh
   pthread_mutex_lock(&c->mu);
   XnRepackVerdict v = xn_repack_verdict(&c->rp, c->readOnly, atomic_load_explicit(&c->rpStop, memory_order_acquire),
                                         s->compact, [c->rpSeen containsObject:key], c->rpPending);
-  if (v == XN_RP_COMPACT) c->st.repack_skipped_compact++;
-  else if (v == XN_RP_FULL) c->st.repack_dropped++;
+  if (v == XN_RP_FULL) c->st.repack_dropped++;
   else if (v == XN_RP_QUEUE) {
     [c->rpSeen addObject:key];
     XNRepackItem *it = [XNRepackItem new];
@@ -1967,14 +1965,14 @@ static id buildCold(XNCache *c, NSData *key, MTL4PipelineDescriptor *d, size_t t
 }
 static id buildCold1(XNCache *c, NSData *key, MTL4PipelineDescriptor *d, size_t totalBytes, NSString **why) {
   BOOL heavy = (totalBytes >= 65536u);
-  const BOOL spec = c->speculative && c->speculative();   // R85-1c: this thread's compile is speculative
+  const BOOL spec = c->speculative && c->speculative();   // this thread's compile is speculative
   XNOpen *__strong *slot = spec ? &c->openSpec : &c->open;
   for (int attempt = 0; attempt < 3; attempt++) {
     XNOpen *o = nil, *ready = nil;
     NSError *e = nil;
     pthread_mutex_lock(&c->mu);
     if (heavy) {
-      // R86-3 (P2): speculative (idle prewarm) compiles take a heavy slot only while fewer than 2 are held, demand
+      // speculative (idle prewarm) compiles take a heavy slot only while fewer than 2 are held, demand
       // compiles while fewer than 4. A speculative one that a
       // submission starts to wait for while it stands here counts as demand from then on. Only the idle queue is
       // speculative here: hint and specialization builds count as demand and can hold all 4. Scheduling only.
@@ -2005,7 +2003,7 @@ static id buildCold1(XNCache *c, NSData *key, MTL4PipelineDescriptor *d, size_t 
       if (!o->closing && *slot == o && ((pso && dt_ms >= 1000) || xpcDrop)) detachOpen(c, slot);
       if (o->closing && o->inflight == 0) {
         ready = o;
-        if (o->specWait) { o->specWait = NO; c->specPending--; }   // R85-1c: now only the seal I/O remains
+        if (o->specWait) { o->specWait = NO; c->specPending--; }   // now only the seal I/O remains
       }
     } else if (pso) {
       c->st.unpersisted++;
@@ -2152,7 +2150,7 @@ void *cachePipelineEx(Cache *cache, const CacheDesc *d, CacheOutcome *out_outcom
 }
 
 
-// R85-1c: wait_spec 0 (cacheFlush): a closed speculative shard whose compile is still running is left to seal when
+// wait_spec 0 (cacheFlush): a closed speculative shard whose compile is still running is left to seal when
 // that compile ends (its seal is not waited; an _exit meanwhile loses only that shard). cacheClose waits for all.
 static int flushImpl(XNCache *c, BOOL wait_spec) {
   if (!c->dir) return 1;
@@ -2185,16 +2183,16 @@ CacheStats cacheStats(Cache *cache) {
   CacheStats s = c->st;
   s.repack_ms = c->rpNs / 1000000ull;
   pthread_mutex_unlock(&c->mu);
-  os_unfair_lock_lock(&c->lruLock);
+  os_unfair_lock_lock(&c->openLock);
   s.open_shards = c->openCount;
   s.open_bytes = c->openBytes;
-  os_unfair_lock_unlock(&c->lruLock);
+  os_unfair_lock_unlock(&c->openLock);
   return s;
 }
 
 void cacheClose(Cache *cache) {
   if (!cache) return;
-  {   // R86-25: bounded re-pack finish, then no re-capture may outlive the cache (it writes through dirFd)
+  {   // bounded re-pack finish, then no re-capture may outlive the cache (it writes through dirFd)
     XNCache *rc = C_(cache);
     if (rc->repackQ) {
       pthread_mutex_lock(&rc->mu);
@@ -2205,7 +2203,7 @@ void cacheClose(Cache *cache) {
       dispatch_sync(rc->repackQ, ^{});
     }
   }
-  flushImpl(C_(cache), YES);   // R85-1c: no compile may outlive the cache
+  flushImpl(C_(cache), YES);   // no compile may outlive the cache
   XNCache *c = CFBridgingRelease(cache);
   if (c->sealQ) dispatch_sync(c->sealQ, ^{});
   c->libsHead = nil; c->libsTail = nil; c->libsBytes = 0;

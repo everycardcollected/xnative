@@ -42,15 +42,11 @@ enum { GPUC2_TB_MTBUF = 0, GPUC2_TB_DYN = 1, GPUC2_TB_SLOT_SPEC = 2, GPUC2_TB_SL
 #define GPUC2_TB_FMT_RUNTIME 0xffu
 extern void (*gpuc2DxilTypedTap)(unsigned path, unsigned fmt, unsigned cnt, int store);
 extern int (*gpuc2DxilBlobTap)(const uint8_t *dxil, size_t n);
-//   gpuc2DxilSharedTap: once per step that both halves of a lane pair (n, n+32) share. gpuc2DxilShareAll: the fault of
-//                      before 29 Dec 2026 (every scalar step is shared), planted by tests/unit/test_lane_pairs.c.
+// The lane pair test observes shared steps and can force every scalar step to be shared.
 extern void (*gpuc2DxilSharedTap)(const V2Func *fn, const V2Inst *in);
 extern void (*gpuc2DxilFuncTap)(const V2Func *fn);   // once per program that reaches the emitter, before anything is written (tests/unit/test_halves.c, test_alone.c)
 extern void (*gpuc2TextFuncTap)(const V2Func *fn);   // the same for the Metal text with bound slots, right before it is written (gpuc2.c; tests/unit/test_join.c)
 extern int gpuc2DxilShareAll;
-int gpuc2EmitDxil(const V2Func *fn, const BindPlan *bp, const VariantProof *vp,
-                  uint8_t **out_mlib, size_t *out_mlib_len,
-                  DxilAbi *abi_out, char why[160]);
 
 #ifdef __cplusplus
 }

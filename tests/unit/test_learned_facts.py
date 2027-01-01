@@ -6,7 +6,7 @@ Z = '0' * 16
 def line(key, n=4, seen=5, fl=1, tb='-', size='-', first='0'): return '\t'.join([first, key, str(n), str(seen)] + [Z] * 4 + ['%016x' % 15] + [Z] * 3 + ['%016x' % fl] + [Z] * 15 + [tb, size] + [Z] * 8) + '\n'
 K = lambda i: '%016x' % i
 def run(old, files, *more):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__))) as d:
         open(d + '/list', 'w').write(old); names = []
         for i, f in enumerate(files): names.append(f'{d}/l{i}'); open(names[-1], 'w').write('# head\n' + f)
         with contextlib.redirect_stdout(io.StringIO()) as say: rc = L.main(names + ['--flight', 'test', '--list', d + '/list', *more])
@@ -36,7 +36,7 @@ import struct
 import moved_facts as V
 def stage(p, key, slots): open(p, 'wb').write(struct.pack('<4s5IQ', b'XNS1', 8, 0, 4, len(slots), 8, key) + b'text' + b''.join(struct.pack('<HBBII', *s, 0) for s in slots) + b'8 bytes!')
 def move(old, pairs, *more, learned=None):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__))) as d:
         open(d + '/list', 'w').write(old)
         with open(d + '/pairs', 'w') as h:
             for i, (ko, so, kn, sn) in enumerate(pairs): stage(f'{d}/{i}.o', ko, so); stage(f'{d}/{i}.n', kn, sn); h.write(f'{d}/{i}.o {d}/{i}.n s{i}\n')

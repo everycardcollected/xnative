@@ -85,43 +85,8 @@ static inline const uint8_t *nbPinGet(NbPinCache *pc, uint32_t p, uint32_t off, 
   return b;
 }
 
-// Same contract as readGuestDescWords (unmapped page => zeros, pin failure => 0), via the pin cache.
-static int readGuestDescWordsPc(NbPinCache *pc, uint64_t desc_va, uint32_t *out, uint32_t nwords) {
-  uint64_t bytes = (uint64_t)nwords * 4ull;
-  if (desc_va < 0x1000ull) {
-    memset(out, 0, (size_t)bytes);
-    return 1;
-  }
-  if (desc_va < MEM_LO || desc_va > MEM_HI - bytes) return 0;
-  uint64_t off = desc_va & (MEM_PAGE - 1ull);
-  if (off + bytes <= MEM_PAGE) {
-    uint32_t p = memGpuPageAt(pc->mem, desc_va);
-    if (p == MEM_NONE) {
-      // [HUNT] t2c: the processor has a page there already, so its map is still queued behind this work
-      if (g_xn_hunt_cpu_page && g_xn_hunt_cpu_page(pc->mem, desc_va) != MEM_NONE) xnHuntCase(XN_HUNT_T2C, desc_va, nwords);
-      memset(out, 0, (size_t)bytes);
-      return 1;
-    }
-    const uint8_t *base = nbPinGet(pc, p, (uint32_t)off, (uint32_t)bytes);
-    if (!base) return 0;
-    memcpy(out, base + off, (size_t)bytes);
-    return 1;
-  }
-  for (uint32_t k = 0; k < nwords; k++) {
-    uint64_t wa = desc_va + (uint64_t)k * 4ull;
-    uint32_t p = memGpuPageAt(pc->mem, wa);
-    if (p == MEM_NONE) {
-      out[k] = 0u;
-      continue;
-    }
-    const uint8_t *base = nbPinGet(pc, p, (uint32_t)(wa & (MEM_PAGE - 1ull)), 4u);
-    if (!base) return 0;
-    memcpy(&out[k], base + (wa & (MEM_PAGE - 1ull)), 4u);
-  }
-  return 1;
-}
-
-static int readGuestDescWords(Mem *mem, uint64_t desc_va, uint32_t *out, uint32_t nwords) {
+// Missing pages read as zeros and a failed pin stops the read.
+static int readGuestDescWords(Mem *mem, NbPinCache *pc, uint64_t desc_va, uint32_t *out, uint32_t nwords) {
   uint64_t bytes = (uint64_t)nwords * 4ull;
   if (desc_va < 0x1000ull) {
     memset(out, 0, (size_t)bytes);
@@ -132,13 +97,15 @@ static int readGuestDescWords(Mem *mem, uint64_t desc_va, uint32_t *out, uint32_
   if (off + bytes <= MEM_PAGE) {
     uint32_t p = memGpuPageAt(mem, desc_va);
     if (p == MEM_NONE) {
+      // [HUNT] t2c: the processor has a page there already, so its map is still queued behind this work
+      if (pc && g_xn_hunt_cpu_page && g_xn_hunt_cpu_page(mem, desc_va) != MEM_NONE) xnHuntCase(XN_HUNT_T2C, desc_va, nwords);
       memset(out, 0, (size_t)bytes);
       return 1;
     }
-    const uint8_t *base = (const uint8_t *)memPagePinRead(mem, p, (uint32_t)off, (uint32_t)bytes);
+    const uint8_t *base = pc ? nbPinGet(pc, p, (uint32_t)off, (uint32_t)bytes) : memPagePinRead(mem, p, (uint32_t)off, (uint32_t)bytes);
     if (!base) return 0;
     memcpy(out, base + off, (size_t)bytes);
-    memPageUnpin(mem, p);
+    if (!pc) memPageUnpin(mem, p);
     return 1;
   }
   for (uint32_t k = 0; k < nwords; k++) {
@@ -148,10 +115,10 @@ static int readGuestDescWords(Mem *mem, uint64_t desc_va, uint32_t *out, uint32_
       out[k] = 0u;
       continue;
     }
-    const uint8_t *base = (const uint8_t *)memPagePinRead(mem, p, (uint32_t)(wa & (MEM_PAGE - 1ull)), 4u);
+    const uint8_t *base = pc ? nbPinGet(pc, p, (uint32_t)(wa & (MEM_PAGE - 1ull)), 4u) : memPagePinRead(mem, p, (uint32_t)(wa & (MEM_PAGE - 1ull)), 4u);
     if (!base) return 0;
     memcpy(&out[k], base + (wa & (MEM_PAGE - 1ull)), 4u);
-    memPageUnpin(mem, p);
+    if (!pc) memPageUnpin(mem, p);
   }
   return 1;
 }
@@ -859,7 +826,7 @@ ExecBindResult execNbResolveEx(const ExecNbCtx *ctx,
     uint32_t w[8] = {0};
     NativeSlot sl;
     NbSlotAux aux = { 0u, UINT32_MAX, 0u, 0u };
-    if (!readGuestDescWordsPc(&pc, desc_va, w, nwords)) goto fail;
+    if (!readGuestDescWords(pc.mem, &pc, desc_va, w, nwords)) goto fail;
     uint64_t raw_gpu = 0ull;
     if (cls == BIND_OP_BUFFER && raw_tail) {
       memcpy(raw_tail + (size_t)raw_idx * 4u, w, 16u);
@@ -904,16 +871,6 @@ fail:
   return EXEC_BIND_FALLBACK_LEGACY;
 }
 
-ExecBindResult execNbResolve(const ExecNbCtx *ctx,
-                             const ExecBind *b,
-                             const ExecStageData *sd,
-                             const ExecStream *s,
-                             const ExecBindSlot *slots,
-                             uint32_t nslots,
-                             uint64_t *out_root_gpu,
-                             VariantProof *out_facts) {
-  return execNbResolveEx(ctx, b, sd, s, slots, nslots, out_root_gpu, NULL, out_facts);
-}
 
 // ---- Facts for shaders that run our own Metal text ----
 __asm__(".section __TEXT,__const\n.globl _xn_text_facts_beg\n_xn_text_facts_beg:\n.incbin \"src/gfx/text_facts.tsv\"\n"
@@ -1049,7 +1006,7 @@ int execNbReadDescsChecked(Mem *mem, const ExecNbDirtyTracker *dt, uint64_t ende
         else if (dirtyOverlaps(t, ended, va[i], bytes)) { ok = refused(t, ended, va[i], bytes); break; }
       }
     }
-    ok = readGuestDescWordsPc(&pc, va[i], out[i], nw[i]);
+    ok = readGuestDescWords(pc.mem, &pc, va[i], out[i], nw[i]);
   }
   nbPinRelease(&pc);
   return ok;
@@ -1060,7 +1017,7 @@ int execNbReadDescChecked(Mem *mem, const ExecNbDirtyTracker *dt, uint64_t ended
   if (!mem || !out || !n || n > 8u) return 0;
   if (dt && dt->overflow_ticket > ended) return refused(dt, ended, 0, 0);
   if (dt && dt->count > 0u && va >= 0x1000ull && dirtyOverlaps(dt, ended, va, (uint64_t)n * 4ull)) return refused(dt, ended, va, (uint64_t)n * 4ull);
-  return readGuestDescWords(mem, va, out, n);
+  return readGuestDescWords(mem, NULL, va, out, n);
 }
 
 uint32_t execNbReadGuestCb(const ExecNbCtx *ctx,

@@ -41,12 +41,10 @@ typedef enum {
 typedef enum {
   DX_FN_THREAD_ID = 0,         // dx.op.threadId.i32(i32, i32) -> i32
   DX_FN_GROUP_ID,              // dx.op.groupId.i32(i32, i32) -> i32
-  DX_FN_TID_IN_GROUP,          // dx.op.threadIdInGroup.i32(i32, i32) -> i32
   DX_FN_FLAT_TID_IN_GROUP,     // dx.op.flattenedThreadIdInGroup.i32(i32) -> i32
   DX_FN_CREATE_HANDLE_HEAP,    // dx.op.createHandleFromHeap(i32, i32, i1, i1) -> Handle
   DX_FN_CREATE_HANDLE_BINDING, // dx.op.createHandleFromBinding(i32, ResBind, i32, i1) -> Handle
   DX_FN_ANNOTATE_HANDLE,       // dx.op.annotateHandle(i32, Handle, ResProps) -> Handle
-  DX_FN_CB_LOAD_F32,           // dx.op.cbufferLoadLegacy.f32(i32, Handle, i32) -> CBufRet.f32
   DX_FN_CB_LOAD_I32,           // dx.op.cbufferLoadLegacy.i32(i32, Handle, i32) -> CBufRet.i32
   DX_FN_TEX_LOAD_F32,          // dx.op.textureLoad.f32(i32, Handle, i32, i32, i32, i32, i32, i32, i32) -> ResRet.f32
   DX_FN_TEX_LOAD_I32,          // dx.op.textureLoad.i32(...) -> ResRet.i32
@@ -63,13 +61,8 @@ typedef enum {
   DX_FN_RAW_BUF_STORE_I32,     // dx.op.rawBufferStore.i32(i32, Handle, i32, i32, i32, i32, i32, i32, i8, i32) -> void
   DX_FN_RAW_BUF_STORE_I16,     // dx.op.rawBufferStore.i16(i32, Handle, i32, i32, i16, i16, i16, i16, i8, i32) -> void
   DX_FN_RAW_BUF_STORE_I8,      // dx.op.rawBufferStore.i8(i32, Handle, i32, i32, i8, i8, i8, i8, i8, i32) -> void
-  DX_FN_BUF_LOAD_F32,          // dx.op.bufferLoad.f32(i32, Handle, i32, i32) -> ResRet.f32
-  DX_FN_BUF_LOAD_I32,          // dx.op.bufferLoad.i32(i32, Handle, i32, i32) -> ResRet.i32
-  DX_FN_BUF_STORE_F32,         // dx.op.bufferStore.f32(i32, Handle, i32, i32, f32, f32, f32, f32, i8) -> void
-  DX_FN_BUF_STORE_I32,         // dx.op.bufferStore.i32(i32, Handle, i32, i32, i32, i32, i32, i32, i8) -> void
   DX_FN_UNARY_F32,             // dx.op.unary.f32(i32, f32) -> f32
   DX_FN_UNARY_F16,             // dx.op.unary.f16(i32, half) -> half
-  DX_FN_IS_SPECIAL_F32,        // dx.op.isSpecialFloat.f32(i32, f32) -> i1
   DX_FN_UNARY_BITS_I32,        // dx.op.unaryBits.i32(i32, i32) -> i32
   DX_FN_BINARY_F32,            // dx.op.binary.f32(i32, f32, f32) -> f32
   DX_FN_BINARY_I32,            // dx.op.binary.i32(i32, i32, i32) -> i32
@@ -79,11 +72,9 @@ typedef enum {
   DX_FN_F16_TO_F32,            // dx.op.legacyF16ToF32(i32, i32) -> f32
   DX_FN_WAVE_LANE_IDX,         // dx.op.waveGetLaneIndex(i32) -> i32
   DX_FN_WAVE_ANY_TRUE,         // dx.op.waveActiveAnyTrue(i32, i1) -> i1
-  DX_FN_WAVE_ALL_TRUE,         // dx.op.waveActiveAllTrue(i32, i1) -> i1
   DX_FN_WAVE_BALLOT,           // dx.op.waveActiveBallot(i32, i1) -> <4 x i32>
   DX_FN_WAVE_READ_LANE_I32,    // dx.op.waveReadLaneAt.i32(i32, i32, i32) -> i32
   DX_FN_WAVE_READ_FIRST_I32,   // dx.op.waveReadLaneFirst.i32(i32, i32) -> i32
-  DX_FN_WAVE_PREFIX_CNT,       // dx.op.wavePrefixBitCount(i32, i1) -> i32
   DX_FN_WAVE_ACTIVE_OP_I32,    // dx.op.waveActiveOp.i32(i32, i32, i8, i8) -> i32
   DX_FN_WAVE_ACTIVE_OP_F32,    // dx.op.waveActiveOp.f32(i32, f32, i8, i8) -> f32
   DX_FN_WAVE_ACTIVE_BIT_I32,   // dx.op.waveActiveBit.i32(i32, i32, i8) -> i32
@@ -108,7 +99,6 @@ typedef enum {
   DX_FN_SET_MESH_OUTPUT_COUNTS,
   DX_FN_EMIT_INDICES,
   DX_FN_STORE_VERTEX_F32,
-  DX_FN_STORE_VERTEX_I32,
   DX_FN_STORE_VERTEX_F16,
   DX_FN_STORE_OUTPUT_F16,
   // Inline triangle queries. The backend must independently validate the
@@ -122,10 +112,9 @@ typedef enum {
   DX_FN_RQ_FLOAT,
   DX_FN_RQ_VECTOR,
   DX_FN_RQ_MATRIX,
-  // R86-26: 64-bit typed-texture atomic (RWTexture2D<uint64_t>, result unused; MSC 4.0.4 lowers it to
-  // air.atomic_{max,min}_explicit_texture_2d.u.v4i64). Appended last so no other declaration order changes.
+  // The converter supports 64-bit texture atomics when the shader ignores the result.
   DX_FN_ATOMIC_BINOP_I64,      // dx.op.atomicBinOp.i64(i32, Handle, i32, i32, i32, i32, i64) -> i64
-  // R86-69B: native binary16 (half) DXIL math intrinsics (appended last so OFF-toggle decl order never changes).
+  // Keep the half precision intrinsics last to preserve declaration order.
   DX_FN_BINARY_F16,            // dx.op.binary.f16(i32, half, half) -> half
   DX_FN_TERTIARY_F16,          // dx.op.tertiary.f16(i32, half, half, half) -> half
   DX_FN_COUNT
@@ -179,7 +168,7 @@ enum {
   DX_SFI_BARYCENTRICS       = 1ull << 17,
   DX_SFI_NATIVE_16BIT       = 1ull << 18,
   DX_SFI_RAYTRACING_1_1     = 1ull << 20,
-  DX_SFI_ATOMIC_INT64_TYPED = 1ull << 22, // AtomicInt64OnTypedResource (R86-26)
+  DX_SFI_ATOMIC_INT64_TYPED = 1ull << 22, // The shader uses 64-bit atomics on typed resources.
   DX_SFI_RES_HEAP_INDEXING  = 1ull << 25,
   DX_SFI_SAMP_HEAP_INDEXING = 1ull << 26,
 };
@@ -254,7 +243,7 @@ DxVal dxilBinop(DxilMod *m, DxType ty, uint32_t op, DxVal a, DxVal b, uint32_t f
 DxVal dxilCast(DxilMod *m, DxType dst_ty, uint32_t cast_op, DxVal a);
 DxVal dxilCmp(DxilMod *m, uint32_t pred, DxVal a, DxVal b);
 DxVal dxilSelect(DxilMod *m, DxType ty, DxVal cond, DxVal tv, DxVal fv);
-extern _Thread_local uint32_t g_dxil_diag_nsel;   // R86-61 diagnostics: selects requested via dxilSelect
+extern _Thread_local uint32_t g_dxil_diag_nsel;   // Count selects requested through dxilSelect.
 DxVal dxilPhi(DxilMod *m, DxType ty);
 void  dxilPhiAdd(DxilMod *m, DxVal phi, DxVal val, uint32_t pred_bb);
 DxVal dxilExtract(DxilMod *m, DxType elem_ty, DxVal agg, uint32_t idx);
@@ -277,8 +266,7 @@ int dxilAskOnce(DxilMod *m, const DxAsk *ask, uint32_t n, uint32_t base, uint32_
 int dxilCountRetiredWaves(DxilMod *m, uint32_t start, uint32_t waves, uint32_t base);
 uint32_t dxilBlocks(const DxilMod *m);
 
-// R86-47b / R86-69B: exact per-basic-block value numbering + optional pack16 & FMF algebraic folds (see dxil_bc.c).
-// Run once, after all emission and CFG transforms, right before dxilSerialize. Returns 0 on success.
+// Run local value numbering and optional arithmetic simplifications after control flow is final and before serialization.
 enum {
   DXIL_CSE_PACK16   = 1u << 0, // 16-bit pack/unpack/trunc/bitcast algebraic folding (XNATIVE_GPUC_NATIVE_F16=1)
   DXIL_CSE_FMF_FOLD = 1u << 1, // FMF NoSignedZeros commutativity + safe algebraic/idempotent folds (XNATIVE_GPUC_DXIL_FMF=1)

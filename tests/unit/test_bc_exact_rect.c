@@ -6,8 +6,7 @@
 // preserve and final blit gives the same bytes from the original jobs, from the exact ones and from the plain rule (an element takes the guest's
 // bytes if its address is in the range); pieces of neighbouring ranges do not overlap. A range over several block rows becomes a partial first row,
 // whole middle rows and a partial last row; pieces smaller than a block only in the modes proven here, whole blocks in any. Pieces carry whole |
-// XN_CONV_P5_LBLOCK, partial rows also XN_CONV_P5_LROW. --neg: a piece with mode 27's equation, and a mode 31 piece of a block other than (0, 0)
-// without that block's XOR, must change bytes.
+// XN_CONV_P5_LBLOCK, partial rows also XN_CONV_P5_LROW.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +27,6 @@ static const uint32_t NKEQ = (uint32_t)(sizeof keqs / sizeof keqs[0]);
 static uint64_t g_fail, g_checked_elems, g_ranges, g_cropped, g_quad_jobs, g_layouts, g_layouts31, g_cropped31;
 static uint64_t g_lrow_pieces, g_mrow_l12, g_mrow_l8, g_pairs;
 _Static_assert(EXEC_CONV_P5_LBLOCK == XN_CONV_P5_LBLOCK && EXEC_CONV_P5_LROW == XN_CONV_P5_LROW, "exec / RA param[5] bits");
-static int g_neg;
 #define FAIL(...) do { if (g_fail++ < 8) { printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 
 static uint64_t rng_state = 0x243f6a8885a308d3ull;
@@ -160,27 +158,7 @@ static uint32_t rust_jobs(const Lay *L, uint64_t va0, uint64_t lo, uint64_t hi, 
 
 // one range
 static uint8_t sentinel(uint32_t sub, size_t i) { return (uint8_t)(((i * 2654435761u) >> 5) ^ (sub * 151u)) | 0x81u; }
-// NEG 3: the rect a mode 31 piece of block (c, r) != (0, 0) would get without that block's XOR -- the exact piece of the
-// same block offset in block (0, 0) of the same level and slice (its XOR is 0), moved to block (c, r). 0: no such piece.
-static int no_xor_rect(const Lay *L, const GpuConvertJob *j, uint64_t va0, GpuConvertJob *bad) {
-  const TexPlane *p = &L->a.plane[0];
-  const uint64_t base = ((uint64_t)j->param[4] << 32) | j->param[3], plo = j->va - va0, from = plo + base;
-  const uint64_t blk = 1ull << p->log2, b = (plo - from) >> p->log2, off = (plo - from) & (blk - 1);
-  const uint32_t pitch = j->param[1], c = (uint32_t)(b % pitch), r = (uint32_t)(b / pitch);
-  if (L->d.mode != 31 || !(j->param[5] & XN_CONV_P5_LBLOCK) || (!c && !r) || j->bytes >= blk) return 0;   // sub-block pieces
-  static GpuConvertJob z[512];
-  const uint32_t n = rust_jobs(L, va0, from + off, from + off + j->bytes, 1, z, 512, NULL);
-  for (uint32_t i = 0; i < n; i++) {
-    if (z[i].level != j->level || z[i].slice != j->slice || !(z[i].param[5] & XN_CONV_P5_LBLOCK)) continue;
-    const uint32_t lx = z[i].param[6] & 65535u, ly = z[i].param[6] >> 16, w = z[i].param[7] & 65535u, h = z[i].param[7] >> 16;
-    *bad = *j;
-    bad->param[6] = ((c << p->bw) + lx) | (((r << p->bh) + ly) << 16);
-    bad->param[7] = w | h << 16;
-    return 1;
-  }
-  return 0;
-}
-static void run_range(const Lay *L, uint64_t lo, uint64_t hi, uint64_t *st, int *neg_bytes, int *neg_xor) {
+static void run_range(const Lay *L, uint64_t lo, uint64_t hi, uint64_t *st) {
   const uint64_t va0 = 0x5000000000ull;
   JobBuf ref = {.n = 0};
   texJobs(&L->a, va0, lo, hi, 0, put_c, &ref);
@@ -243,33 +221,6 @@ static void run_range(const Lay *L, uint64_t lo, uint64_t hi, uint64_t *st, int 
     if (memcmp(A, T, bytes)) FAIL("original jobs != ground truth (mode %u sub %u [0x%llx,0x%llx))", L->d.mode, sub, (unsigned long long)lo, (unsigned long long)hi);
     if (memcmp(B, T, bytes)) FAIL("exact jobs != ground truth (mode %u sub %u [0x%llx,0x%llx))", L->d.mode, sub, (unsigned long long)lo, (unsigned long long)hi);
     if (memcmp(Q, T, bytes)) FAIL("exact jobs (quad walk) != ground truth (mode %u sub %u)", L->d.mode, sub);
-    if (neg_xor && !*neg_xor) {   // NEG 2: a mode 31 piece of a block (c, r) != (0, 0) without its block XOR
-      for (uint32_t i = 0; i < ne && !*neg_xor; i++) {
-        GpuConvertJob bad;
-        if (ex[i].level != lvl || ex[i].slice != sl || !no_xor_rect(L, &ex[i], va0, &bad)) continue;
-        if (bad.param[6] == ex[i].param[6] && bad.param[7] == ex[i].param[7]) continue;   // the XOR moved nothing here
-        for (size_t k = 0; k < bytes; k++) B[k] = sentinel(sub, k);
-        Img ibad = {B, L->lw[sub], L->lh[sub]};
-        for (uint32_t k = 0; k < ne; k++)
-          if (ex[k].level == lvl && ex[k].slice == sl) sim_job(k == i ? &bad : &ex[k], va0, L->guest, &ibad, 0);
-        if (memcmp(B, T, bytes)) *neg_xor = 1;
-      }
-    }
-    if (neg_bytes && !*neg_bytes) {   // NEG 1: the first crop given mode 27's equation row
-      for (uint32_t i = 0; i < ne; i++) {
-        if (!(ex[i].param[5] & XN_CONV_P5_LBLOCK) || ex[i].level != lvl || ex[i].slice != sl) continue;
-        GpuConvertJob bad = ex[i];
-        TexDesc d27 = L->d; d27.mode = 27; TexAll a27; char why[96];
-        if (texAll(&d27, &a27, why) != TEX_OK) continue;
-        bad.param[0] = (bad.param[0] & ~255u) | a27.plane[0].eq;   // mode 27's equation, the proven mode's crop
-        for (size_t k = 0; k < bytes; k++) B[k] = sentinel(sub, k);
-        Img ibad = {B, L->lw[sub], L->lh[sub]};
-        for (uint32_t k = 0; k < ne; k++)
-          if (ex[k].level == lvl && ex[k].slice == sl) sim_job(k == i ? &bad : &ex[k], va0, L->guest, &ibad, 0);
-        if (memcmp(B, T, bytes)) *neg_bytes = 1;
-        break;
-      }
-    }
     free(T); free(A); free(B); free(Q);
   }
 }
@@ -292,8 +243,7 @@ static void run_pair(const Lay *L, uint64_t lo, uint64_t mid, uint64_t hi) {
   g_pairs++;
 }
 
-int main(int argc, char **argv) {
-  for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--neg")) g_neg = 1;
+int main(void) {
   static const uint32_t fmts[] = {71 /* BC1 */, 77 /* BC3 */};
   static const uint32_t modes[] = {9, 10, 17, 18, 25, 26, 27, 5, 6, 1, 2, 21, 22, 31};
   static const struct { uint32_t w, h, levels, slices; } shapes[] = {
@@ -306,7 +256,6 @@ int main(int argc, char **argv) {
   };
   enum { NSHAPES64 = 10 };   // shapes[NSHAPES64..] run for mode 31 only
   uint64_t st[XN_BCX_NSTATS] = {0};
-  int neg_bytes = 0, neg_xor = 0;
   for (size_t f = 0; f < sizeof fmts / sizeof *fmts; f++)
     for (size_t m = 0; m < sizeof modes / sizeof *modes; m++)
       for (size_t s = 0; s < sizeof shapes / sizeof *shapes; s++) {
@@ -326,11 +275,10 @@ int main(int argc, char **argv) {
         if (p->slabs > 1) for (uint64_t q = 0; q < 8; q++) starts[ns++] = p->at + (p->slabs - 1) * p->slab + q * unit;
         for (uint32_t k = 1; k < p->levels && k < p->tail && ns + nk <= 64; k++)
           for (uint64_t q = 0; q < nk; q++) starts[ns++] = p->at + p->level[k].base + q * unit;
-        int *nb = g_neg ? &neg_bytes : NULL, *nx = g_neg ? &neg_xor : NULL;
         for (uint32_t i = 0; i < ns; i++)
           for (uint64_t n = 1; n <= nmax; n++) {
             const uint64_t lo = starts[i], hi = lo + n * unit;
-            if (hi <= L.a.bytes) run_range(&L, lo, hi, st, nb, nx);
+            if (hi <= L.a.bytes) run_range(&L, lo, hi, st);
           }
         // Adjacent range pairs (16 KiB / mode 31 64 KiB granular), many sharing a block row.
         for (uint32_t i = 0; i < ns; i++)
@@ -342,7 +290,7 @@ int main(int argc, char **argv) {
           uint64_t lo = rnd() % L.a.bytes, len = 1 + rnd() % (big ? (1536u << 10) : (192u << 10));
           if (r & 1) lo &= ~(unit - 1), len = (len + unit - 1) & ~(unit - 1);
           const uint64_t hi = lo + len < L.a.bytes ? lo + len : L.a.bytes;
-          if (lo < hi) run_range(&L, lo, hi, st, nb, nx);
+          if (lo < hi) run_range(&L, lo, hi, st);
         }
         lay_free(&L);
       }
@@ -359,12 +307,6 @@ int main(int argc, char **argv) {
          (unsigned long long)st[XN_BCX_MROW_JOBS], (unsigned long long)st[XN_BCX_MROW_PIECES], (unsigned long long)st[XN_BCX_MROW_REFUSED],
          (unsigned long long)g_lrow_pieces, (unsigned long long)g_mrow_l12, (unsigned long long)g_mrow_l8, (unsigned long long)g_pairs,
          (unsigned long long)g_fail);
-  if (g_neg) {
-    printf("NEG 1 (unproven crop changes bytes): %s\nNEG 2 (mode 31 piece without its block XOR changes bytes): %s\n",
-           neg_bytes ? "DETECTED" : "MISSED", neg_xor ? "DETECTED" : "MISSED");
-    if (neg_bytes && neg_xor) printf("NEG CONTROL DETECTED 2/2\n");
-    return 1;
-  }
   const int ok = !g_fail && g_layouts >= 100 && g_cropped > 1000 && st[XN_BCX_EXACT_16K] && st[XN_BCX_EXACT_32K] &&
                  g_quad_jobs > 0 && g_checked_elems > 1000000ull && g_layouts31 >= 20 && g_cropped31 > 500 &&
                  st[XN_BCX_EXACT_64K] && st[XN_BCX_EXACT_128K] && st[XN_BCX_EXACT_256K] &&

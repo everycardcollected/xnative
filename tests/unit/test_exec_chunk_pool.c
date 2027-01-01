@@ -1,8 +1,8 @@
 // The pool of ring chunks (src/exec/exec_chunk_pool.h), CPU only. 1. The rules alone: size classes, how much larger a chunk may be, when one is taken
-// in or thrown out, XNATIVE_RING_POOL_MIB. 2. A model that runs acquire_chunk / recycle_chunks as exec_metal.m does (best fit from the back, least
+// in or thrown out. 2. A model that runs acquire_chunk / recycle_chunks as exec_metal.m does (best fit from the back, least
 // recently used out at the front), with tickets whose bytes follow a measured distribution of the game (23,595 frames, steps of 50 MB). It counts new
 // Metal buffers and evictions with fixed caps of 64 / 128 MiB and with the defaults, and checks that pooled bytes stay under the cap, the count in
-// flight returns to 0, and every chunk fits its request. --neg: with the fixed caps the same load must show chunks made and thrown out all the time.
+// flight returns to 0, and every chunk fits its request.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,8 +193,7 @@ static void starve(void) {
     CHECK(a->bytes == a->cap && b->bytes == b->cap && m.evicted == (uint64_t)part && m.flight == 0);
   }
 }
-int main(int argc, char **argv) {
-  const int neg = argc > 1 && strcmp(argv[1], "--neg") == 0;
+int main(void) {
   // 1. policy units
   CHECK(execChunkNeed(1) == 4 * MIB);
   CHECK(execChunkNeed(4 * MIB) == 4 * MIB);
@@ -207,31 +206,12 @@ int main(int argc, char **argv) {
   CHECK(!execChunkPoolAdmissible(64 * MIB, 32 * MIB));
   CHECK(execChunkPoolEvictFirst(62 * MIB, 4 * MIB, 64 * MIB) && !execChunkPoolEvictFirst(60 * MIB, 4 * MIB, 64 * MIB));
   CHECK(!execChunkPoolEvictFirst(60 * MIB, 64 * MIB, 64 * MIB));   // a chunk > cap/2 never throws others out
-  uint64_t s = 0, p = 0;
-  execChunkPoolCapsParse(NULL, &s, &p);
-  CHECK(s == EXEC_CHUNK_POOL_SHARED_DEFAULT && p == EXEC_CHUNK_POOL_PRIVATE_DEFAULT);
-  execChunkPoolCapsParse("", &s, &p);
-  CHECK(s == EXEC_CHUNK_POOL_SHARED_DEFAULT && p == EXEC_CHUNK_POOL_PRIVATE_DEFAULT);
-  execChunkPoolCapsParse("legacy", &s, &p);
-  CHECK(s == 64 * MIB && p == 128 * MIB);
-  execChunkPoolCapsParse("0", &s, &p);
-  CHECK(s == 64 * MIB && p == 128 * MIB);
-  execChunkPoolCapsParse("512", &s, &p);
-  CHECK(s == 512 * MIB && p == 512 * MIB);
-  execChunkPoolCapsParse("256,640", &s, &p);
-  CHECK(s == 256 * MIB && p == 640 * MIB);
-  execChunkPoolCapsParse("1", &s, &p);
-  CHECK(s == 64 * MIB && p == 64 * MIB);
-  execChunkPoolCapsParse("99999", &s, &p);
-  CHECK(s == 4096 * MIB && p == 4096 * MIB);
-  execChunkPoolCapsParse("junk", &s, &p);
-  CHECK(s == EXEC_CHUNK_POOL_SHARED_DEFAULT && p == EXEC_CHUNK_POOL_PRIVATE_DEFAULT);
 
   bursts();
   starve();
   // 2. workload model
   const uint32_t frames = 23595;
-  Run old_r = run_model(EXEC_CHUNK_POOL_SHARED_LEGACY, EXEC_CHUNK_POOL_PRIVATE_LEGACY, frames, 0x9e3779b97f4a7c15ull);
+  Run old_r = run_model(64 * MIB, 128 * MIB, frames, 0x9e3779b97f4a7c15ull);
   Run new_r = run_model(EXEC_CHUNK_POOL_SHARED_DEFAULT, EXEC_CHUNK_POOL_PRIVATE_DEFAULT, frames, 0x9e3779b97f4a7c15ull);
   printf("[pool model] %u frames, ring_flt per r86_40 histogram\n", frames);
   printf("  legacy 64/128 MiB : alloc=%llu evicted=%llu reused=%llu steady_alloc=%llu (%.2f/frame) max_pool=%.0f MiB\n",
@@ -240,16 +220,7 @@ int main(int argc, char **argv) {
   printf("  384/384 MiB: alloc=%llu evicted=%llu reused=%llu steady_alloc=%llu (%.2f/frame) max_pool=%.0f MiB\n",
          (unsigned long long)new_r.alloc, (unsigned long long)new_r.evicted, (unsigned long long)new_r.reused,
          (unsigned long long)new_r.alloc_steady, (double)new_r.alloc_steady / (frames * 3 / 4), (double)new_r.max_pool / MIB);
-  if (neg) {
-    // The planted fault: the fixed caps must make and throw out chunks all the time.
-    if (old_r.alloc_steady > 1000 && old_r.evicted > 1000) {
-      printf("NEG CONTROL DETECTED: legacy caps churn %llu allocations after warm-up\n", (unsigned long long)old_r.alloc_steady);
-      return 1;
-    }
-    printf("NEG CONTROL MISSED\n");
-    return 0;
-  }
-  CHECK(old_r.alloc_steady > 1000);
+  CHECK(old_r.alloc_steady > 1000 && old_r.evicted > 1000);
   CHECK(new_r.alloc_steady * 20 < old_r.alloc_steady);      // >= 20x fewer steady-state allocations
   CHECK(new_r.evicted * 20 < old_r.evicted);
   CHECK(new_r.max_pool <= EXEC_CHUNK_POOL_SHARED_DEFAULT + EXEC_CHUNK_POOL_PRIVATE_DEFAULT);

@@ -357,7 +357,7 @@ done:
   return rc;
 }
 
-FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, FssmBindMap *map) {
+FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, GfxBindMap *map) {
   if (!r || !map) return FSSM_ERR_BAD_ARG;
   memset(map, 0, sizeof *map);
 
@@ -377,42 +377,42 @@ FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, FssmB
     switch (p->root_type) {
       case FSSM_RT_CONSTANTS:
         for (uint32_t c = 0; c < p->sgprs; c++) {
-          map->w[(uint32_t)p->user_data + c] = (FssmBindWord){
-            .src   = FSSM_GFX_SRC_CONST,
+          map->w[(uint32_t)p->user_data + c] = (GfxBindWord){
+            .src   = GFX_SRC_CONST,
             .param = p->slot,
             .index = (uint16_t)c
           };
         }
         break;
       case FSSM_RT_ROOT_DESC:
-        map->w[(uint32_t)p->user_data] = (FssmBindWord){
-          .src   = FSSM_GFX_SRC_VA_LO,
+        map->w[(uint32_t)p->user_data] = (GfxBindWord){
+          .src   = GFX_SRC_VA_LO,
           .param = p->slot,
           .index = 0u
         };
-        map->w[(uint32_t)p->user_data + 1u] = (FssmBindWord){
-          .src   = FSSM_GFX_SRC_VA_HI,
+        map->w[(uint32_t)p->user_data + 1u] = (GfxBindWord){
+          .src   = GFX_SRC_VA_HI,
           .param = p->slot,
           .index = 0u
         };
         break;
       case FSSM_RT_DESC_TABLE:
-        map->w[(uint32_t)p->user_data] = (FssmBindWord){
-          .src   = FSSM_GFX_SRC_TABLE,
+        map->w[(uint32_t)p->user_data] = (GfxBindWord){
+          .src   = GFX_SRC_TABLE,
           .param = p->slot,
           .index = 0u
         };
         break;
       case FSSM_RT_VIEW_HEAP:
-        map->w[(uint32_t)p->user_data] = (FssmBindWord){
-          .src   = FSSM_GFX_SRC_VIEW_HI,
+        map->w[(uint32_t)p->user_data] = (GfxBindWord){
+          .src   = GFX_SRC_VIEW_LO,
           .param = 0u,
           .index = 0u
         };
         break;
       case FSSM_RT_SAMPLER_HEAP:
-        map->w[(uint32_t)p->user_data] = (FssmBindWord){
-          .src   = FSSM_GFX_SRC_SAMPLER_HI,
+        map->w[(uint32_t)p->user_data] = (GfxBindWord){
+          .src   = GFX_SRC_SAMPLER_LO,
           .param = 0u,
           .index = 0u
         };
@@ -424,10 +424,10 @@ FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, FssmB
   if (r->stage == FSSM_STAGE_VERTEX && r->has_fetch_shader) {
     uint32_t fsg = (r->fetch_sgpr < 104u && (r->fetch_sgpr & 1u) == 0u) ? (uint32_t)r->fetch_sgpr : 4u;
     if (fsg + 1u < n &&
-        map->w[fsg].src == FSSM_GFX_SRC_ZERO &&
-        map->w[fsg + 1u].src == FSSM_GFX_SRC_ZERO) {
-      map->w[fsg]      = (FssmBindWord){ .src = FSSM_GFX_SRC_VB_LO, .param = 0u, .index = 0u };
-      map->w[fsg + 1u] = (FssmBindWord){ .src = FSSM_GFX_SRC_VB_HI, .param = 0u, .index = 0u };
+        map->w[fsg].src == GFX_SRC_ZERO &&
+        map->w[fsg + 1u].src == GFX_SRC_ZERO) {
+      map->w[fsg]      = (GfxBindWord){ .src = GFX_SRC_VB_LO, .param = 0u, .index = 0u };
+      map->w[fsg + 1u] = (GfxBindWord){ .src = GFX_SRC_VB_HI, .param = 0u, .index = 0u };
     }
   }
   return FSSM_OK;

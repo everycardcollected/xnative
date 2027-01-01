@@ -12,7 +12,10 @@ static inline uint64_t up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1
 static inline int pow2(uint64_t v) { return v && !(v & (v - 1)); }
 OsErr osRelocApply(const OsMemOps *, const OsModule *, OsDiag *); // the table has been scanned
 OsErr osGuestRead(const OsMemOps *, uint64_t va, void *, uint64_t bytes, OsDiag *);
+OsErr osGuestWriteSpan(const OsMemOps *, uint64_t va, const void *, uint64_t bytes, OsDiag *);
 OsErr osGuestWrite(const OsMemOps *, uint64_t va, const void *, uint64_t bytes, OsDiag *); // NULL source: zeros
+OsErr osTlsAssignSlots(OsSpace *, uint32_t limit, OsDiag *);
+OsErr osTlsRegion(OsSpace *, uint64_t bytes, uint64_t *at, int late, OsDiag *);
 int osExecutable(const OsImage *, uint32_t rva);
 int osNameEq(const char *a, const char *b);
 #endif

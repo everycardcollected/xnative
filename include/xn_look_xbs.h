@@ -9,9 +9,7 @@
 // How a place is made to answer Series S: its call (5 bytes, e8 and a distance) is rewritten to "mov eax, 1" (5 bytes, b8 01 00 00 00) before any of
 // the game's code is translated. That is the answer of the question for a Series S, and of the platform number too (1). Every other place keeps
 // calling the game's own function.
-// Before anything is rewritten the 98 bytes of +0x75140, the 30 of +0x501ad20, the 35 of +0x501acf0, the two ending strings and the call or jump at
-// every place of the table are compared with the bytes expected here; if one differs nothing is armed and the log says which. A value that cannot be
-// understood ends the start.
+// Before rewriting any call, check both functions and every call or jump in the table.
 #ifndef XN_LOOK_XBS_H
 #define XN_LOOK_XBS_H
 #include <stdbool.h>
@@ -19,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "xn_look_preset.h"
 
 enum {
   XN_XBS_ASK = 0x75140, XN_XBS_ASK_BYTES = 98,        // "is this a Series S"
@@ -122,12 +121,7 @@ __attribute__((unused)) static int xnXbsPlan(XnXbs *x, uint32_t graphics, char *
   return 0;
 }
 
-// The title's memory by RVA, as xn_title_patch.h has it: write must reach code pages. Both return false on failure.
-typedef struct {
-  void *ctx;
-  bool (*read)(void *ctx, uint32_t rva, void *dst, uint32_t n);
-  bool (*write)(void *ctx, uint32_t rva, const void *src, uint32_t n);
-} XnXbsIo;
+typedef XnPresetIo XnXbsIo;
 // The two functions and the call or jump at every row of the table. 0: all as expected; else the address of the first that differs.
 __attribute__((unused)) static uint32_t xnXbsCheck(const XnXbsIo *io) {
   static const char ask[] = XN_XBS_ASK_CODE, plat[] = XN_XBS_PLAT_CODE;

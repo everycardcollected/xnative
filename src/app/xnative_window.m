@@ -65,15 +65,12 @@ typedef struct { uint64_t ns, displayed, real; } XnHudSample;
 typedef struct {
   XnHudSample history[4];
   unsigned next;
-  uint64_t idle_since, burst_start;
   uint64_t compiles_seen, compile_until; // "Compiling" stays for a while: a compile can be shorter than the time between two samples
 } XnHudState;
 typedef struct {
   unsigned fps, real; // 0 = no sample (drawn as "–")
   double ms;          // unrounded guest frame time; 0 = no sample
   uint64_t frame;     // latest real guest frame number (matches play.log f=...)
-  uint64_t inflight;
-  double progress;
   uint64_t compiling; // real compiles, at least 1 while "Compiling" stays; 0: what is in flight is only loaded from the cache
 } XnHudReading;
 
@@ -82,7 +79,7 @@ static XnHudReading xnHudSample(XnHudState *s, uint64_t now, uint64_t displayed,
   if (!old.ns) old = s->history[0];
   s->history[s->next] = (XnHudSample){now, displayed, stats.real_frames};
   s->next = (s->next + 1) % 4;
-  XnHudReading r = {.frame = stats.real_frames, .inflight = stats.inflight};
+  XnHudReading r = {.frame = stats.real_frames};
   if (old.ns && now > old.ns && stats.real_frames >= old.real && displayed >= old.displayed) {
     double seconds = (now - old.ns) * 1e-9;
     uint64_t frames = stats.real_frames - old.real;
@@ -93,14 +90,6 @@ static XnHudReading xnHudSample(XnHudState *s, uint64_t now, uint64_t displayed,
   if (stats.compiling || stats.compiles_begun > s->compiles_seen) s->compile_until = now + 1500000000ull;
   s->compiles_seen = stats.compiles_begun;
   if (now < s->compile_until) r.compiling = stats.compiling ? stats.compiling : 1;
-  if (stats.inflight) {
-    s->idle_since = 0;
-    uint64_t done = stats.completed >= s->burst_start ? stats.completed - s->burst_start : 0;
-    r.progress = (double)done / (done + stats.inflight);
-  } else {
-    if (!s->idle_since) s->idle_since = now;
-    if (now - s->idle_since >= 1500000000ull) s->burst_start = stats.completed;
-  }
   return r;
 }
 

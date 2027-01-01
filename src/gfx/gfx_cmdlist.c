@@ -52,7 +52,7 @@ typedef struct GfxList {
   GfxPso *pso;
   Root root[2];                        // 0 graphics, 1 compute
   GfxDHeap *views, *samplers;
-  D3D12_VIEWPORT vp; D3D12_RECT sc; int has_vp, has_sc, raster_dirty;
+  D3D12_VIEWPORT vp; D3D12_RECT sc; int has_vp, has_sc;
   float blend[4], bounds[2]; uint32_t stencil, topo; uint16_t rate[2];
   D3D12_INDEX_BUFFER_VIEW ib; D3D12_VERTEX_BUFFER_VIEW vb[GFX_MAX_VB];
   uint64_t vb_table; GfxPso *vb_pso;
@@ -407,7 +407,7 @@ static void stateReset(GfxList *l, GfxPso *pso) {
   memset(l->root, 0, sizeof l->root);
   l->root[0].dirty = l->root[1].dirty = 1;
   l->views = l->samplers = NULL;
-  l->has_vp = l->has_sc = 0; l->raster_dirty = 1;
+  l->has_vp = l->has_sc = 0;
   for (int i = 0; i < 4; i++) l->blend[i] = 1;
   l->bounds[0] = 0; l->bounds[1] = 1; l->stencil = 0; l->topo = 0; l->rate[0] = l->rate[1] = 1;
   memset(&l->ib, 0, sizeof l->ib); memset(l->vb, 0, sizeof l->vb); l->vb_table = 0; l->vb_pso = NULL;
@@ -694,8 +694,8 @@ static void evalBindWords(GfxList *l, const GfxBindMap *m, const Root *r, uint32
       case GFX_SRC_CONST: w[i] = r->consts[b.param][b.index]; break;
       case GFX_SRC_VA_LO: case GFX_SRC_TABLE: w[i] = (uint32_t)r->va[b.param]; break;
       case GFX_SRC_VA_HI: w[i] = (uint32_t)(r->va[b.param] >> 32); break;
-      case GFX_SRC_VIEW_HI: w[i] = l->views ? (uint32_t)(l->views->va & 0xFFFFFFFFu) : 0; break;
-      case GFX_SRC_SAMPLER_HI: w[i] = l->samplers ? (uint32_t)(l->samplers->va & 0xFFFFFFFFu) : 0; break;
+      case GFX_SRC_VIEW_LO: w[i] = l->views ? (uint32_t)(l->views->va & 0xFFFFFFFFu) : 0; break;
+      case GFX_SRC_SAMPLER_LO: w[i] = l->samplers ? (uint32_t)(l->samplers->va & 0xFFFFFFFFu) : 0; break;
       case GFX_SRC_VB_LO: w[i] = (uint32_t)l->vb_table; break;
       case GFX_SRC_VB_HI: w[i] = (uint32_t)(l->vb_table >> 32); break;
       default: w[i] = 0;
@@ -931,20 +931,11 @@ static void queryDrawNote(GfxDevice *dev, const GfxPso *p, const ExecDraw *d, ui
 }
 uint32_t g_xn_mask_first = 1; // "set MASK_FIRST 0/1": gfx_pso.c buildMaskFirst; does something only with XNATIVE_MASK_FIRST=1
 uint32_t g_xn_full_masks;   // test only: "set FULL_MASKS 1" ignores the fade masks, every pixel is drawn; 2 only for shaders that write images (the ground)
-uint32_t g_xn_draw_list;   // control switch DRAW_LIST, measuring only: 1 = every draw recorded gets a [DRAW] line
-static void drawListLog(const GfxList *l, GfxPso *p, const ExecDraw *d, int mesh, const char *W) {
-  const uint64_t *h = p->lazy ? p->lazy->desc.guest_hash : NULL;
-  fprintf(stderr, "[DRAW] f3d=%llu %llx.%u %s vs=%016llx ps=%016llx nrt=%u rt0=%u dsv=%u dw=%u n=%u,%u,%u inst=%u ib=%llx first=%u base=%u\n", (unsigned long long)xnProf3dFrame(),
-          (unsigned long long)(uintptr_t)l, l->pass, mesh ? "mesh" : strstr(W, "Indirect") ? "ind" : "vert", h ? (unsigned long long)h[0] : 0ull, h ? (unsigned long long)h[1] : 0ull, p->nrt,
-          (unsigned)p->rtv[0], p->dsv, p->depth_write, d->count[0], d->count[1], d->count[2], d->instances, (unsigned long long)d->index_va, d->first, d->base_vertex);
-}
 static void draw(GfxList *l, ExecDraw d, int mesh, const char *W) {
   // Root bindings, vertex layout and raster state are identical. Only
   // the pipeline handle, reflection and submission pins use the variant.
   GfxPso *p = readyDraw(l, mesh, W);
   if (!p) return;
-  const uint32_t look = __atomic_load_n(&g_xn_draw_list, __ATOMIC_RELAXED);
-  if (__builtin_expect(look == 1u, 0)) drawListLog(l, p, &d, mesh, W);
   markConsumer(l);
   vertexTable(l, W);
   if (l->err != S_OK) return;
@@ -2604,7 +2595,7 @@ static BgPsoItem       g_bg_q[BG_PSO_CAP];
 static uint32_t        g_bg_head = 0, g_bg_tail = 0;
 static BgPsoItem       g_bg_urg_q[BG_PSO_CAP];
 static uint32_t        g_bg_urg_head = 0, g_bg_urg_tail = 0;
-static int             g_bg_started = 0, g_bg_stop = 0;
+static int             g_bg_started = 0;
 static pthread_t       g_bg_thr[BG_PSO_WORKERS];
 static GfxDevice      *g_bg_cur_dev[BG_PSO_WORKERS];
 
@@ -2614,7 +2605,7 @@ static BgPsoItem       g_bgg_q[BG_PSO_CAP];
 static uint32_t        g_bgg_head = 0, g_bgg_tail = 0;
 static BgPsoItem       g_bgg_urg_q[BG_PSO_CAP];
 static uint32_t        g_bgg_urg_head = 0, g_bgg_urg_tail = 0;
-static int             g_bgg_started = 0, g_bgg_stop = 0;
+static int             g_bgg_started = 0;
 static pthread_t       g_bgg_thr[BG_GFX_WORKERS];
 static GfxDevice      *g_bgg_cur_dev[BG_GFX_WORKERS];
 
@@ -2652,7 +2643,7 @@ static UtilityQueue g_pw_spare_q;
 enum { PW_SPECULATIVE = 1u << 16, PW_IDLE_CS = 1u << 17, BG_PW_IDLE_MIN_FRAME = 90 };
 _Static_assert(PW_IDLE_CS == GFX_PW_IDLE_CS_BIT, "gfx_queue.c reads the idle bit");
 static _Atomic int     g_pw_idle_woken = 0;
-static int             g_pw_started = 0, g_pw_stop = 0;
+static int             g_pw_started = 0;
 static pthread_t       g_pw_thr[BG_PW_WORKERS];
 static GfxDevice      *g_pw_cur_dev[BG_PW_WORKERS];
 static const GfxPso   *g_pw_cur_pso[BG_PW_WORKERS];
@@ -2811,15 +2802,13 @@ static inline void demandDone(uint32_t n) {
 // helpers of the cap (see g_bg_normal_active)
 static uint32_t bgNormalMax(void) { return atomic_load_explicit(&g_bg_normal_max, memory_order_relaxed); }
 static inline int bgNormalLegacy(void) { return bgNormalMax() >= BG_NORMAL_MAX_LEGACY; }
-// A general worker about to pop a non-urgent item, under its pool mutex. 1: took a counted slot (bgNormalRelease
-// after the job); 0: uncapped (nothing to release); -1: at the cap (the caller waits on its pool condvar; a
-// release broadcasts it). `force` (pool stopping) takes a slot past the cap so a draining pool never parks.
-static int bgNormalTryAcquire(int force) {
+// A normal job takes a slot unless the pool is uncapped (0) or full (-1).
+static int bgNormalTryAcquire(void) {
   if (bgNormalLegacy()) return 0;
   const uint32_t max = bgNormalMax();
   uint32_t c = atomic_load_explicit(&g_bg_normal_active, memory_order_relaxed);
   do {
-    if (c >= max && !force) return -1;
+    if (c >= max) return -1;
   } while (!atomic_compare_exchange_weak_explicit(&g_bg_normal_active, &c, c + 1u, memory_order_acq_rel,
                                                   memory_order_relaxed));
   return 1;
@@ -2888,15 +2877,14 @@ static void *bgPwWorker(void *arg) {
       if (wid == BG_PW_SPARE) {
         q = &g_pw_spare_q;
         if (q->head != q->tail) break;
-        if (g_pw_stop) { pthread_mutex_unlock(&g_pw_mu); return NULL; }
         pthread_cond_wait(&g_pw_cv, &g_pw_mu);
         continue;
       }
       q = &g_pw_live_q;
       if (q->head != q->tail) break;
       q = &g_pw_prewarm_q;
-      if (q->head != q->tail && (g_pw_stop || (wid < BG_PW_GENERAL &&
-          !atomic_load_explicit(&g_demand_active, memory_order_acquire)))) break;
+      if (q->head != q->tail && wid < BG_PW_GENERAL &&
+          !atomic_load_explicit(&g_demand_active, memory_order_acquire)) break;
       q = &g_pw_idle_cs_q;
       // A strict head item does not yield to active demand (g_pw_strict_n: cheap pre-check).
       if (q->head != q->tail && !atomic_load_explicit(&g_pw_idle_halt, memory_order_acquire)) {
@@ -2907,10 +2895,9 @@ static void *bgPwWorker(void *arg) {
                                                  GFX_R8668B_LEGACY_STRICT_PAUSE))
             ? atomic_load_explicit(&g_pw_idle_mem_strict_pause, memory_order_acquire)
             : atomic_load_explicit(&g_pw_idle_mem_pause, memory_order_acquire);
-        if (g_pw_stop || (wid < BG_PW_IDLE_WORKERS && xnProf3dFrame() >= BG_PW_IDLE_MIN_FRAME && !mem_paused &&
-            (!atomic_load_explicit(&g_demand_active, memory_order_acquire) || strict_head))) break;
+        if (wid < BG_PW_IDLE_WORKERS && xnProf3dFrame() >= BG_PW_IDLE_MIN_FRAME && !mem_paused &&
+            (!atomic_load_explicit(&g_demand_active, memory_order_acquire) || strict_head)) break;
       }
-      if (g_pw_stop) { pthread_mutex_unlock(&g_pw_mu); return NULL; }
       if (g_pw_class_dev && wid < BG_PW_GENERAL && !atomic_load_explicit(&g_demand_active, memory_order_acquire) &&
           !atomic_load_explicit(&g_pw_idle_halt, memory_order_acquire) &&
           !atomic_load_explicit(&g_pw_test_pause, memory_order_acquire)) { q = NULL; break; }
@@ -2938,7 +2925,7 @@ static void *bgPwWorker(void *arg) {
       pthread_mutex_unlock(&g_pw_mu);
       continue;
     }
-    if (atomic_load_explicit(&g_pw_test_pause, memory_order_acquire) && !g_pw_stop) {   // test hook only
+    if (atomic_load_explicit(&g_pw_test_pause, memory_order_acquire)) {   // test hook only
       pthread_cond_wait(&g_pw_cv, &g_pw_mu);
       pthread_mutex_unlock(&g_pw_mu);
       continue;
@@ -3035,7 +3022,6 @@ static void *bgPwWorker(void *arg) {
     pthread_cond_broadcast(&g_pw_cv);
     pthread_mutex_unlock(&g_pw_mu);
   }
-  return NULL;
 }
 
 // Move a queued (pso, variant) item to the head of `q`, order of the rest kept. 1: moved. Under g_pw_mu.
@@ -3069,7 +3055,7 @@ static void pwStartLocked(void) {
 // time (the game has one); while another one stands here, the next finished build of `d` loads them.
 void gfxBgPsoClassWake(GfxDevice *d) {
   pthread_mutex_lock(&g_pw_mu);
-  if (!g_pw_class_dev && !g_pw_stop && !atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
+  if (!g_pw_class_dev && !atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
     pwStartLocked();
     if (g_pw_started) {
       gfxLifeAdd(&d->o);
@@ -3094,7 +3080,7 @@ static int utilityEnqueue(GfxDevice *dev, GfxPso *p, unsigned variant, int live,
   const int spare = (variant & VARIANT_LEGACY) != 0;
   UtilityQueue *q = spare ? &g_pw_spare_q : live ? &g_pw_live_q : &g_pw_prewarm_q;
   pthread_mutex_lock(&g_pw_mu);
-  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_pw_stop) goto done;
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) goto done;
   pending = atomic_load_explicit(&p->lazy->utility_pending, memory_order_acquire);
   if (pending & bit) {
     // A SetPipelineState or first draw can promote an existing hint. Move
@@ -3170,7 +3156,7 @@ static int pwIdleHandOff(GfxDevice *dev, GfxPso *p, int gfx, int boot, int stric
   const uint64_t key = pwIdleKey(p);
   int handed = 0;
   pthread_mutex_lock(&g_pw_mu);
-  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_pw_stop) {
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_pw_mu);
     return 0;
   }
@@ -3270,7 +3256,7 @@ int gfxBgPsoRectAlso(GfxDevice *dev, GfxPso *p) {
   if (atomic_load_explicit(&p->lazy->utility_pending, memory_order_acquire) & PW_RECT_ITEM) return 0;
   int handed = 0;
   pthread_mutex_lock(&g_pw_mu);
-  if (!atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) && !g_pw_stop &&
+  if (!atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) &&
       !(atomic_load_explicit(&p->lazy->utility_pending, memory_order_acquire) & PW_RECT_ITEM)) {
     pwStartLocked();
     const UtilityItem it = {dev, p, PW_RECT_ITEM};
@@ -3456,30 +3442,23 @@ static void *bgGfxWorker(void *arg) {
     pthread_mutex_lock(&g_bgg_mu);
     BgPsoItem it;
     int from_urg = 0;   // converter-lock class of this job (gfxPsoCompileScope)
-    int got = 0, slot = 0, capped = 0;   // slot 1 = holds a counted non-urgent slot
+    int slot = 0, capped = 0;   // slot 1 = holds a counted non-urgent slot
     for (;;) {
       if (g_bgg_urg_head != g_bgg_urg_tail) {
         it = g_bgg_urg_q[g_bgg_urg_head++ & BG_PSO_MASK];
         from_urg = 1;
-        got = 1;
         break;
       }
       if (!urgent_only && g_bgg_head != g_bgg_tail) {
-        slot = bgNormalTryAcquire(g_bgg_stop);
+        slot = bgNormalTryAcquire();
         if (slot >= 0) {
           it = g_bgg_q[g_bgg_head++ & BG_PSO_MASK];
-          got = 1;
           break;
         }
         if (!capped) atomic_fetch_add_explicit(&g_bg_normal_capped, 1, memory_order_relaxed);
         capped = 1;
       }
-      if (g_bgg_stop) break;
       pthread_cond_wait(&g_bgg_cv, &g_bgg_mu);
-    }
-    if (!got) {
-      pthread_mutex_unlock(&g_bgg_mu);
-      break;
     }
     int use_rect_slot = it.is_rect && !it.pso->rect;
     atomic_store_explicit(use_rect_slot ? &it.pso->bg_rect_compiling : &it.pso->bg_compiling, 1, memory_order_release);
@@ -3505,12 +3484,10 @@ static void *bgGfxWorker(void *arg) {
     if (qos_ov) (void)pthread_override_qos_class_end_np(qos_ov);
     if (slot > 0) bgNormalWakeOther(1);
   }
-  return NULL;
 }
 
 static void bgGfxStartLocked(void) {
   if (!g_bgg_started) {
-    g_bgg_stop = 0;
     for (int i = 0; i < BG_GFX_WORKERS; i++) pthread_create(&g_bgg_thr[i], NULL, bgGfxWorker, (void *)(uintptr_t)i);
     g_bgg_started = 1;
   }
@@ -3525,7 +3502,7 @@ static void bgGfxEnqueue(GfxDevice *dev, GfxPso *p, int is_rect) {
                                    : atomic_load_explicit(&p->lazy_pending, memory_order_acquire);
   if (!still_needed || atomic_load_explicit(qflag, memory_order_acquire)) return;
   pthread_mutex_lock(&g_bgg_mu);
-  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_bgg_stop) {
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_bgg_mu);
     return;
   }
@@ -3560,30 +3537,23 @@ static void *bgPsoWorker(void *arg) {
     pthread_mutex_lock(&g_bg_mu);
     BgPsoItem it;
     int from_urg = 0;   // converter-lock class of this job (gfxPsoCompileScope)
-    int got = 0, slot = 0, capped = 0;   // slot 1 = holds a counted non-urgent slot
+    int slot = 0, capped = 0;   // slot 1 = holds a counted non-urgent slot
     for (;;) {
       if (g_bg_urg_head != g_bg_urg_tail) {
         it = g_bg_urg_q[g_bg_urg_head++ & BG_PSO_MASK];
         from_urg = 1;
-        got = 1;
         break;
       }
       if (!urgent_only && g_bg_head != g_bg_tail) {
-        slot = bgNormalTryAcquire(g_bg_stop);
+        slot = bgNormalTryAcquire();
         if (slot >= 0) {
           it = g_bg_q[g_bg_head++ & BG_PSO_MASK];
-          got = 1;
           break;
         }
         if (!capped) atomic_fetch_add_explicit(&g_bg_normal_capped, 1, memory_order_relaxed);
         capped = 1;
       }
-      if (g_bg_stop) break;
       pthread_cond_wait(&g_bg_cv, &g_bg_mu);
-    }
-    if (!got) {
-      pthread_mutex_unlock(&g_bg_mu);
-      break;
     }
     atomic_store_explicit(&it.pso->bg_compiling, 1, memory_order_release);
     g_bg_cur_dev[wid] = it.dev;
@@ -3610,12 +3580,10 @@ static void *bgPsoWorker(void *arg) {
     if (qos_ov) (void)pthread_override_qos_class_end_np(qos_ov);
     if (slot > 0) bgNormalWakeOther(0);
   }
-  return NULL;
 }
 
 static void bgPsoStartLocked(void) {
   if (!g_bg_started) {
-    g_bg_stop = 0;
     for (int i = 0; i < BG_PSO_WORKERS; i++) pthread_create(&g_bg_thr[i], NULL, bgPsoWorker, (void *)(uintptr_t)i);
     g_bg_started = 1;
   }
@@ -3625,7 +3593,7 @@ static uint32_t bgPsoEnqueue(GfxDevice *dev, GfxPso **psos, uint32_t n) {
   if (!dev || !psos || !n || atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) return 0;
   uint32_t added = 0;
   pthread_mutex_lock(&g_bg_mu);
-  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_bg_stop) {
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_bg_mu);
     return 0;
   }
@@ -3709,13 +3677,12 @@ int gfxBgPsoPromote(GfxDevice *dev, GfxPso *p, int is_rect, int to_front, uint64
       return bgPromoteCompiling(0, &p->bg_urgent, &p->bg_compiling);
     if (atomic_load_explicit(&p->bg_urgent, memory_order_acquire)) return 0;
     pthread_mutex_lock(&g_bg_mu);
-    if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_bg_stop) {
+    if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
       pthread_mutex_unlock(&g_bg_mu);
       return -1;
     }
     bgPsoStartLocked();
-    while (!g_bg_stop &&
-           !atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) &&
+    while (!atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) &&
            atomic_load_explicit(&p->lazy_pending, memory_order_acquire) &&
            !atomic_load_explicit(&p->bg_compiling, memory_order_acquire) &&
            !atomic_load_explicit(&p->bg_urgent, memory_order_acquire) &&
@@ -3738,7 +3705,7 @@ int gfxBgPsoPromote(GfxDevice *dev, GfxPso *p, int is_rect, int to_front, uint64
         return bgPromoteCompiling(0, &p->bg_urgent, &p->bg_compiling);
       return 0;
     }
-    if (g_bg_stop || atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
+    if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
       pthread_mutex_unlock(&g_bg_mu);
       return -1;
     }
@@ -3781,7 +3748,7 @@ int gfxBgPsoPromote(GfxDevice *dev, GfxPso *p, int is_rect, int to_front, uint64
   if (atomic_load_explicit(cflag, memory_order_acquire)) return bgPromoteCompiling(1, uflag, cflag);
   if (atomic_load_explicit(uflag, memory_order_acquire)) return 0;
   pthread_mutex_lock(&g_bgg_mu);
-  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || g_bgg_stop) {
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_bgg_mu);
     return -1;
   }
@@ -3789,7 +3756,7 @@ int gfxBgPsoPromote(GfxDevice *dev, GfxPso *p, int is_rect, int to_front, uint64
   for (;;) {
     still_needed = use_rect_slot ? !atomic_load_explicit(&p->rect_done, memory_order_acquire)
                                  : atomic_load_explicit(&p->lazy_pending, memory_order_acquire);
-    if (g_bgg_stop || atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || !still_needed ||
+    if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire) || !still_needed ||
         atomic_load_explicit(cflag, memory_order_acquire) ||
         atomic_load_explicit(uflag, memory_order_acquire) ||
         g_bgg_urg_tail - g_bgg_urg_head < BG_PSO_CAP) break;
@@ -3809,7 +3776,7 @@ int gfxBgPsoPromote(GfxDevice *dev, GfxPso *p, int is_rect, int to_front, uint64
     if (still_needed && atomic_load_explicit(cflag, memory_order_acquire)) return bgPromoteCompiling(1, uflag, cflag);
     return 0;
   }
-  if (g_bgg_stop || atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
+  if (atomic_load_explicit(&dev->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_bgg_mu);
     return -1;
   }

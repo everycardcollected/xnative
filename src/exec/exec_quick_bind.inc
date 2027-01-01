@@ -1,5 +1,4 @@
-// XNATIVE_QUICK_BIND (default 0), and QUICK_BIND in a control script: a stage's tables are made straight from the game's
-// descriptors, with no memo and nothing written down for a repeat. Exec thread only; included by exec_metal.m.
+// By default the executor builds stage tables directly from guest descriptors.
 //   1 on; 2 every one is also made the old way and compared, the old one is bound; 3 as 2, and one in 1024 is made wrong on purpose.
 //
 // Why: the memo (exec_bind_memo.h) finds three binds in four again, for 0.28 us each. The rest costs 1.8 us, mostly for what a repeat
@@ -358,13 +357,12 @@ static uint32_t qb_make(__unsafe_unretained ExecMetal *d, const ExecObject *o, c
     }
   }
   const uint64_t *sids = stage == 0 ? o->geom_msc_const_samp_ids : o->msc_const_samp_ids;
-  const uint32_t *bias = stage == 0 ? o->geom_msc_const_samp_bias : o->msc_const_samp_bias;
   for (uint32_t i = 0; i < nsamp; i++) {
     const DxilSampEntry *se = &abi->samp_heap[i];
     const int fixed = se->kind == DX_SBIND_CONST;
     const uint64_t id = fixed ? (sids ? sids[i] : 0ull) : se->cmp ? q[se->bp_slot].b : q[se->bp_slot].a;
     if (!id) return QB_B_SAMPLER;
-    sheap[i] = (MscDescEntry){ id, 0ull, fixed && bias ? (uint64_t)bias[i] : 0ull };
+    sheap[i] = (MscDescEntry){ id, 0ull, 0ull };
   }
   W->guard = guard != nil;
   if (guard) {
@@ -468,8 +466,8 @@ static uint32_t qb_scratch(__unsafe_unretained ExecMetal *d, QbWork *W, uint8_t 
 static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const ExecBind *b, const ExecStageData *sb, int stage, const ExecStream *s, const gpuEnv *ce,
                    uint64_t stage_args, __unsafe_unretained id<MTL4ArgumentTable> t, uint32_t *fb_reason, BOOL *pack_shape, XnBdAcc *bdc, uint32_t mode) {
   // Whatever wants to see every bind gets the old way.
-  if (__builtin_expect(!d->qbRows || !d->viewShadow || !d->rowMeta || d->mscVerbose || __atomic_load_n(&g_xn_fixed_wrong, __ATOMIC_RELAXED) ||
-                       execNbDumpFactsEnabled() || rta_shared_active(d) || g_execNbPlant != NULL, 0)) return -1;
+  if (__builtin_expect(!d->qbRows || !d->viewShadow || !d->rowMeta || d->mscVerbose ||
+                       execNbDumpFactsEnabled() || g_execNbPlant != NULL, 0)) return -1;
   const int timed = (++d->qbTick & 1023u) == 0u && mode == 1u;
   const uint64_t t0 = timed ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0ull;
   const int geom = stage == 0, is_pixel = stage == 1;
@@ -571,7 +569,6 @@ static int qb_bind(__unsafe_unretained ExecMetal *d, const ExecObject *o, const 
   }
   if (bdc) qb_collect(d, o, &W, bdc);
   msc_append_uav_rows(d, W.uav, W.nuav);
-  ++d->nbEpoch;
   if (stage == 2) d->mscLast1dUavCount = 0u;
   d->mscNeeds1dSync = m->needs_1d;
   if (guard) *pack_shape = W.shape ? YES : NO;

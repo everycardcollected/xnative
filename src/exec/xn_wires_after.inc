@@ -36,8 +36,6 @@ uint32_t g_xn_wires_dark = 150u, g_xn_wires_left = 15u;   // 150: at 100 far wir
                                                           // WIRES_DARK", "set WIRES_LEFT", in percent: the covered share times this; what
                                                           // is left of the light behind a wire that covers all of a pixel
 uint32_t g_xn_wires_guide = 1u;   // "set WIRES_GUIDE": 1 tells frame generation where the wires are and how they move
-uint32_t g_xn_wires_price;   // "set WIRES_PRICE", measuring only, wrong picture: 1 the wires' geometry without their pixels, 2 no wires,
-                             // only the two passes, 3 the wires but not laid over
 static inline BOOL wa_is(const ExecObject *o) {
   if (__builtin_expect(!o || o->guest_geom != WA_GEOM, 1)) return NO;
   if (o->wire) return YES;
@@ -148,7 +146,7 @@ static void wa_flush(__unsafe_unretained ExecMetal *d) {
   (void)first_render(d, r, YES);
   uint32_t t[3]; wa_times(d, r, 0x57495231u, t, g_wa.ow, g_wa.oh, NO);
   d->rdBounded = NO; t_wa = 2u;
-  if (g_xn_wires_price != 2u) for (uint32_t i = 0; i < n; i++) { const WaJob *j = &g_wa.job[i]; render_draws(d, r, j->s, j->from, j->to, g_wa.ow, g_wa.oh, j->direct, j->args); }
+  for (uint32_t i = 0; i < n; i++) { const WaJob *j = &g_wa.job[i]; render_draws(d, r, j->s, j->from, j->to, g_wa.ow, g_wa.oh, j->direct, j->args); }
   t_wa = 0u; d->rdBounded = NO;
   wa_times(d, r, 0x57495231u, t, g_wa.ow, g_wa.oh, YES);
   [r endEncoding];
@@ -160,7 +158,7 @@ static void wa_before_scale(__unsafe_unretained ExecMetal *d, const ExecCopy *x)
   g_wa.rw = x->size[0]; g_wa.rh = x->size[1]; g_wa.ow = x->to_origin[0]; g_wa.oh = x->to_origin[1];
   if (!g_wa.drawn) return;
   id<MTLTexture> const t = texture_mat(d, x->to_texture);
-  if (t && !(t.usage & MTLTextureUsageRenderTarget) && execTextureEnsureUsage(d->e, x->to_texture, MTLTextureUsageRenderTarget)) flush_pending_tex_upgrades(d);
+  if (t && !(t.usage & MTLTextureUsageRenderTarget) && execTextureEnsureUsage(d->e, x->to_texture, MTLTextureUsageRenderTarget)) flush_pending_tex_upgrades(d, YES);
 }
 // The upscaler declined: these wires are lost, but they must not come on top of the next picture's, and until it works again wires stay in their pass.
 static void wa_not_scaled(void) { g_wa.drawn = NO; g_wa.ow = 0; }
@@ -168,7 +166,7 @@ static void wa_after_scale(__unsafe_unretained ExecMetal *d, const ExecCopy *x) 
   if (!g_wa.drawn) return;
   g_wa.drawn = NO; g_wa.not_laid++;
   id<MTLTexture> const t = texture_mat(d, x->to_texture), z = texture_mat(d, (uint32_t)x->from_va);
-  if (g_xn_wires_price == 3u || !t || !z || !(t.usage & MTLTextureUsageRenderTarget) || !(x->fill & 4) || g_wa.cover.width != x->to_origin[0] || g_wa.cover.height != x->to_origin[1] || t.width != x->to_origin[0] || t.height != x->to_origin[1]) return;
+  if (!t || !z || !(t.usage & MTLTextureUsageRenderTarget) || !(x->fill & 4) || g_wa.cover.width != x->to_origin[0] || g_wa.cover.height != x->to_origin[1] || t.width != x->to_origin[0] || t.height != x->to_origin[1]) return;
   const int kind = z.pixelFormat == MTLPixelFormatDepth32Float || z.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 || z.pixelFormat == MTLPixelFormatDepth16Unorm ? 0 : 1;
   if (!g_wa.over[kind] || g_wa.over_fmt[kind] != t.pixelFormat) {
     MTLRenderPipelineDescriptor *const q = [MTLRenderPipelineDescriptor new];

@@ -3,7 +3,7 @@
 // `handed`, `wb_list`, `dead`) and `emit_jobs` live in Rust (`src/core_rs/coherence.rs`).
 // Strict lock order: `window` -> `big` -> `gone_mu` -> `ra->coh` (leaf; Rust NEVER calls back into C),
 // with leaf `emit_mu` / `cb_mu` never acquiring any other Tex lock.
-// Zero callbacks (`memMark`, `run`, `wait_ticket`, `gone`, `demat`) are invoked while holding `ra`.
+// Release the resource lock before calling any callback.
 #include "tex_internal.h"
 #include "tex_raw_note.h"
 #include "mem.h"
@@ -52,7 +52,7 @@ _Static_assert(sizeof(TexMapRange) == sizeof(XnCohMapRange) &&
 _Static_assert(offsetof(GpuConvertJob, param) == offsetof(XnCohConvertJob, param), "GpuConvertJob.param offset mismatch");
 _Static_assert(offsetof(GpuConvertJob, to_title) == offsetof(XnCohConvertJob, to_title) && offsetof(GpuConvertJob, to_title) == 12 &&
                offsetof(GpuConvertJob, src_kind) == offsetof(XnCohConvertJob, src_kind) && offsetof(GpuConvertJob, src_kind) == 14,
-               "GpuConvertJob.to_title/src_kind (MC2-LIVEEXEC: split from the old 32-bit to_title)");
+               "GpuConvertJob.to_title/src_kind");
 
 typedef struct { TexJob *at; uint32_t head, n, cap; uint8_t on_stack; } Jobs;
 
@@ -74,7 +74,6 @@ struct Tex {
   _Atomic uint32_t raw_ranges;   // a claimed part has bytes that were written by address (xn_coh_raw_tidy)
   _Atomic(TexEpochFn) rb_epoch_fn; void *_Atomic rb_epoch_ctx; // set once before guest work
   void (*gone)(void *, uint32_t, uint32_t, uint64_t); void *gone_ctx;
-  void (*wait_ticket)(void *, uint64_t); void *wait_ctx;
   int (*demat)(void *, uint32_t, int); void *demat_ctx;
   void (*map_wake)(void *); void *map_wake_ctx;   // execPoke wake when map_fence_active != 0 (under cb_mu)
   pthread_mutex_t big, window, cb_mu;   // big: only through big_lock / big_unlock
@@ -85,22 +84,20 @@ struct Tex {
   _Atomic int owned;
   int unhanded;
   _Atomic uint32_t turn;
-  _Atomic uint8_t ended_has_rest;
   TexRunEdit *told; uint32_t run_n, run_at, run_cap;   // texMappedRun: the edits texMapped is still to be called for; its thread only
-  Jobs out, mapped, ended_jobs, premap;   // premap: texRemapExport's undelivered jobs
+  Jobs out, mapped, premap;   // premap: texRemapExport's undelivered jobs
   Changes changes;
   // Handles given back to the executor (see gaveBack); gone_mu -> ra->coh, never acquires `big`.
   pthread_mutex_t gone_mu;
   uint32_t *gone_set, gone_cap, last_purged_gone_n;
   _Atomic uint32_t gone_n;
-  // In-flight job emission guard: prevents gone_fn (execReleaseAfterQueued) from overtaking
-  // an already-handed-out job batch in texSync / texSyncOneMipsCause / texEndedEmit before execConvert runs.
+  // Keep the handles alive until the executor has received the upload jobs.
   pthread_mutex_t emit_mu;
   pthread_cond_t emit_cv;
   uint32_t emit_inflight;
   int sync_emit_active;
   pthread_t sync_emit_owner;
-  // XN_COH_WIDEN_* flags of upload batches (XNATIVE_CONV_COALESCE) and the upload attribution.
+  // Track which upload batches were widened and why.
   _Atomic uint32_t widen_flags;
   _Atomic uint64_t conv_jobs[TEX_CONV_NSRC], conv_bytes[TEX_CONV_NSRC];
   _Atomic uint64_t revive_calls[TEX_REVIVE_NCAUSE], revive_jobs[TEX_REVIVE_NCAUSE], revive_bytes[TEX_REVIVE_NCAUSE];
@@ -596,7 +593,7 @@ static void wait_emit_quiesce(Tex *t) {
 }
 
 // Purge pending conversion jobs referencing released handle(s) while holding `t->big`
-// so texRemove()/texRetire()/current() never leave dead-handle jobs in t->mapped, t->out, or t->ended_jobs.
+// so texRemove()/texRetire()/current() never leave dead-handle jobs in t->mapped or t->out.
 static uint32_t purge_jobs_for_handles_locked(Jobs *q, uint32_t h1, uint32_t h2) {
   if (!q || !q->n || (!h1 && !h2)) return 0u;
   uint32_t k = 0u, dropped = 0u;
@@ -633,7 +630,6 @@ static void purge_pending_jobs_locked(Tex *t, uint32_t handle, uint32_t stencil)
   gaveBack(t, handle, stencil);
   (void)purge_jobs_for_handles_locked(&t->mapped, handle, stencil);
   (void)purge_jobs_for_handles_locked(&t->out, handle, stencil);
-  (void)purge_jobs_for_handles_locked(&t->ended_jobs, handle, stencil);
   (void)purge_jobs_for_handles_locked(&t->premap, handle, stencil);
 }
 
@@ -657,7 +653,6 @@ static void sweep_all_gone_locked(Tex *t) {
   pthread_mutex_lock(&t->gone_mu);
   purge_jobs_against_gone_locked(t, &t->mapped);
   purge_jobs_against_gone_locked(t, &t->out);
-  purge_jobs_against_gone_locked(t, &t->ended_jobs);
   purge_jobs_against_gone_locked(t, &t->premap);
   t->last_purged_gone_n = atomic_load_explicit(&t->gone_n, memory_order_acquire);
   pthread_mutex_unlock(&t->gone_mu);
@@ -668,7 +663,6 @@ static void drain_ready_gone_locked(Tex *t, XnCohGone *gbuf, uint32_t gcap, XnCo
   for (uint32_t i = 0; i < glist->count; i++) {
     (void)purge_jobs_for_handles_locked(&t->mapped, glist->items[i].handle, glist->items[i].stencil);
     (void)purge_jobs_for_handles_locked(&t->out, glist->items[i].handle, glist->items[i].stencil);
-    (void)purge_jobs_for_handles_locked(&t->ended_jobs, glist->items[i].handle, glist->items[i].stencil);
   }
   sweep_all_gone_locked(t);
 }
@@ -986,53 +980,9 @@ void texHanded(Tex *t) {
 }
 
 uint32_t texEnded(Tex *t, uint64_t ticket, TexJob *out, uint32_t max) {
-  // Fast path: ended_has_rest is written exclusively by texEnded/texEndedEmit
-  // (never cleared by texRemove purge) so overflow continuation stays synchronized and race-free
-  // without acquiring t->big on empty tickets.
-  uint8_t has_rest = atomic_load_explicit(&t->ended_has_rest, memory_order_acquire);
-  int chk = xn_coh_ended_check(t->ra, ticket, has_rest);
-  if (chk < 0) die("ticket-order");
-  if (chk == 0) return 0;
-
-  big_lock(t, XN_ST_HOLD_OTHER);
-  XnCohMarkList mlist = {0};
-  marks_of_changes(t, &t->changes, XN_COH_WHEN_END, 0, &mlist);
-  jobs_of_changes(t, &t->changes, &t->ended_jobs, -1);
-  const uint32_t all = deliver(t, &t->ended_jobs, out, max, DELIVER_PIN_NONE);
-  atomic_store_explicit(&t->ended_has_rest, (all > max) ? 1u : 0u, memory_order_release);
-  big_unlock(t);
-  return all;
-}
-
-uint32_t texEndedEmit(Tex *t, uint64_t ticket,
-                      void (*emit)(void *ctx, const GpuConvertJob *jobs, uint32_t n), void *ctx) {
-  if (!t) return 0;
-  uint8_t has_rest = atomic_load_explicit(&t->ended_has_rest, memory_order_acquire);
-  int chk = xn_coh_ended_check(t->ra, ticket, has_rest);
-  if (chk < 0) die("ticket-order");
-  if (chk == 0) return 0;
-
-  big_lock(t, XN_ST_HOLD_OTHER);
-  XnCohMarkList mlist = {0};
-  marks_of_changes(t, &t->changes, XN_COH_WHEN_END, 0, &mlist);
-  jobs_of_changes(t, &t->changes, &t->ended_jobs, -1);
-  uint32_t emitted = 0;
-  for (;;) {
-    TexJob chunk[512];
-    const uint32_t all = deliver(t, &t->ended_jobs, chunk, 512u, emit ? DELIVER_PIN_EMIT : DELIVER_PIN_NONE);
-    const uint32_t cnt = all < 512u ? all : 512u;
-    const int more = (all > 512u);
-    atomic_store_explicit(&t->ended_has_rest, more ? 1u : 0u, memory_order_release);
-    big_unlock(t);
-    if (cnt && emit) {
-      emit(ctx, chunk, cnt);
-      emit_unpin(t);
-    }
-    emitted += cnt;
-    if (!more) break;
-    big_lock(t, XN_ST_HOLD_OTHER);
-  }
-  return emitted;
+  (void)out; (void)max;
+  if (xn_coh_ended_check(t->ra, ticket) < 0) die("ticket-order");
+  return 0;
 }
 
 // write-backs (CPU page fault handler)
@@ -1126,7 +1076,7 @@ static void sl_process_detached(Tex *t) {
 }
 
 // What one touch did (recorded only when the recorder is on).
-typedef struct { uint64_t eager_ns, rb_ns, rb_bytes; uint32_t outcome, rounds, n_eager, n_rb_jobs; } TouchRec;
+typedef struct { uint64_t shared_wait_ns, rb_ns, rb_bytes; uint32_t outcome, rounds, shared_waits, n_rb_jobs; } TouchRec;
 // XNATIVE_RB_DIAG: attribute one slow (>= XN_RB_SLOW_NS) fault readback to its first item's storage.
 static void rb_slow_note(Tex *t, uint32_t kind, uint64_t ns, uint64_t ticket, uint32_t access, const XnCohTouchItem *items,
                          uint32_t nitems, const XnCohConvertJob *jobs, uint32_t njobs, uint32_t scope_flags) {
@@ -1182,7 +1132,7 @@ static void stale_store_tell(Tex *t) {
           (unsigned long long)(s[3] + s[4] + s[5] + s[6] + s[7] + s[8] + s[9]));
 }
 // [LIN_ELIG] (XNATIVE_RB_DIAG): every storage of one fault readback (below).
-static void lin_diag_note(Tex *t, uint32_t kind, uint64_t ns, uint64_t fva, uint32_t fbytes, const XnCohTouchItem *items,
+static void lin_diag_note(Tex *t, uint64_t ns, uint64_t fva, uint32_t fbytes, const XnCohTouchItem *items,
                           uint32_t nitems);
 // Always-on attribution of the first 16 distinct slow (>= 5.0 ms) sync readback storages.
 static _Atomic uint32_t g_rb_slow_attr_count;
@@ -1202,9 +1152,9 @@ static int touch(void *ctx, uint32_t page, uint32_t part, uint32_t access) {
   uint32_t fbytes = 0;
   const uint64_t fva = memLastTouchRange(&fbytes, NULL);
   const int ret = touch_seen(ctx, page, part, access, &tr);
-  XnrecFault r = {.fva = fva, .total_ns = xnrecNowNs() - t0, .eager_ns = tr.eager_ns, .rb_ns = tr.rb_ns, .rb_bytes = tr.rb_bytes,
+  XnrecFault r = {.fva = fva, .total_ns = xnrecNowNs() - t0, .eager_ns = tr.shared_wait_ns, .rb_ns = tr.rb_ns, .rb_bytes = tr.rb_bytes,
                   .page = page, .part = part, .access = access, .fbytes = fbytes, .outcome = tr.outcome, .rounds = tr.rounds,
-                  .n_eager = tr.n_eager, .n_rb_jobs = tr.n_rb_jobs, .ret = (uint32_t)ret, .src = memLastTouchSrc()};
+                  .n_eager = tr.shared_waits, .n_rb_jobs = tr.n_rb_jobs, .ret = (uint32_t)ret, .src = memLastTouchSrc()};
   xnrecEmit(XNREC_FAULT, &r, sizeof r);
   return ret;
 }
@@ -1224,7 +1174,6 @@ static int touch_impl(Tex *t, uint32_t page, uint32_t part, uint32_t access, Tou
   TexRun run_fn = t->run; void *run_ctx = t->run_ctx;
   TexRunScoped rs_fn = t->run_scoped; void *rs_ctx = t->run_scoped_ctx;
   int (*outside)(void *, uint32_t, uint32_t) = t->outside; void *outside_ctx = t->outside_ctx;
-  void (*wait_fn)(void *, uint64_t) = t->wait_ticket;   // only "has a waiter" (touch_begin has_wait_ticket)
   pthread_mutex_unlock(&t->cb_mu);
 
   int ret = 1;
@@ -1240,7 +1189,7 @@ static int touch_impl(Tex *t, uint32_t page, uint32_t part, uint32_t access, Tou
     int32_t act = xn_coh_touch_begin_ex(
         t->ra, page, (uint8_t)part, is_write, first_iter,
         1u, fva, fbytes, (uint8_t)(allow_by_hand ? 1 : 0),
-        (uint8_t)(wait_fn != NULL ? 1 : 0), 1u, base,
+        1u, base,
         &out_ticket, &has_dead, &grant_mask, ibuf, 64, &ilist, outside_data);
     if (act == XN_COH_TOUCH_BY_HAND) {
       if (tr) tr->outcome |= XNREC_FO_BY_HAND;
@@ -1286,7 +1235,7 @@ static int touch_impl(Tex *t, uint32_t page, uint32_t part, uint32_t access, Tou
       const uint64_t sl_va = ilist.count ? (ilist.items[0].stor_va + ilist.items[0].lo) : fva;
       xnProfAddReadback(sl_dt, sl_va, access);   // SharedLinear waits always visible in FRAME_PROF
       if (is_write) store_wait_note(t, "order", sl_dt, page, part, fva, fbytes, allow_by_hand);
-      if (tr) { tr->outcome |= XNREC_FO_WAIT_EAGER; tr->n_eager++; tr->eager_ns += sl_dt; }   // the SL wait
+      if (tr) { tr->outcome |= XNREC_FO_WAIT_EAGER; tr->shared_waits++; tr->shared_wait_ns += sl_dt; }
       if (__builtin_expect(g_xn_rb_diag_on, 0) && sl_dt >= XN_RB_SLOW_NS)   // slow SharedLinear waits too
         rb_slow_note(t, 1, sl_dt, 0, access, ilist.items, ilist.count, NULL, 0, 0);
       xn_coh_touch_shared_done(t->ra, (uint8_t)part, ilist.items, ilist.count, (uint8_t)readers, (uint8_t)ok);
@@ -1340,14 +1289,14 @@ static int touch_impl(Tex *t, uint32_t page, uint32_t part, uint32_t access, Tou
         tr->outcome |= XNREC_FO_READBACK; tr->rb_ns += rb_dt; tr->n_rb_jobs += (uint32_t)jlist.count;
         for (uint32_t k = 0; k < jlist.count; k++) tr->rb_bytes += jlist.items[k].bytes;
       }
-      xnProfAddReadbackKind(rb_dt, rb_va, access, 0);
+      xnProfAddReadbackKind(rb_dt, rb_va, access);
       if (is_write) store_wait_note(t, "readback", rb_dt, page, part, fva, fbytes, allow_by_hand);
       xnFltNote(XN_FLT_F_RB_SYNC);
       if (__builtin_expect(g_xn_rb_diag_on, 0) && rb_dt >= XN_RB_SLOW_NS)
         rb_slow_note(t, 0, rb_dt, rb_ticket, access, ilist.items, ilist.count, jlist.items, jlist.count, rb_scope_flags);
       if (__builtin_expect(rb_dt >= XN_RB_SLOW_NS && atomic_load_explicit(&g_rb_slow_attr_count, memory_order_relaxed) < 16u, 0))
         rb_slow_attr_note(t, rb_dt, fva, fbytes, access, allow_by_hand, ilist.items, ilist.count);
-      if (__builtin_expect(g_xn_rb_diag_on, 0)) lin_diag_note(t, 0, rb_dt, fva, fbytes, ilist.items, ilist.count);
+      if (__builtin_expect(g_xn_rb_diag_on, 0)) lin_diag_note(t, rb_dt, fva, fbytes, ilist.items, ilist.count);
     }
     xn_coh_jobs_free(&jlist);
     xn_coh_touch_readback_done(t->ra, (uint8_t)part, rb_ticket, ilist.items, ilist.count);
@@ -1527,7 +1476,9 @@ void texSetRun(Tex *t, TexRun run, void *ctx) {
 }
 void texSetWaitTicket(Tex *t, void (*wait_ticket)(void *, uint64_t), void *ctx) {
   if (!t) return;
-  pthread_mutex_lock(&t->cb_mu); t->wait_ticket = wait_ticket; t->wait_ctx = ctx; pthread_mutex_unlock(&t->cb_mu);
+  // Startup and replay still synchronize with callback readers here.
+  (void)wait_ticket; (void)ctx;
+  pthread_mutex_lock(&t->cb_mu); pthread_mutex_unlock(&t->cb_mu);
 }
 void texSetOutside(Tex *t, int (*covers)(void *, uint32_t, uint32_t), void *ctx) {
   if (!t) return;
@@ -1798,7 +1749,7 @@ void texRemove(Tex *t, TexId id, uint64_t after_ticket) {
   xn_coh_remove(t->ra, id, after_ticket, mbuf, 64, &mlist, &imm_gone, &has_dead);
   if (mlist.count) apply_marks(t, mlist.items, mlist.count);
   xn_coh_marks_free(&mlist);
-  // Purge pending conversion lists (t->mapped, t->out, t->ended_jobs) and record
+  // Purge pending conversion lists (t->mapped and t->out) and record
   // released handles in gone_set atomically under t->big BEFORE unlocking or invoking gone_fn.
   if (imm_gone.handle || imm_gone.stencil) {
     purge_pending_jobs_locked(t, imm_gone.handle, imm_gone.stencil);
@@ -2175,7 +2126,7 @@ void texConvStats(Tex *t, TexConvStats *out) {
                  XN_BCX_EXACT_64K == 107 && XN_BCX_L_RECT == XN_BCX_L_CNT + XN_BCX_L_CLASSES &&
                  XN_BCX_L_MROW == XN_BCX_L_RECT + XN_BCX_L_CLASSES && XN_BCX_BW_VIA_EXACT == XN_BCX_L_MROW + XN_BCX_L_CLASSES &&
                  XN_BCX_BW_VIA_ROWS == 127,
-                 "include/xn_ra.h XN_BCX_* must mirror tex_jobs.rs BCX_* (R86-55 / R86-57 / R86-59B)");
+                 "include/xn_ra.h XN_BCX_* must mirror tex_jobs.rs BCX_*");
   (void)xn_coh_bc_exact_stats(t->ra, out->bcx, XN_BCX_NSTATS);
 }
 
@@ -2389,7 +2340,6 @@ void texDestroy(Tex *t) {
   free(t->mapped.at);
   free(t->told);
   free(t->premap.at);
-  free(t->ended_jobs.at);
   free(t->changes.at);
   free(t->hist_tab);
   free(t->tid_handle);
@@ -2438,14 +2388,14 @@ static _Atomic uint32_t g_lin_align[256];   // by Metal pixel format; 0 unknown
 static _Atomic(TexLinProbeFn) g_lin_probe;
 static void *_Atomic g_lin_probe_ctx;
 typedef struct {
-  uint64_t va, bytes, lin_bytes, offset, ns, ns_share, calls[2];
+  uint64_t va, bytes, lin_bytes, offset, ns, ns_share, calls;
   uint32_t fmt, dim, w, h, depth, mips, slices, mode, eq, pitch, cat, tex_rej, mem_rej, extent, first_page, page_count;
   uint64_t own, nbr, unk;
   uint8_t used, align_assumed;
 } LinVa;
 static struct {
   pthread_mutex_t mu;
-  uint64_t call_n[2][LIN_CAT_N], call_ns[2][LIN_CAT_N], stor_n[LIN_CAT_N], stor_ns_share[LIN_CAT_N];
+  uint64_t call_n[LIN_CAT_N], call_ns[LIN_CAT_N], stor_n[LIN_CAT_N], stor_ns_share[LIN_CAT_N];
   uint64_t tex_rej[TEX_LIN_REJ_COUNT], mem_rej[LIN_MEM_N], own, nbr, unk, align_assumed, items, stors, max_stors;
   uint64_t rec_dropped, va_dropped, va_used;
   LinVa va[LIN_VA_CAP];
@@ -2541,12 +2491,12 @@ static LinVa *lin_va_slot(const LinVa *k) { // g_lin.mu held; NULL when full
   uint64_t h = (k->va ^ (uint64_t)k->fmt << 40 ^ (uint64_t)k->w << 20 ^ k->h ^ (uint64_t)k->mode << 56) * 0x9e3779b97f4a7c15ull;
   for (uint32_t i = 0; i < LIN_VA_CAP; i++) {
     LinVa *e = &g_lin.va[((h >> 51) + i) & (LIN_VA_CAP - 1)];
-    if (!e->used) { *e = *k; e->used = 1; e->calls[0] = e->calls[1] = 0; e->ns = e->ns_share = e->own = e->nbr = e->unk = 0; g_lin.va_used++; return e; }
+    if (!e->used) { *e = *k; e->used = 1; e->calls = 0; e->ns = e->ns_share = e->own = e->nbr = e->unk = 0; g_lin.va_used++; return e; }
     if (e->va == k->va && e->fmt == k->fmt && e->w == k->w && e->h == k->h && e->mode == k->mode && e->dim == k->dim) return e;
   }
   return NULL;
 }
-static void lin_diag_note(Tex *t, uint32_t kind, uint64_t ns, uint64_t fva, uint32_t fbytes, const XnCohTouchItem *items,
+static void lin_diag_note(Tex *t, uint64_t ns, uint64_t fva, uint32_t fbytes, const XnCohTouchItem *items,
                           uint32_t nitems) {
   LinRec rec[LIN_REC_CAP];
   uint32_t n = 0, dropped = 0;
@@ -2566,9 +2516,8 @@ static void lin_diag_note(Tex *t, uint32_t kind, uint64_t ns, uint64_t fva, uint
   for (uint32_t j = 0; j < n; j++) if (rec[j].v.cat > call_cat) call_cat = rec[j].v.cat;
   if (!n) call_cat = LIN_CAT_UNRES;
   const uint64_t share = n ? ns / n : 0;
-  kind = kind ? 1u : 0u;
   pthread_mutex_lock(&g_lin.mu);
-  g_lin.call_n[kind][call_cat]++; g_lin.call_ns[kind][call_cat] += ns;
+  g_lin.call_n[call_cat]++; g_lin.call_ns[call_cat] += ns;
   g_lin.items += nitems; g_lin.stors += n; g_lin.rec_dropped += dropped;
   if (n > g_lin.max_stors) g_lin.max_stors = n;
   for (uint32_t j = 0; j < n; j++) {
@@ -2582,7 +2531,7 @@ static void lin_diag_note(Tex *t, uint32_t kind, uint64_t ns, uint64_t fva, uint
     if (unk) g_lin.unk++; else if (own) g_lin.own++; else g_lin.nbr++;
     LinVa *e = lin_va_slot(v);
     if (!e) { g_lin.va_dropped++; continue; }
-    e->calls[kind]++; e->ns += ns; e->ns_share += share;
+    e->calls++; e->ns += ns; e->ns_share += share;
     if (unk) e->unk++; else if (own) e->own++; else e->nbr++;
     // The latest verdict and placement (a surface can move or change its pages).
     e->cat = v->cat; e->tex_rej = v->tex_rej; e->mem_rej = v->mem_rej; e->extent = v->extent; e->first_page = v->first_page;
@@ -2605,15 +2554,15 @@ void texLinEligReport(const char *why) {
   for (int i = 0; i < 200 && !(locked = pthread_mutex_trylock(&g_lin.mu) == 0); i++) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
   if (!locked) { fprintf(stderr, "[LIN_ELIG_SUM] %s: telemetry lock busy, summary skipped\n", why); return; }
   uint64_t calls = 0, ns = 0;
-  for (int k = 0; k < 2; k++) for (int c = 0; c < LIN_CAT_N; c++) { calls += g_lin.call_n[k][c]; ns += g_lin.call_ns[k][c]; }
+  for (int c = 0; c < LIN_CAT_N; c++) { calls += g_lin.call_n[c]; ns += g_lin.call_ns[c]; }
   fprintf(stderr, "[LIN_ELIG_SUM] %s: calls=%llu ms=%.3f storages=%llu items=%llu max_storages_per_call=%llu "
                   "(call category = its storage furthest from a zero-copy binding)\n", why, (unsigned long long)calls,
           (double)ns / 1e6, (unsigned long long)g_lin.stors, (unsigned long long)g_lin.items, (unsigned long long)g_lin.max_stors);
-  for (int k = 0; k < 2; k++) {
-    char line[1024]; int at = snprintf(line, sizeof line, "[LIN_ELIG_SUM] %s %s calls:", why, k ? "eager" : "sync");
+  {
+    char line[1024]; int at = snprintf(line, sizeof line, "[LIN_ELIG_SUM] %s sync calls:", why);
     for (int c = 0; c < LIN_CAT_N && at > 0 && (size_t)at < sizeof line; c++)
       at += snprintf(line + at, sizeof line - (size_t)at, " %s=%llu/%.3fms", lin_cat_name[c],
-                     (unsigned long long)g_lin.call_n[k][c], (double)g_lin.call_ns[k][c] / 1e6);
+                     (unsigned long long)g_lin.call_n[c], (double)g_lin.call_ns[c] / 1e6);
     fprintf(stderr, "%s\n", line);
   }
   {
@@ -2644,12 +2593,12 @@ void texLinEligReport(const char *why) {
   for (uint32_t i = 0; i < m; i++) {
     const LinVa *e = list[i];
     fprintf(stderr, "[LIN_ELIG_VA] va=0x%llx bytes=%llu fmt=%u dim=%u %ux%ux%u mips=%u slices=%u mode=%u eq=%u pitch=%u "
-                    "lin_bytes=%llu cat=%s tex=%s mem=%s ext=%u first_page=%u pages=%u off=0x%llx sync=%llu eager=%llu "
+                    "lin_bytes=%llu cat=%s tex=%s mem=%s ext=%u first_page=%u pages=%u off=0x%llx sync=%llu "
                     "ms=%.3f ms_share=%.3f own=%llu nbr=%llu unk=%llu%s\n",
             (unsigned long long)e->va, (unsigned long long)e->bytes, e->fmt, e->dim, e->w, e->h, e->depth, e->mips, e->slices,
             e->mode, e->eq, e->pitch, (unsigned long long)e->lin_bytes, lin_cat_name[e->cat], texLinReasonName(e->tex_rej),
             lin_mem_name(e->mem_rej), e->extent, e->first_page, e->page_count, (unsigned long long)e->offset,
-            (unsigned long long)e->calls[0], (unsigned long long)e->calls[1], (double)e->ns / 1e6, (double)e->ns_share / 1e6,
+            (unsigned long long)e->calls, (double)e->ns / 1e6, (double)e->ns_share / 1e6,
             (unsigned long long)e->own, (unsigned long long)e->nbr, (unsigned long long)e->unk,
             e->align_assumed ? " align=assumed256" : "");
   }

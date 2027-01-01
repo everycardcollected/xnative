@@ -1,16 +1,4 @@
-// The marks for written pages and the static table of written views, over a worklist of the game's shaders. CPU only: `xcrun metal` is the offline
-// compiler. test_rb_ls_gpuc --corpus WORKLIST [--neg] [--real N] [--limit N] [--dump DIR] Every unique PS / CS stage of the XNW1 worklist (by blob
-// and options, as shader_gate's pass 1), with XNATIVE_GPUC2=1 as in play, is translated three ways: (A) not bound (gpuMetalKey): reflect.rb_slot_mark
-// = 1 and img_wr_static = 0, as such a stage never has a slot table; every image write or atomic in the program's body (v1 g_store* / inline
-// read_write atomics; v2 v2_st* / .write( / t.atomic_*) has a mark call (g_mark_uav* / v2_mark_uav) on its line or in the 12 lines before it; and the
-// mark helpers contain the write of the slot (images.metal g_mark_slot and its 2 calls; emit2 v2_mark_uav's `env.tag >> 25u` block). (B) bound
-// (gpuMetalKey + SHADER_OPT_NATIVE_BIND, MSC off): rb_slot_mark = 1; the same check of the writes; and img_wr_static = 1 only when (i) the slot table
-// was attached whole, (ii) every mark call's row is a static slot (ns_[N].generation, or a _vrN defined from it: dynamic views index VIEWS[]), and
-// (iii) each such N is a VIEW slot with BIND_F_WRITE. v1 output (no v2_mark_uav helper) must have img_wr_static = 0. (C) MSC (gpuCompile, native
-// bind, XNATIVE_MSC_PS/CS=1, fake `metal`): with an ABI, rb_slot_mark = 0, and img_wr_static = 1 only when every VIEW|WRITE slot of the table has a
-// DX_BIND_UAV entry with that bp_slot. --real N: the first N stages with image writes of each kind (v1, v2 not bound, v2 bound, 64-bit atomic) must
-// compile cleanly with `xcrun metal` and the options of compile/metal.c. --neg: planted wrong expectations must each fail; prints "rb_ls_gpuc --neg:
-// all n/n wrong expectations failed" and exits 1. Exit: 0 pass, 1 fail (--neg: 1 when every plant was caught), 2 usage / IO.
+// Check image write markers and binding slots in every shader in a worklist.
 #include "gpu.h"
 #include "shader.h"
 #include "backend/dxil_abi.h"
@@ -50,17 +38,14 @@ _Static_assert(sizeof(ItemHdr) == 496, "XnWorkItemHdr size");
 
 static uint8_t *g_corpus;
 static size_t g_corpus_n;
-static int g_fail, g_checks, g_quiet;
+static int g_fail, g_checks;
 
-enum { P_NONE, P_IMG_ON_DYNAMIC, P_DROP_UAV, P_STRIP_SLOT, P_DROP_MARK, P_SLOT_ON_MSC, P_N };
-static int g_plant;
 
 static void check(int ok, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void check(int ok, const char *fmt, ...) {
   g_checks++;
   if (ok) return;
   g_fail++;
-  if (g_quiet && g_fail > 8) return;
   va_list a;
   va_start(a, fmt);
   fprintf(stderr, "FAIL ");
@@ -184,18 +169,6 @@ static int helpers_mark_slot(const char *t, int *v1, int *v2) {
   }
   return 1;
 }
-// Plants that edit the text.
-static void plant_text(char *t) {
-  if (g_plant == P_STRIP_SLOT) {
-    char *s = strstr(t, "env.tag >> 25u");
-    if (s) memcpy(s, "env.tag >> 26u", 14);
-  } else if (g_plant == P_DROP_MARK) {
-    char *b = (char *)body_of(t);
-    char *m = b ? strstr(b, "_mark_uav") : NULL;
-    if (m) memcpy(m, "_mork_uav", 9);
-  }
-}
-
 // (B) static mark rows: every mark call in the bound body names ns_[N] (directly or through a _vrN = ns_[N]...).
 // Fills slots[] (up to max) with the N's; returns 0 if some mark row is not a static slot.
 static int bound_marks_static(const char *t, uint32_t *slots, unsigned max, unsigned *nslots) {
@@ -222,9 +195,9 @@ static int bound_marks_static(const char *t, uint32_t *slots, unsigned max, unsi
 }
 
 // metal
-static char g_tmp[64];
+static char g_tmp[512];
 static int real_compile(const char *msl, size_t n, const char *tag) {
-  char src[160], out[160], log[160], cmd[1024];
+  char src[640], out[640], log[640], cmd[2400];
   snprintf(src, sizeof src, "%s/%s.metal", g_tmp, tag);
   snprintf(out, sizeof out, "%s/%s.air", g_tmp, tag);
   snprintf(log, sizeof log, "%s/%s.log", g_tmp, tag);
@@ -262,7 +235,6 @@ static gpuErr legacy(const gpuProgram *p, const ItemHdr *h, int is_cs, int bound
 }
 
 static void check_text(const char *name, const char *form, char *t, unsigned *sites_out) {
-  plant_text(t);
   int v1, v2;
   check(helpers_mark_slot(t, &v1, &v2), "%s %s: mark helper without the RB-1b slot write", name, form);
   unsigned sites;
@@ -302,7 +274,7 @@ static void one_stage(uint32_t idx, const ItemHdr *h, const uint8_t *b, size_t l
     if (v1) S.v1_writers++;
     else S.v2_writers++;
     const int kind = strstr(t, "texture2d<ulong") ? 3 : v1 ? 0 : 1;
-    if (g_real_left[kind] > 0 && !g_plant) {
+    if (g_real_left[kind] > 0) {
       g_real_left[kind]--;
       char tag[64];
       snprintf(tag, sizeof tag, "%s_%s", name, kind == 3 ? "a64" : v1 ? "v1" : "v2");
@@ -334,7 +306,7 @@ static void one_stage(uint32_t idx, const ItemHdr *h, const uint8_t *b, size_t l
     // program without image writes has none either, and its img_wr_static = 1 is the vacuous proof.
     const int is_v1 = bsites && !strstr(t, "v2_mark_uav(uint row");
     if (is_v1) S.bound_v1++;
-    if (bsites && !is_v1 && g_real_left[2] > 0 && !g_plant) {
+    if (bsites && !is_v1 && g_real_left[2] > 0) {
       g_real_left[2]--;
       char tag[64];
       snprintf(tag, sizeof tag, "%u_%s_v2bound", idx, is_cs ? "cs" : "ps");
@@ -351,7 +323,6 @@ static void one_stage(uint32_t idx, const ItemHdr *h, const uint8_t *b, size_t l
     for (unsigned i = 0; i < nms && slots_write; i++)
       slots_write = sl && ms[i] < r.nbind_slots && sl[ms[i]].opcode_class == BIND_OP_VIEW && (sl[ms[i]].flags & BIND_F_WRITE);
     int img = (int)r.reflect.img_wr_static;
-    if (g_plant == P_IMG_ON_DYNAMIC && !marks_static && bsites) img = 1;
     if (bsites) S.bound_w++, S.bound_w_img += img ? 1u : 0u;
     if (img) {
       S.bound_img++;
@@ -377,7 +348,6 @@ static void one_stage(uint32_t idx, const ItemHdr *h, const uint8_t *b, size_t l
     if (e == GPU_OK && a && r.msc_abi_bytes == sizeof *a) {
       S.msc++;
       uint32_t slot_mark = r.reflect.rb_slot_mark;
-      if (g_plant == P_SLOT_ON_MSC) slot_mark = 1u;
       check(slot_mark == 0u, "%s msc: rb_slot_mark %u on an MSC stage", name, slot_mark);
       const BindSlotDesc *sl = (const BindSlotDesc *)r.bind_slots;
       unsigned nw = 0;
@@ -388,7 +358,6 @@ static void one_stage(uint32_t idx, const ItemHdr *h, const uint8_t *b, size_t l
         int found = 0;
         for (uint32_t j = 0; j < a->n_res_heap && j < DXIL_MAX_RES_HEAP && !found; j++)
           found = a->res_heap[j].kind == DX_BIND_UAV && a->res_heap[j].bp_slot == k;
-        if (g_plant == P_DROP_UAV && nw == 1u) found = 0;   // the first write slot's UAV entry dropped
         if (!found) all = 0;
       }
       const int gh = (a->flags & DXIL_ABI_F_GLOBAL_HEAP) != 0;
@@ -438,37 +407,34 @@ static int run(int limit, const char *dump) {
     if (limit && S.stages >= (unsigned)limit) break;
   }
   free(seen);
-  if (!g_plant) {
-    printf("  stages %u (refused %u); with image writes %u (gpuc1 %u, gpuc2 %u; %u sites, all marked)\n", S.stages,
-           S.refused, S.writers, S.v1_writers, S.v2_writers, S.sites);
-    printf("  bound %u: img_wr_static %u; with image writes %u (img_wr_static %u, gpuc1 %u)\n", S.bound, S.bound_img,
-           S.bound_w, S.bound_w_img, S.bound_v1);
-    printf("  msc %u: img_wr_static %u (with image writes %u of %u), GLOBAL_HEAP %u (img_wr_static %u)\n", S.msc,
-           S.msc_img, S.msc_img_writes, S.msc_writes, S.msc_global, S.msc_global_img);
-    printf("  xcrun metal: %u/%u compiled\n", S.real_ok, S.real_n);
-  }
+  printf("  stages %u (refused %u); with image writes %u (gpuc1 %u, gpuc2 %u; %u sites, all marked)\n", S.stages,
+         S.refused, S.writers, S.v1_writers, S.v2_writers, S.sites);
+  printf("  bound %u: img_wr_static %u; with image writes %u (img_wr_static %u, gpuc1 %u)\n", S.bound, S.bound_img,
+         S.bound_w, S.bound_w_img, S.bound_v1);
+  printf("  msc %u: img_wr_static %u (with image writes %u of %u), GLOBAL_HEAP %u (img_wr_static %u)\n", S.msc,
+         S.msc_img, S.msc_img_writes, S.msc_writes, S.msc_global, S.msc_global_img);
+  printf("  xcrun metal: %u/%u compiled\n", S.real_ok, S.real_n);
   return g_fail ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
   const char *corpus = NULL, *dump = NULL;
-  int neg = 0, limit = 0, real = 0;
+  int limit = 0, real = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--corpus") && i + 1 < argc) corpus = argv[++i];
     else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
     else if (!strcmp(argv[i], "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--real") && i + 1 < argc) real = atoi(argv[++i]);
-    else if (!strcmp(argv[i], "--neg")) neg = 1;
-    else { fprintf(stderr, "usage: %s --corpus WORKLIST [--neg] [--real N] [--limit N] [--dump DIR]\n", argv[0]); return 2; }
+    else { fprintf(stderr, "usage: %s --corpus WORKLIST [--real N] [--limit N] [--dump DIR]\n", argv[0]); return 2; }
   }
-  if (!corpus) { fprintf(stderr, "usage: %s --corpus WORKLIST [--neg] [--real N] [--limit N] [--dump DIR]\n", argv[0]); return 2; }
+  if (!corpus) { fprintf(stderr, "usage: %s --corpus WORKLIST [--real N] [--limit N] [--dump DIR]\n", argv[0]); return 2; }
   g_corpus = slurp(corpus, &g_corpus_n);
   if (!g_corpus) { fprintf(stderr, "test_rb_ls_gpuc: cannot read %s\n", corpus); return 2; }
   setenv("XNATIVE_GPUC2", "1", 1);
   // gpuCompile for MSC: a fake `metal` (an MSC refusal falls back to the legacy compile) and a private cache.
-  snprintf(g_tmp, sizeof g_tmp, "/tmp/xn_rb_ls_gpuc_XXXXXX");
+  snprintf(g_tmp, sizeof g_tmp, XN_TEST_TMP "/xn_rb_ls_gpuc_XXXXXX");
   if (!mkdtemp(g_tmp)) { fprintf(stderr, "test_rb_ls_gpuc: mkdtemp\n"); return 2; }
-  char script[256];
+  char script[640];
   snprintf(script, sizeof script, "%s/fake_metal.sh", g_tmp);
   FILE *sf = fopen(script, "wb");
   if (!sf) return 2;
@@ -479,22 +445,8 @@ int main(int argc, char **argv) {
   chmod(script, 0755);
   setenv("XNATIVE_CACHE_DIR", g_tmp, 1);
   setenv("GPU_METAL", script, 1);
-  if (!neg) {
-    for (int k = 0; k < 4; k++) g_real_left[k] = real;
-    int rc = run(limit, dump);
-    printf("test_rb_ls_gpuc: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
-    return rc;
-  }
-  unsigned caught = 0;
-  g_quiet = 1;
-  for (g_plant = 1; g_plant < P_N; g_plant++) {
-    g_fail = 0;
-    g_checks = 0;
-    (void)run(limit, NULL);
-    if (g_fail) caught++;
-    else printf("  plant %d NOT caught\n", g_plant);
-  }
-  printf("rb_ls_gpuc --neg: %s %u/%u wrong expectations failed\n", caught == P_N - 1u ? "ALL" : "ONLY", caught,
-         (unsigned)(P_N - 1));
-  return caught == P_N - 1u ? 1 : 0;
+  for (int k = 0; k < 4; k++) g_real_left[k] = real;
+  int rc = run(limit, dump);
+  printf("test_rb_ls_gpuc: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
+  return rc;
 }

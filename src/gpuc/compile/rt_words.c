@@ -274,12 +274,11 @@ int rtPlanFlow(C *c, const RtLoop *loop, int nl) {
   return (int)open;
 }
 
-// The shaders whose kept hits are five numbers (gpucRtHitFew), by their code (as kStated, stated.h): in here only when it was faster and every recorded step came out the same byte for byte. It isn't
-// a rule for all: a893c749 lost .003 to .005 ms by it, bbcbacae .007, and 9b3b4265 gained nothing, as every question looks the hit's nodes up again.
+// Only the listed programs keep a compact hit or use the wider test for independent lanes.
 enum { RT_FEW = 1u, RT_OWN = 2u };   // choices for one shader: the hit as five numbers; flow.c's wider rule for a lane's own way (rtOwn)
 static const struct { uint64_t hash; uint32_t words, what; } kRtChoice[] = {
-  {0xead38add9ea85e08ull, 5216u, RT_FEW | RT_OWN},   // a403e76ec4754f54: .316 / .291 / .260 ms with neither / the first / both, on another step .355 / .329 / .289 (teach-rays-18)
-  {0xdae50fc2de7a7f82ull, 9888u, RT_FEW | RT_OWN},   // a0ca56593b37d593: .269 / .252 / .233
+  {0xead38add9ea85e08ull, 5216u, RT_FEW | RT_OWN},
+  {0xdae50fc2de7a7f82ull, 9888u, RT_FEW | RT_OWN},
 };
 void rtChoose(C *c) {
   c->rtFew = c->rtOwn = 0;
@@ -287,8 +286,7 @@ void rtChoose(C *c) {
   const gpuProgram *p = c->p;
   for (size_t k = 0; p->code && k < sizeof kRtChoice / sizeof *kRtChoice; k++) {
     if (p->words != kRtChoice[k].words) continue;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < (size_t)p->words * 4u; i++) h = (h ^ ((const uint8_t *)p->code)[i]) * 0x100000001b3ull;
+    uint64_t h = gpuCodeHash(p);
     if (h == kRtChoice[k].hash) c->rtFew = (kRtChoice[k].what & RT_FEW) != 0u, c->rtOwn = (kRtChoice[k].what & RT_OWN) != 0u;
   }
 }

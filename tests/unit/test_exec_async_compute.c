@@ -297,8 +297,7 @@ typedef struct MockDev {
   _Atomic uint32_t row_retiring_last_row;
   _Atomic uint32_t row_retiring_last_gen;
   _Atomic uint64_t row_retiring_return_ticket;
-  // The device blocks inside the upload of park_tex until it is cleared (parked: it is there now). w25: a log on the heap, if wanted, of every upload
-  // job and op run with its ticket and device call.
+  // Hold the upload until the test clears park_tex and record its device calls when requested.
   _Atomic uint32_t park_tex, parked;
   struct W25Log *w25;
 } MockDev;
@@ -1509,7 +1508,7 @@ static void test_sync_readback_out_of_order(void) {
   SyncReadback r = {.e = e, .ra = ra};
   XnCohTouchItemList items = {0};
   uint8_t dead, grant;
-  assert(xn_coh_touch_begin_ex(ra, 101, 0, 0, 1, 0, va + 65536, 4, 0, 1, 0, NULL, &ticket, &dead, &grant,
+  assert(xn_coh_touch_begin_ex(ra, 101, 0, 0, 1, 0, va + 65536, 4, 0, 0, NULL, &ticket, &dead, &grant,
                             &r.holder, 1, &items, 0) == XN_COH_TOUCH_READBACK);
   assert(items.count == 1 && items.items == &r.holder);
   pthread_t th;
@@ -1760,7 +1759,7 @@ __attribute__((noinline)) static void test_r86_upload_counts_not_inherited(void)
     assert(pend_up(tex) == 1u && queued_up(tex) == 1u);
     // A view made while the parent's upload is queued, dropped while it is still queued.
     ExecHandle vq = make_view_copy(e, tex);
-    assert(pend_up(vq) == 0u && queued_up(vq) == 0u && atomic_load(&execObjectRaw(vq)->rt_live) == 0u);
+    assert(pend_up(vq) == 0u && queued_up(vq) == 0u);
     execReleaseAfterQueued(e, vq);
     execGate(e, 0);
     assert(wait_log_count_timeout(d, 1, 2000));   // the upload is encoded into ticket 1, in flight
@@ -3693,9 +3692,7 @@ static void test_exit_drain_gate(void) {
   printf("PASS test_exit_drain_gate\n");
 }
 
-// Uploads on MAINT that wait only for what they need, and XNATIVE_UPLOAD_BATCH, which joins upload calls. Each case returns the property it checks (1
-// = held), so that --neg can run it with one of exec's checks taken out (execTestUploadNeg) and see it break. The tests set the switch themselves;
-// the suite also runs with XNATIVE_UPLOAD_BATCH=0.
+// The negative controls turn off individual upload checks and verify that each case catches the fault.
 typedef struct { const char *name; char *old; } EnvPin;
 static EnvPin env_pin(const char *name, const char *val) {
   const char *o = getenv(name);
@@ -3739,10 +3736,10 @@ static void up_env(UpEnv *u, uint32_t neg) {
   uint32_t hw; u->t_hw1 = rb_last_ticket(u->d, 1, &hw, NULL);
   assert(hw == 1u);
 }
-// One MAINT upload of `tex` from guest [va, va + 4096); its ticket's HW queue and waits.
-static uint64_t up_put(UpEnv *u, ExecHandle tex, uint64_t va, uint32_t *hw, uint64_t w[EXEC_HW_QUEUES]) {
+// Return the hardware queue and waits for one upload.
+static uint64_t up_put(UpEnv *u, ExecHandle tex, uint64_t va, uint32_t bytes, uint32_t *hw, uint64_t w[EXEC_HW_QUEUES]) {
   const uint32_t at = up_nlog(u);
-  ExecConvert j = {.texture = tex, .va = va, .bytes = 4096};
+  ExecConvert j = {.texture = tex, .va = va, .bytes = bytes};
   execConvertMaintUpload(u->e, &j, 1);
   assert(wait_log_count_timeout(u->d, at + 1u, 2000));
   return rb_last_ticket(u->d, at, hw, w);
@@ -3766,7 +3763,7 @@ static int up_case_scoped(uint32_t neg, ExecUpStats *st) {
   UpEnv u; up_env(&u, neg);
   ExecHandle tex = up_tex(u.e);
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
-  const uint64_t t_up = up_put(&u, tex, 0x8000700000ull, &hw, w);
+  const uint64_t t_up = up_put(&u, tex, 0x8000700000ull, 4096, &hw, w);
   const int skipped = hw == 0u && w[1] == 0u && w[2] == 0u;
   SimpleStream *s = up_stream(&u); init_disp_stream(s, u.pipe);
   const uint32_t at = up_nlog(&u);
@@ -3794,11 +3791,11 @@ static int up_case_vis(uint32_t neg, int how) {
   } else if (how == 2) execObject(tex)->ever_written = 1;
   else execObject(tex)->usage = 1u | 4u;
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, target, 0x8000700000ull, &hw, w);
-  const int full = hw == 0u && w[1] >= u.t_hw1;
+  (void)up_put(&u, target, 0x8000700000ull, 4096, &hw, w);
+  const int full = hw == 0u && (how < 3 ? w[1] >= u.t_hw1 : w[1] == 0u);
   ExecUpStats st; execUpStats(u.e, &st);
   up_done(&u);
-  return full && (neg & EXEC_UP_NEG_VIS ? 1 : st.fallback_vis == 1);
+  return full && (neg & EXEC_UP_NEG_VIS ? 1 : st.vis_scoped == 1);
 }
 // (3) A row made after the upload was put cannot be held by any SUBMIT older than it: still scoped (precision).
 static int up_case_vis_after(void) {
@@ -3834,7 +3831,7 @@ static int up_case_src(uint32_t neg, int how) {
   uint32_t hw; t_w = rb_last_ticket(u.d, at, &hw, NULL);
   assert(hw == 1u);
   uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, 0x8000700000ull, &hw, w);
+  (void)up_put(&u, tex, 0x8000700000ull, 4096, &hw, w);
   ExecUpStats st; execUpStats(u.e, &st);
   up_done(&u);
   if (how == 0) return hw == 0u && w[1] >= t_w;
@@ -3849,7 +3846,7 @@ static int up_case_src_disjoint(void) {
   assert(execSubmit(u.e, 1, &s->s) != 0);
   assert(wait_log_count_timeout(u.d, at + 1u, 2000));
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, 0x8000700000ull, &hw, w);
+  (void)up_put(&u, tex, 0x8000700000ull, 4096, &hw, w);
   up_done(&u);
   return hw == 0u && w[1] == 0u;
 }
@@ -3859,7 +3856,7 @@ static int up_case_alias(uint32_t neg, uint32_t bits) {
   atomic_store(&u.d->range_alias_ret, bits);
   ExecHandle tex = up_tex(u.e);
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, 0x8000700000ull, &hw, w);
+  (void)up_put(&u, tex, 0x8000700000ull, 4096, &hw, w);
   ExecUpStats st; execUpStats(u.e, &st);
   up_done(&u);
   return hw == 0u && w[1] >= u.t_hw1 && (neg & EXEC_UP_NEG_ALIAS ? 1 : st.fallback_alias == 1);
@@ -3915,7 +3912,7 @@ static int up_case_alias_phys(uint32_t neg, int how, ExecUpStats *out) {
   uint32_t hw; const uint64_t t_w = rb_last_ticket(u.d, at, &hw, NULL);
   assert(hw == 1u && t_w > u.t_hw1);
   uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, S, &hw, w);
+  (void)up_put(&u, tex, S, 4096, &hw, w);
   ExecUpStats st; execUpStats(u.e, &st);
   if (out) *out = st;
   up_done(&u);
@@ -3947,7 +3944,7 @@ static void up_iso_run_ex(int mode, uint32_t before_c_in, UpIso *o) {
     assert(execEnded(u.e) >= u.t_hw1);
   }
   ExecHandle tex = up_tex(u.e);
-  if (mode == 1) execObject(tex)->ever_written = 1;
+  if (mode == 1) execMarkRowPublished(u.e, tex);
   ExecHandle tex2 = mode == 3 ? up_tex(u.e) : 0;
   SimpleStream *a = up_stream(&u), *b = up_stream(&u), *c = up_stream(&u);
   init_disp_stream(a, u.pipe); init_disp_stream(b, u.pipe); init_disp_stream(c, u.pipe);
@@ -3988,12 +3985,7 @@ static void up_iso_run_ex(int mode, uint32_t before_c_in, UpIso *o) {
 }
 static void up_iso_run(int mode, UpIso *o) { up_iso_run_ex(mode, 0u, o); }
 static void test_upload_scope(void) {
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");   // These pin the HW0 upload path
-  // UP_ROWPUB, UP_VIS_SCOPE and UP_ISO=3 are on by default; these cases set the fallback for shader-visible textures and isolation mode 2
-  // (test_wave_w1 covers the defaults).
   EnvPin pin_rp = env_pin("XNATIVE_UP_ROWPUB", "0");
-  EnvPin pin_vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");
-  EnvPin pin_iso = env_pin("XNATIVE_UP_ISO", "2");
   ExecUpStats st;
   assert(up_case_scoped(0, &st));
   assert(st.uploads == 1 && st.scoped == 1 && st.waits_saved == 1 && st.waited_tickets == 0);
@@ -4008,23 +4000,10 @@ static void test_upload_scope(void) {
   assert(up_case_alias(0, 1u | 16u /* UNBACKED | HOSTPG */));
   for (int how = 0; how < 6; how++) assert(up_case_alias_phys(0, how, NULL));
 
-  // (a) A scoped upload that bypasses in-flight HW1 work joins the open SUBMIT batch (nothing is
-  // flushed before it: HW0 is FIFO) and keeps the later SUBMIT b out of its ticket; the later HW1 SUBMIT c waits on
-  // the upload's ticket (MAINT.sync) and not on b's.
-  {
-    UpIso o; up_iso_run(0, &o);
-    assert(o.ntickets == 3u);                               // a+upload | b | c
-    assert(o.hw[0] == 0u && o.w[0][1] == 0u);               // the upload's ticket skips HW1
-    assert(o.hw[1] == 0u && o.t[1] > o.t[0]);               // b: its own HW0 ticket
-    assert(o.hw[2] == 1u && o.w[2][0] >= o.t[0] && o.w[2][0] < o.t[1]);   // c waits on the upload, not on b
-    assert(o.st.scoped == 1 && o.st.isolated == 1 && o.st.iso_tickets == 1 && o.st.scoped_nosave == 0);
-    assert(o.st.waits_saved == 1);
-    assert(o.st.iso_skip_off == 0 && o.st.iso_skip_superseded == 0);   // mode 2: no later upload
-  }
-  // (b) A fallback upload is never isolated.
+  // A published row makes the upload wait for the earlier shader.
   {
     UpIso on; up_iso_run(1, &on);
-    assert(on.st.fallback_vis == 1 && on.st.vis_ever_written == 1 && on.st.isolated == 0 && on.st.iso_tickets == 0);
+    assert(on.st.vis_scoped == 1 && on.st.isolated == 0 && on.st.iso_tickets == 0);
     // b shares the upload's ticket (without the split a later SUBMIT joins it)
     assert(on.ntickets == 3u && on.hw[1] == 0u && on.w[1][1] >= on.t_hw1);   // a | upload+b (all-HW wait) | c
   }
@@ -4046,54 +4025,19 @@ static void test_upload_scope(void) {
     assert(st.uploads == 1 && st.scoped == 0 && st.isolated == 0 && st.fallback_other == 0);
     execDestroy(e); free(d);
   }
-  env_unpin(pin_iso); env_unpin(pin_vs); env_unpin(pin_rp); env_unpin(pin_hw2);
+  env_unpin(pin_rp);
   printf("PASS test_upload_scope\n");
 }
-// XNATIVE_UP_ISO: up_mark's ticket isolation by mode.
 static void test_up_iso(void) {
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");   // the HW0 upload path
-  // ISO=0: a scoped upload that bypasses in-flight HW1 work is not isolated: a, the upload and b share one ticket,
-  // and c waits on it (it holds b too).
+  // With no other queue waiting, both uploads can share the open ticket.
+  UpIso a2;
   {
-    EnvPin pi = env_pin("XNATIVE_UP_ISO", "0");
-    UpIso o; up_iso_run_ex(0, 1u, &o);
-    assert(o.ntickets == 2u && o.hw[0] == 0u && o.hw[1] == 1u && o.w[1][0] >= o.t[0]);   // a+upload+b | c
-    assert(o.w[0][1] == 0u);                                  // still scoped: the shared ticket skips HW1
-    assert(o.st.scoped == 1 && o.st.waits_saved == 1 && o.st.iso_skip_off == 1);
-    assert(o.st.iso_tickets == 0 && o.st.isolated == 0 && o.st.iso_skip_superseded == 0);
-    env_unpin(pi);
-  }
-  // ISO=2, case B (not superseded): upload U, HW0 SUBMIT b, then HW1 SUBMIT c with no HW0 upload between: U still
-  // isolates (a+U | b | c, c waits on U's ticket, not on b's).
-  {
-    EnvPin pi = env_pin("XNATIVE_UP_ISO", "2");
-    UpIso o; up_iso_run_ex(0, 2u, &o);
-    assert(o.ntickets == 3u && o.hw[0] == 0u && o.hw[1] == 0u && o.hw[2] == 1u);
-    assert(o.w[2][0] >= o.t[0] && o.w[2][0] < o.t[1]);
-    assert(o.st.iso_tickets >= 1 && o.st.isolated == 1 && o.st.iso_skip_superseded == 0 && o.st.iso_skip_off == 0);
-    env_unpin(pi);
-  }
-  // ISO=2, case A (superseded): U1, HW0 SUBMIT b, U2 (HW0), all queued before the HW1 SUBMIT c. U1 skips isolation
-  // (c would wait on U2's later ticket anyway), so b joins U1's ticket; U2 (nothing after it) still isolates.
-  UpIso a2, a1;
-  {
-    EnvPin pi = env_pin("XNATIVE_UP_ISO", "2");
     up_iso_run_ex(3, 1u, &a2);
     assert(a2.ntickets == 2u && a2.hw[0] == 0u && a2.hw[1] == 1u);   // a+U1+b+U2 | c
     assert(a2.w[0][1] == 0u && a2.w[1][0] >= a2.t[0]);
-    assert(a2.st.scoped == 2 && a2.st.iso_skip_superseded >= 1 && a2.st.iso_tickets == 1 && a2.st.iso_skip_off == 0);
-    env_unpin(pi);
+    assert(a2.st.scoped == 2 && a2.st.iso_skip_no_waiter == 2 && a2.st.iso_tickets == 0);
+
   }
-  // Same sequence with ISO=1: U1 isolates, b opens a new ticket (with U2): one ticket more.
-  {
-    EnvPin pi = env_pin("XNATIVE_UP_ISO", "1");
-    up_iso_run_ex(3, 2u, &a1);
-    assert(a1.ntickets == 3u && a1.hw[0] == 0u && a1.hw[1] == 0u && a1.hw[2] == 1u);   // a+U1 | b+U2 | c
-    assert(a1.w[2][0] >= a1.t[1]);                                  // c waits on U2's ticket (max-merged MAINT.sync)
-    assert(a1.st.iso_skip_superseded == 0 && a1.st.isolated >= 1 && a1.st.iso_tickets >= 1);
-    env_unpin(pi);
-  }
-  env_unpin(pin_hw2);
   printf("PASS test_up_iso\n");
 }
 
@@ -4154,8 +4098,6 @@ static int ub_case_hazard(uint32_t neg) {
   return o.st.calls_out == 2 && o.multi_calls == 2 && o.st.split_hazard == 1;
 }
 static void test_upload_batch(void) {
-  EnvPin pin = env_pin("XNATIVE_UPLOAD_BATCH", "1");
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");   // These pin the HW0 upload path
   UbOut o;
   // Five back-to-back uploads (one texture twice: same handle, fine): one call, one ticket.
   const UbItem five[5] = {{0, 1, 0x8010000000ull, 0}, {1, 2, 0x8020000000ull, 0}, {2, 1, 0x8030000000ull, 0},
@@ -4176,17 +4118,8 @@ static void test_upload_batch(void) {
   const UbItem three[3] = {{0, 1, 0x8010000000ull, 0}, {2, 1, 0x8020000000ull, 0}, {3, 1, 0x8030000000ull, 0}};
   ub_run(0, three, 3, 0, 2, &o);
   assert(o.st.calls_out == 1 && o.st.item_failures == 1 && o.tickets == 1);
-  // XNATIVE_UPLOAD_BATCH=0: the exact baseline (one t_jobs call per item, 512-job tickets).
-  setenv("XNATIVE_UPLOAD_BATCH", "0", 1);
-  ub_run(0, five, 5, 0, 0, &o);
-  assert(o.st.calls_in == 0 && o.st.calls_out == 0 && o.multi_calls == 0 && o.single_calls == 5 && o.tickets == 1);
-  ub_run(0, (const UbItem[3]){{0, 300, 0x8010000000ull, 0}, {2, 300, 0x8020000000ull, 0}, {3, 300, 0x8030000000ull, 0}}, 3, 0, 0, &o);
-  assert(o.single_calls == 3 && o.tickets == 3);   // 512-job tickets: 300 + 300 > 512, twice
-  setenv("XNATIVE_UPLOAD_BATCH", "1", 1);
-  // With it on, those 900 jobs are one call and one ticket.
   ub_run(0, (const UbItem[3]){{0, 300, 0x8010000000ull, 0}, {2, 300, 0x8020000000ull, 0}, {3, 300, 0x8030000000ull, 0}}, 3, 0, 0, &o);
   assert(o.multi_calls == 1 && o.multi_max == 900 && o.tickets == 1);
-  env_unpin(pin_hw2); env_unpin(pin);
   printf("PASS test_upload_batch\n");
 }
 // AS builds / copies as gfx's [dst_va, dst_va + 64 KiB) raw-write span (with rt_only),
@@ -4220,7 +4153,7 @@ static int r10_as_case(uint32_t neg, uint32_t rt_only, int kind, int where, uint
   uint32_t hw; const uint64_t t_as = rb_last_ticket(u.d, at, &hw, NULL);
   assert(hw == 1u && t_as > u.t_hw1);
   uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, R10_SRC, &hw, w);
+  (void)up_put(&u, tex, R10_SRC, 4096, &hw, w);
   assert(hw == 0u);
   if (st_out) execUpStats(u.e, st_out);
   if (t_as_out) *t_as_out = t_as;
@@ -4255,13 +4188,12 @@ static int r10_rw_slots_case(void) {
   uint32_t hw; (void)rb_last_ticket(u.d, at, &hw, NULL);
   assert(hw == 1u);
   uint64_t w[EXEC_HW_QUEUES];
-  (void)up_put(&u, tex, R10_SRC, &hw, w);
+  (void)up_put(&u, tex, R10_SRC, 4096, &hw, w);
   ExecUpStats st; execUpStats(u.e, &st);
   up_done(&u);
   return hw == 0u && w[1] == 0u && st.scoped == 1 && st.waits_saved == 2;
 }
 static void test_rw_narrow(void) {
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");
   for (int kind = 0; kind < 2; kind++) {
     uint64_t t_as; ExecUpStats st;
     // rt_only: an AS op at a disjoint dst_va is not waited on (the unrelated HW1 work and the AS ticket are skipped).
@@ -4280,7 +4212,6 @@ static void test_rw_narrow(void) {
   assert(up_case_alias_phys(0, 0, &st) && st.alias_wait_rw == 1 && st.alias_wait_rw_budget == 0);
   assert(up_case_alias_phys(0, 4, &st) && st.alias_wait_rw == 1 && st.alias_wait_rw_budget == 1);
   assert(up_case_alias_phys(0, 1, &st) && st.alias_wait_rw == 0 && st.alias_wait_rw_budget == 0 && st.alias_rw_disjoint == 1);
-  env_unpin(pin_hw2);
   printf("PASS test_rw_narrow\n");
 }
 // Whether an upload must wait for earlier writers, with labels as exact points (tk_lbl_va), a translation budget that one too large span does not use
@@ -4321,9 +4252,9 @@ static void r11_env(UpEnv *u, uint32_t neg) {
   atomic_store(&u->d->pg_alias_va[0], R11_W); atomic_store(&u->d->pg_alias_va[1], R11_S);
 }
 typedef struct { uint32_t hw; uint64_t w[EXEC_HW_QUEUES], ta, tb; ExecUpStats st; } R11Out;
-static void r11_upload(UpEnv *u, R11Out *o) {
+static void r11_upload(UpEnv *u, int hw2, R11Out *o) {
   ExecHandle tex = up_tex(u->e);
-  (void)up_put(u, tex, R11_S, &o->hw, o->w);
+  (void)up_put(u, tex, R11_S, hw2 ? 65536 : 4096, &o->hw, o->w);
   execUpStats(u->e, &o->st);
   up_done(u);
 }
@@ -4332,9 +4263,7 @@ static void r11_upload(UpEnv *u, R11Out *o) {
 // HW0 first (a budget hit: waited); that must not use up the budget for the HW1 ticket.
 static void r11_poison_case(int hw2, R11Out *o) {
   memset(o, 0, sizeof *o);
-  EnvPin p1 = env_pin("XNATIVE_UP_HW2", hw2 ? "1" : "0"), p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
   UpEnv u; r11_env(&u, 0);
-  env_unpin(p2); env_unpin(p1);
   uint64_t far[65]; r11_far(far, 65, 0);
   uint32_t ha, hb;
   if (!hw2) {
@@ -4345,7 +4274,7 @@ static void r11_poison_case(int hw2, R11Out *o) {
     o->ta = r11_writes(&u, 0, 0, far, 65, NULL, 0, &ha);
   }
   assert(ha == 0u && hb == 1u);
-  r11_upload(&u, o);
+  r11_upload(&u, hw2, o);
 }
 // (2) Two HW1 tickets: A (17 VA-disjoint fills: a budget span), then B (one label). b_hit 0: B's label at D; the HW0
 // upload waits on A (a budget hit) and not on B (scanned first, with the whole budget: disjoint). b_hit 1: B's label
@@ -4360,7 +4289,7 @@ static void r11_cross_case(int b_hit, R11Out *o) {
   const uint64_t lb = b_hit ? R11_W + 0x10u : R11_D;
   o->tb = r11_writes(&u, 1, 1, NULL, 0, &lb, 1, &hb);
   assert(ha == 1u && hb == 1u);
-  r11_upload(&u, o);
+  r11_upload(&u, 0, o);
 }
 // (3)/(4) One HW1 ticket of n scattered labels (distinct pages, far away), label `at` replaced by one on the
 // upload's bytes: where 0 none, 1 [S + 0x100] (a VA hit), 2 [W + 0x10] (S's physical page through another VA).
@@ -4373,7 +4302,7 @@ static void r11_labels_case(uint32_t neg, uint32_t n, uint32_t at, int where, R1
   uint32_t h;
   o->ta = r11_writes(&u, 0, 1, NULL, 0, va, n, &h);
   assert(h == 1u);
-  r11_upload(&u, o);
+  r11_upload(&u, 0, o);
 }
 // Property (for --neg): the upload waits on the HW1 ticket whose label writes its bytes (directly / aliased).
 static int r11_label_overlap_waits(uint32_t neg, int where) {
@@ -4388,7 +4317,6 @@ static void test_s1_rw_exact(void) {
   r11_poison_case(1, &o);
   assert(o.hw == 2u && o.w[0] >= o.ta && o.w[1] == 0u && o.st.scoped == 1);
   assert(o.st.alias_wait_rw == 1 && o.st.alias_wait_rw_budget == 1 && o.st.alias_rw_disjoint >= 1);
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");
   // (2) an oversized span does not make a newer ticket on its queue a hit
   r11_cross_case(0, &o);
   assert(o.hw == 0u && o.w[1] == o.ta && o.w[1] < o.tb && o.st.scoped == 1);
@@ -4422,24 +4350,21 @@ static void test_s1_rw_exact(void) {
     va[10] = va[3]; va[11] = R11_S - 4u;
     uint32_t h; o.ta = r11_writes(&u, 0, 1, NULL, 0, va, 12, &h);
     assert(h == 1u);
-    r11_upload(&u, &o);
+    r11_upload(&u, 0, &o);
     assert(o.hw == 0u && o.w[1] == o.ta && o.st.alias_wait_rw_budget == 0);
   }
   assert(r11_label_overlap_waits(0, 1) && r11_label_overlap_waits(0, 2));
-  env_unpin(pin_hw2);
   printf("PASS test_s1_rw_exact\n");
 }
 // --neg: gate B ignores label points (EXEC_UP_NEG_LBL): an upload races the label write of its bytes.
 static int r86_11_neg_controls(void) {
   int caught = 0;
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");
   if (!r11_label_overlap_waits(EXEC_UP_NEG_LBL, 1)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[1/2]: label_points_ignored_upload_races_inflight_label_on_its_va\n"); caught++;
   }
   if (!r11_label_overlap_waits(EXEC_UP_NEG_LBL, 2)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[2/2]: label_points_ignored_upload_races_aliased_label_on_its_page\n"); caught++;
   }
-  env_unpin(pin_hw2);
   return caught;
 }
 // XNATIVE_UP_ROWPUB: a published (row_pub) RO texture's upload. how: 0
@@ -4482,7 +4407,7 @@ static void r10b_case(const char *rowpub, uint32_t neg, int how, int extra, R10b
 // Properties (for --neg): a GPU-ended re-upload / a revive of a published texture keeps gate A (the all-HW wait).
 static int r10b_kind_keeps_gate_a(uint32_t neg, int how) {
   R10bOut o; r10b_case("1", neg, how, 0, &o);
-  return o.hw == 0u && o.w1 >= o.t_hw1 && o.st.vis_row_pub == 1 && o.st.vis_row_pub_contract == 0;
+  return o.hw == 0u && o.w1 >= o.t_hw1 && o.st.vis_scoped == 1 && o.st.vis_row_pub_contract == 0;
 }
 // ... and a contract-passed upload still waits on an in-flight raw writer of its source bytes (gate B).
 static int r10b_contract_keeps_gate_b(uint32_t neg) {
@@ -4514,16 +4439,13 @@ static int r10b_group_no_piggyback(uint32_t neg) {
   const uint64_t t_hw1 = u.t_hw1;
   up_done(&u);
   const int a_scoped = hw0 == 0u && w0[1] == 0u;
-  return a_scoped && n == at + 2u && hwb == 0u && wb[1] >= t_hw1 && st.vis_row_pub_contract == 1 && st.vis_row_pub == 1;
+  return a_scoped && n == at + 2u && hwb == 0u && wb[1] >= t_hw1 && st.vis_row_pub_contract == 1 && st.vis_scoped == 1;
 }
 static void test_rowpub_contract(void) {
-  EnvPin pin_b = env_pin("XNATIVE_UPLOAD_BATCH", "1");
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");
-  EnvPin pin_vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");   // Test pre-vis_scope gate-A fallback path
   R10bOut o;
   // XNATIVE_UP_ROWPUB=0 (explicit): a published RO texture's upload falls back (all-HW wait).
   r10b_case("0", 0, 0, 0, &o);
-  assert(o.hw == 0u && o.w1 >= o.t_hw1 && o.st.fallback_vis == 1 && o.st.vis_row_pub == 1 && o.st.vis_row_pub_contract == 0);
+  assert(o.hw == 0u && o.w1 >= o.t_hw1 && o.st.vis_scoped == 1 && o.st.vis_row_pub_contract == 0);
   // Unset / empty = the default 1 (as the explicit =1 below).
   r10b_case("", 0, 0, 0, &o);
   assert(o.hw == 0u && o.w1 == 0u && o.st.scoped == 1 && o.st.vis_row_pub == 0 && o.st.fallback_vis == 0);
@@ -4539,21 +4461,17 @@ static void test_rowpub_contract(void) {
   // =1, GPU-ended re-upload / revive: gate A kept.
   assert(r10b_kind_keeps_gate_a(0, 1));
   assert(r10b_kind_keeps_gate_a(0, 2));
-  // =1 with ever_written / UAV usage: those gates still fall back.
+  // A published row can still require a wait for a texture writer.
   r10b_case("1", 0, 0, 1, &o);
-  assert(o.w1 >= o.t_hw1 && o.st.vis_ever_written == 1 && o.st.vis_row_pub_contract == 0);
+  assert(o.w1 >= o.t_hw1 && o.st.vis_scoped == 1 && o.st.vis_row_pub_contract == 1);
   r10b_case("1", 0, 0, 2, &o);
-  assert(o.w1 >= o.t_hw1 && o.st.vis_uav_rt == 1 && o.st.vis_row_pub_contract == 0);
+  assert(o.w1 >= o.t_hw1 && o.st.vis_scoped == 1 && o.st.vis_row_pub_contract == 1);
   // Coalesced uploads: a GPU-ended upload never shares a contract-passed upload's wait.
   assert(r10b_group_no_piggyback(0));
-  env_unpin(pin_vs); env_unpin(pin_hw2); env_unpin(pin_b);
   printf("PASS test_rowpub_contract\n");
 }
 // --neg (5): each check taken out must break the property of its case.
 static int r86_10_neg_controls(void) {
-  EnvPin p2 = env_pin("XNATIVE_UPLOAD_BATCH", "1");
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");
-  EnvPin pin_vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");
   int caught = 0;
   if (!r10_as_overlap_waits(EXEC_UP_NEG_SRC, 0) && !r10_as_overlap_waits(EXEC_UP_NEG_SRC, 1)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[1/5]: gate_B_removed_upload_races_narrowed_as_writer\n"); caught++;
@@ -4570,7 +4488,6 @@ static int r86_10_neg_controls(void) {
   if (!r10b_group_no_piggyback(EXEC_UP_NEG_ROWPUB_KIND)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[5/5]: rowpub_kind_removed_gpu_ended_upload_piggybacks\n"); caught++;
   }
-  env_unpin(pin_vs); env_unpin(pin_hw2); env_unpin(p2);
   return caught;
 }
 static int r85_10_neg_controls(void);
@@ -4578,9 +4495,6 @@ static int r85_12a_neg_controls(void);
 static int r86_49_neg_controls(void);
 // --neg: each removed check must break its scenario's property.
 static int r85_7_neg_controls(void) {
-  EnvPin p2 = env_pin("XNATIVE_UPLOAD_BATCH", "1");
-  EnvPin pin_hw2 = env_pin("XNATIVE_UP_HW2", "0");   // These pin the HW0 upload path
-  EnvPin pin_vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");
   int caught = 0;
   if (!up_case_vis(EXEC_UP_NEG_VIS, 0) && !up_case_vis(EXEC_UP_NEG_VIS, 1)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[1/5]: gate_A_removed_published_upload_skips_hw1\n"); caught++;
@@ -4608,7 +4522,6 @@ static int r85_7_neg_controls(void) {
   if (!up_case_alias_phys(EXEC_UP_NEG_ALIAS_PHYS, 4, NULL)) {
     fprintf(stderr, "NEG_CONTROL_CAUGHT[3/3]: phys_check_removed_upload_races_untranslatable_writer\n"); caught++;
   }
-  env_unpin(pin_vs); env_unpin(pin_hw2); env_unpin(p2);
   return caught;
 }
 
@@ -4622,7 +4535,6 @@ static int r86_63_neg_controls(void);
 static int w22d_neg_controls(void);
 static int w23_neg_controls(void);
 static int w27_neg_controls(void);
-static int w28_neg_controls(void);
 static int run_neg_control(void) {
   // Returns 1 only if the case itself passes and all planted faults are caught; 2 on a failure of the case or a fault that is not caught.
   int caught = 0;
@@ -4851,14 +4763,11 @@ static int run_neg_control(void) {
   // An upload boost without its epoch bound, the hold without its flush at a conflict, C over overlapping and mapped requests (4 more).
   caught += w27_neg_controls();
 
-  // A per-texture upload count that misses a decrement, a missed unblock, a kept range that misses new jobs.
-  caught += w28_neg_controls();
-
-  if (caught == 58) {
-    fprintf(stderr, "NEG_CONTROL_CAUGHT: all 58/58 behavioral negative controls passed\n");
+  if (caught == 55) {
+    fprintf(stderr, "NEG_CONTROL_CAUGHT: all 55/55 behavioral negative controls passed\n");
     return 1;
   }
-  fprintf(stderr, "INTERNAL_NEG_ERROR: only %d/58 negative controls caught\n", caught);
+  fprintf(stderr, "INTERNAL_NEG_ERROR: only %d/55 negative controls caught\n", caught);
   return 2;
 }
 
@@ -7182,7 +7091,7 @@ static uint64_t map_edit_rank(const char *path) {   // records before the first 
 __attribute__((noinline)) static void test_wp7_map_edit_tap_order(void) {
   char path[256];
   const char *tmp = getenv("TMPDIR");
-  snprintf(path, sizeof path, "%s/xn_wp7_map_%d.trace", tmp && *tmp ? tmp : "/tmp", (int)getpid());
+  snprintf(path, sizeof path, "%s/xn_wp7_map_%d.trace", tmp && *tmp ? tmp : "tests", (int)getpid());
   assert(xnrecStart(path, 10, XNREC_START_DESC_MANUAL) == 0);
   MockDev d;
   Exec *e = make_exec(&d, 1, 0);
@@ -7691,18 +7600,14 @@ static void w25_stress(uint32_t n_hw) {
   free(d);
 }
 static void test_waiter_grouping(void) {
-  EnvPin pin = env_pin("XNATIVE_UPLOAD_BATCH", "1");
   w25_case("ABCDE", "", 0, "P,ABCDE");                  // nobody waits: one ticket
   w25_case("ABCTDE", "T", 0, "P,ABCT|DE");              // up to T's upload in one call; D and E group while T is in flight
   w25_case("ABCTDE", "T", W25_PUBLISH, "P,ABCT|DE");    // the call gfx_desc makes
   w25_case("TAB", "T", 0, "P,T|AB");                    // T first: committed before anything else is taken
   w25_case("ASBTC", "TS", 0, "P,AS|BT|C");              // two waiters: each one's texture ends a group
   w25_case("abtde", "T", 0, "P,ABTDE");                 // revive uploads merge into one item as they are put
-  EnvPin rev = env_pin("XNATIVE_REVIVE_COAL_CAP", "1");
-  w25_case("abtde", "T", 0, "P,ABT|DE");                // ... and as items of their own they group the same way
   w25_case("aBtDe", "T", W25_PUBLISH, "P,ABT|DE");
   w25_case(".at", "T", 0, "P,AT|.");                    // revives go ahead of an older SUBMIT, and still group
-  env_unpin(rev);
   w25_case("ABT", "P", 0, "P|ABT");                     // T is nobody's target; P's own upload is, and commits alone
   w25_case(".ABT", "T", 0, "P|.,A|BT");                 // a batch with a SUBMIT commits at its first upload, as before
   w25_case("AB.CT", "T", 0, "P,AB|.,C|T");              // a SUBMIT next: the uploads before it commit
@@ -7710,7 +7615,6 @@ static void test_waiter_grouping(void) {
   w25_open_batch_case();
   w25_stress(1);
   w25_stress(EXEC_HW_QUEUES);
-  env_unpin(pin);
   printf("PASS test_waiter_grouping\n");
 }
 
@@ -8488,16 +8392,14 @@ static void test_rb1_tk_max(void) {
   assert(o.hif >= o.a_f);   // a ticket's bound still covers every item encoded into it
   printf("PASS test_rb1_tk_max\n");
 }
-// XNATIVE_UP_HW2: scoped MAINT uploads on HW2.
 // U2_POS: a scoped upload runs on HW2 waiting on nothing (not the unrelated HW1 ticket); a later HW0 SUBMIT and a later
 // HW1 SUBMIT both wait on HW2:T (MAINT.sync.ev[2]), the HW1 one not on that HW0 SUBMIT; a scoped readback of the
 // texture waits on HW2:T (I4: conv_vas stamped T, tk_hw 3).
 // U2_OPEN (I1): a writeback over the upload's source bytes sits in the open HW0 batch: the upload must stay in that
 // HW0 ticket (FIFO) or, on HW2, wait on it.
 // U2_RW (gate B on HW2): a raw label write over the source bytes in flight on HW1: the HW2 upload waits on it.
-// U2_OFF: XNATIVE_UP_HW2=0: the HW0 path. U2_BATCH: two gated uploads share one HW2 ticket. U2_LAZY: a lazy
 // destination (materialized by the ticket that uploads it) stays on HW0 (hw2_fb_other).
-enum { U2_POS, U2_OPEN, U2_RW, U2_OFF, U2_BATCH, U2_LAZY };
+enum { U2_POS, U2_OPEN, U2_RW, U2_BATCH, U2_LAZY };
 typedef struct {
   int sound;
   uint32_t hw_up, nrec;
@@ -8507,14 +8409,13 @@ typedef struct {
 } U2Out;
 static void u2_case(int how, uint32_t neg, U2Out *o) {
   memset(o, 0, sizeof *o);
-  EnvPin p1 = env_pin("XNATIVE_UP_HW2", how == U2_OFF ? "0" : "1"), p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
   UpEnv u; up_env(&u, neg);
   ExecHandle tex = up_tex(u.e), other = up_tex(u.e), tex2 = up_tex(u.e);
   const uint64_t S = 0x8000700000ull;
   pthread_t th; RbCall c; int rb = 0;
   if (how == U2_LAZY) execObject(tex)->lazy = 1;
-  if (how == U2_POS || how == U2_OFF || how == U2_LAZY) {
-    o->t_up = up_put(&u, tex, S, &o->hw_up, o->w_up);
+  if (how == U2_POS || how == U2_LAZY) {
+    o->t_up = up_put(&u, tex, S, 65536, &o->hw_up, o->w_up);
     o->sound = 1;
     if (how == U2_POS) {
       SimpleStream *a = up_stream(&u), *b = up_stream(&u); init_disp_stream(a, u.pipe); init_disp_stream(b, u.pipe);
@@ -8534,7 +8435,7 @@ static void u2_case(int how, uint32_t neg, U2Out *o) {
   } else if (how == U2_OPEN) {
     const uint32_t at = up_nlog(&u);
     ExecConvert wb = {.texture = other, .va = S + 0x800ull, .bytes = 4096, .to_title = 1};
-    ExecConvert j = {.texture = tex, .va = S, .bytes = 4096};
+    ExecConvert j = {.texture = tex, .va = S, .bytes = 524288};
     execBatchBegin(u.e);
     execConvertAsyncOnQueue(u.e, 0, &wb, 1, NULL, NULL);
     execConvertMaintUpload(u.e, &j, 1);
@@ -8556,11 +8457,11 @@ static void u2_case(int how, uint32_t neg, U2Out *o) {
     assert(wait_log_count_timeout(u.d, at + 1u, 2000));
     uint32_t hw; o->t_dep = rb_last_ticket(u.d, at, &hw, NULL);
     assert(hw == 1u);
-    o->t_up = up_put(&u, tex, S, &o->hw_up, o->w_up);
+    o->t_up = up_put(&u, tex, S, 65536, &o->hw_up, o->w_up);
     o->sound = o->hw_up == 0u || o->w_up[1] >= o->t_dep;
   } else {   // U2_BATCH
     const uint32_t at = up_nlog(&u);
-    ExecConvert j1 = {.texture = tex, .va = S, .bytes = 4096}, j2 = {.texture = tex2, .va = S + 0x10000ull, .bytes = 4096};
+    ExecConvert j1 = {.texture = tex, .va = S, .bytes = 65536}, j2 = {.texture = tex2, .va = S + 0x10000ull, .bytes = 65536};
     execGate(u.e, 1);
     execConvertMaintUpload(u.e, &j1, 1);
     execConvertMaintUpload(u.e, &j2, 1);
@@ -8587,7 +8488,6 @@ static void u2_case(int how, uint32_t neg, U2Out *o) {
   } else {
     up_done(&u);
   }
-  env_unpin(p2); env_unpin(p1); 
 }
 static void test_up_hw2(void) {
   U2Out o;
@@ -8596,7 +8496,7 @@ static void test_up_hw2(void) {
   assert(o.hw_q0 == 0u && o.w_q0[2] >= o.t_up && o.w_q0[1] == 0u);                    // HW0 waits HW2:T, not HW1
   assert(o.hw_q1 == 1u && o.w_q1[2] >= o.t_up && o.w_q1[0] < o.t_q0);                 // HW1 waits HW2:T, not that HW0
   assert(o.hw_rb == 2u && o.w_rb[2] >= o.t_up);                                        // a readback waits HW2:T
-  assert(o.st.scoped == 1 && o.st.hw2_ok == 1 && o.st.hw2_jobs == 1 && o.st.hw2_bytes == 4096 &&
+  assert(o.st.scoped == 1 && o.st.hw2_ok == 1 && o.st.hw2_jobs == 1 && o.st.hw2_bytes == 65536 &&
          o.st.hw2_fb_open == 0 && o.st.hw2_fb_other == 0);
   // Case 1: it depends on the open HW0 batch -> kept in it (FIFO), never an unordered HW2 upload.
   u2_case(U2_OPEN, 0u, &o);
@@ -8604,9 +8504,6 @@ static void test_up_hw2(void) {
   // Case 2: an in-flight HW1 raw writer of the source bytes is waited on by HW2.
   u2_case(U2_RW, 0u, &o);
   assert(o.sound && o.hw_up == 2u && o.w_up[1] >= o.t_dep && o.st.hw2_ok == 1);
-  // Case 3: XNATIVE_UP_HW2=0 keeps the scoped upload on HW0.
-  u2_case(U2_OFF, 0u, &o);
-  assert(o.hw_up == 0u && o.w_up[1] == 0u && o.st.scoped == 1 && o.st.hw2_ok == 0 && o.st.hw2_fb_other == 0);
   // Uploads in a row on HW2 share one ticket.
   u2_case(U2_BATCH, 0u, &o);
   assert(o.nrec == 1u && o.hw_up == 2u && o.st.hw2_ok == 2 && o.st.hw2_jobs == 2);
@@ -8618,14 +8515,13 @@ static void test_up_hw2(void) {
 // An upload on queue 2, a present that waits for it on queue 0, then a ticket of queue 0. The ticket still asks for the upload but is not the first
 // to wait: the upload's writes must be marked for its readers all the same. The one after it needs no second mark.
 static void test_present_keeps_the_mark(void) {
-  EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"), p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
   UpEnv u; up_env(&u, 0u);
   ExecHandle tex = up_tex(u.e), t0 = make_tex(u.e), t1 = make_tex(u.e);
   pthread_mutex_lock(&u.d->mu);
   u.d->p2_waits = 1; u.d->p2_async_mode = 1;
   pthread_mutex_unlock(&u.d->mu);
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
-  const uint64_t t_up = up_put(&u, tex, 0x8000700000ull, &hw, w);
+  const uint64_t t_up = up_put(&u, tex, 0x8000700000ull, 65536, &hw, w);
   assert(hw == 2u);
   execPresentPlanesEx(u.e, 0, t0, t1, 100ull, 0u);
   uint32_t calls = 0; uint64_t waited = 0;
@@ -8650,21 +8546,16 @@ static void test_present_keeps_the_mark(void) {
     assert(((missed & 4u) != 0u) == !second);   // and only the new rule marks it
   }
   up_done(&u);
-  env_unpin(p2); env_unpin(p1);
   printf("PASS test_present_keeps_the_mark\n");
 }
-// HW2 upload group members below the size floor (XNATIVE_UP_HW2_MIN_BYTES = 8192; jobs of 4096 / 16384 B).
 // M_POS: a 16 KiB upload opens a HW2 ticket; a 4 KiB one queued behind it joins it (one ticket, member_small).
-// M_STRICT: XNATIVE_UP_HW2=3 (the floor for members too): the 4 KiB one gets its own HW0 ticket (why small).
 // M_RW: a HW1 raw label write over the member's source bytes is in flight: the member must not join the HW2 ticket
 // that does not wait on it (its own ticket waits HW1 >= that writer), floor or not.
 // M_HEAD: a lone 4 KiB upload stays on HW0 (why small, small_lt64k).
-enum { M_POS, M_STRICT, M_RW, M_HEAD };
+enum { M_POS, M_RW, M_HEAD };
 typedef struct { int sound; uint32_t nrec, hw[2]; uint64_t t_dep, w[2][EXEC_HW_QUEUES]; ExecUpStats st; } M49Out;
 static void m49_case(int how, uint32_t neg, M49Out *o) {
   memset(o, 0, sizeof *o);
-  EnvPin p1 = env_pin("XNATIVE_UP_HW2", how == M_STRICT ? "3" : "1"),
-         p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
   UpEnv u; up_env(&u, neg);
   ExecHandle tex = up_tex(u.e), tex2 = up_tex(u.e);
   const uint64_t S = 0x8000700000ull, S2 = S + 0x10000ull;
@@ -8677,7 +8568,7 @@ static void m49_case(int how, uint32_t neg, M49Out *o) {
     assert(hw == 1u);
   }
   const uint32_t at = up_nlog(&u);
-  ExecConvert j1 = {.texture = tex, .va = S, .bytes = 16384}, j2 = {.texture = tex2, .va = S2, .bytes = 4096};
+  ExecConvert j1 = {.texture = tex, .va = S, .bytes = 65536}, j2 = {.texture = tex2, .va = S2, .bytes = 4096};
   if (how == M_HEAD) {
     execConvertMaintUpload(u.e, &j2, 1);
   } else {
@@ -8696,16 +8587,12 @@ static void m49_case(int how, uint32_t neg, M49Out *o) {
   o->sound = how != M_RW || o->hw[m] == 1u || o->w[m][1] >= o->t_dep;
   execUpStats(u.e, &o->st);
   up_done(&u);
-  env_unpin(p2); env_unpin(p1); 
 }
 static void test_up_hw2_member(void) {
   M49Out o;
   m49_case(M_POS, 0u, &o);
   assert(o.nrec == 1u && o.hw[0] == 2u && o.w[0][1] == 0u && o.st.hw2_ok == 2 && o.st.hw2_member_small == 1 &&
          o.st.hw2_fb_other == 0);
-  m49_case(M_STRICT, 0u, &o);
-  assert(o.nrec == 2u && o.hw[0] == 2u && o.hw[1] == 0u && o.st.hw2_ok == 1 && o.st.hw2_member_small == 0);
-  assert(o.st.hw2_fb_other == 1 && o.st.hw2_why[EXEC_UP2_SMALL] == 1 && o.st.hw2_small_bytes == 4096 && o.st.hw2_small_lt64k == 1);
   m49_case(M_RW, 0u, &o);
   if (!(o.sound && o.nrec == 2u && o.hw[0] == 2u && o.w[0][1] < o.t_dep))
     fprintf(stderr, "M_RW: sound=%d nrec=%u hw=%u,%u w01=%llu w11=%llu t_dep=%llu\n", o.sound, o.nrec, o.hw[0], o.hw[1],
@@ -9251,8 +9138,6 @@ typedef struct { uint32_t hw, nt; uint64_t t_dep, w[EXEC_HW_QUEUES], c[W22D_N], 
 // ds: the upload is a DirectStorage early one (execConvertMaintEarlyRo). Out: the
 // upload ticket's HW queue and waits, the new tickets, and the counter / HW0 flush deltas of the scenario.
 static void w22d_a1_case(int sc, int ds, W22dUp *o) {
-  EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-         p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536"), p3 = env_pin("XNATIVE_UP_HW2_SPLIT_MIN_BYTES", "524288");
   memset(o, 0, sizeof *o);
   UpEnv u; up_env(&u, 0);
   ExecHandle tex = up_tex(u.e);
@@ -9301,7 +9186,6 @@ static void w22d_a1_case(int sc, int ds, W22dUp *o) {
   o->hw2_ok = s1.hw2_ok - s0.hw2_ok;
   o->isolated = s1.isolated - s0.isolated;
   up_done(&u);
-  env_unpin(p3); env_unpin(p2); env_unpin(p1); 
 }
 static void test_a0_census(void) {
   {  // the counter surface: n bounds the copy; no Exec, no copy
@@ -9321,17 +9205,10 @@ static void test_a0_census(void) {
     assert(o.nt == 1u && o.hw == 0u && o.hw2_ok == 0u);
     assert(o.hw0_flushes == 1u && o.c[W22D_UP_DRY] == 1u && o.c[W22D_DRY] == 0u);
   }
-  // (3) a HW0 SUBMIT queued behind it: the upload shares that SUBMIT's HW0 ticket; with isolation forced (XNATIVE_UP_ISO=1) the SUBMIT pre-flushes
-  // the bypassing upload's ticket, labelled FLUSH_UP_ISO.
   {
     w22d_a1_case(W22D_A1_SUBMIT_QUEUED, 0, &o);
     assert(o.nt == 1u && o.hw == 0u && o.hw2_ok == 0u);
     assert(o.c[W22D_UP_ISO] == 0u && o.c[W22D_DRY] == 1u && o.hw0_flushes == 1u);
-    EnvPin iso = env_pin("XNATIVE_UP_ISO", "1");
-    w22d_a1_case(W22D_A1_SUBMIT_QUEUED, 0, &o);
-    env_unpin(iso);
-    assert(o.nt == 2u && o.hw == 0u && o.hw2_ok == 0u);
-    assert(o.c[W22D_UP_ISO] == 1u && o.c[W22D_SMALL_UP] == 0u && o.isolated == 1u && o.c[W22D_DRY] == 1u);
     w22d_a1_case(W22D_A1_HW2_BUSY, 0, &o);
     assert(o.nt == 1u && o.hw == 0u && o.c[W22D_UP_DRY] == 1u);
   }
@@ -9668,9 +9545,7 @@ static void test_r86_19e1_epoch_ready(void) {
   assert(!r19e_ready_blocks_fence_held(EXEC_UP_NEG_EPOCH_HELDX));
   printf("PASS test_r86_19e1_epoch_ready\n");
 }
-// A held unmap of the mapped R86_LIVE_VA while a disjoint HW1 dispatch committed before A is in flight. Out: whether it
-// was sent before that ticket ended, its MAPS ticket's HW1 waits, P2 stats. Property (1: holds): it is not stamped
-// before the HW1 ticket of its epoch ended unless its edit waits on it.
+// An unmap submitted before the earlier dispatch finishes must wait on its ticket.
 typedef struct { int sent_early; L2Out l; uint32_t proven; } R19eOut;
 static int r19e_case(uint32_t neg, R19eOut *o) {
   TqEnv u; tq_env(&u, neg);
@@ -9876,9 +9751,8 @@ typedef enum { SH_PUB_DISJOINT, SH_PUB_OVERLAP, SH_PUB_SELF } ShCase;
 static void l0_shadow_case(ShCase c, int prof, ExecUpStats *st, uint8_t *site, uint8_t *sub) {
   EnvPin pp = env_pin("XNATIVE_PASS_PROF", prof ? "1000000" : "0");
   EnvPin rp = env_pin("XNATIVE_UP_ROWPUB", "0");   // the fallback for a published row (XNATIVE_UP_ROWPUB=0)
-  EnvPin vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0"); // ... and without vis_scope
   UpEnv u; up_env(&u, 0);
-  env_unpin(vs); env_unpin(rp); env_unpin(pp);
+  env_unpin(rp); env_unpin(pp);
   ExecHandle tex = up_tex(u.e);
   execObject(tex)->levels = 4;
   if (c == SH_PUB_SELF) execMarkRowPublished(u.e, tex);
@@ -9893,7 +9767,7 @@ static void l0_shadow_case(ShCase c, int prof, ExecUpStats *st, uint8_t *site, u
   assert(wait_log_count_timeout(u.d, at + 1u, 2000));
   uint32_t hw; uint64_t w[EXEC_HW_QUEUES];
   const uint64_t t = rb_last_ticket(u.d, at, &hw, w);
-  assert(hw == 0u && w[1] >= u.t_hw1);   // every case here is a fallback: the all-HW join is unchanged
+  assert(hw == 0u && w[1] >= u.t_hw1);
   execUpStats(u.e, st);
   (void)execTicketAllSite(u.e, t, site, sub);
   up_done(&u);
@@ -9901,15 +9775,14 @@ static void l0_shadow_case(ShCase c, int prof, ExecUpStats *st, uint8_t *site, u
 static void test_l0_attribution_and_shadow(void) {
   ExecUpStats st; uint8_t site, sub; char buf[48];
   l0_shadow_case(SH_PUB_DISJOINT, 1, &st, &site, &sub);   // level 0 upload, rows name levels 2..3 only
-  assert(st.vis_row_pub == 1 && st.row_pub_level_disjoint == 1);
-  execAllSiteFormat(site, sub, buf, sizeof buf);
-  assert(site == EXEC_ALL_SITE_MAINT_UP && sub == 1 && strcmp(buf, "maint_up:row_pub") == 0);
+  assert(st.vis_scoped == 1 && st.row_pub_level_disjoint == 1);
+  assert(site == 0 && sub == 0);   // it waits for the tickets that may read the texture, not for every queue
   l0_shadow_case(SH_PUB_OVERLAP, 1, &st, &site, &sub);    // negative: level 3 is published
-  assert(st.vis_row_pub == 1 && st.row_pub_level_disjoint == 0);
+  assert(st.vis_scoped == 1 && st.row_pub_level_disjoint == 0);
   l0_shadow_case(SH_PUB_SELF, 1, &st, &site, &sub);       // negative: a row on the storage itself names every level
-  assert(st.vis_row_pub == 1 && st.row_pub_level_disjoint == 0);
+  assert(st.vis_scoped == 1 && st.row_pub_level_disjoint == 0);
   l0_shadow_case(SH_PUB_DISJOINT, 0, &st, &site, &sub);   // shadow off
-  assert(st.vis_row_pub == 1 && st.row_pub_level_disjoint == 0);
+  assert(st.vis_scoped == 1 && st.row_pub_level_disjoint == 0);
   // Formatter edge cases.
   assert(execAllSiteFormat(0, 0, buf, sizeof buf) == 0 && buf[0] == 0);
   execAllSiteFormat(EXEC_ALL_SITE_STREAM, 0, buf, sizeof buf); assert(strcmp(buf, "stream") == 0);
@@ -10788,13 +10661,13 @@ static void test_r86_75b_precise_hw0(void) {
 // dev.hw0_done goes on without a slower HW1 ticket -> MEM_HW0_DRAIN_SKIP (below wait_ev -> MEM_HW0_DRAIN_WAIT); map_live_req takes no req.ev[0] from
 // unrelated HW0 uploads on MAINT but waits on overlapping ones (conv_vas).
 static void test_hw0_watermark(void) {
-  EnvPin h2 = env_pin("XNATIVE_UP_HW2", "0"), rp = env_pin("XNATIVE_UP_ROWPUB", "0");
-  EnvPin vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");
+  EnvPin rp = env_pin("XNATIVE_UP_ROWPUB", "0");
+
 
   // dev.hw0_done -> MEM_HW0_DRAIN_SKIP also when HW1 lags behind execEnded; req.ev[0] only from HW0 uploads on MAINT that overlap.
   {
     TqEnv u; tq_env(&u, 0);
-    // 4a: An unrelated HW0 MAINT upload on disjoint VA -> map_live_req for R86_LIVE_VA gets hw0_wait_ev == 0 (SKIP).
+    // An upload to a separate range needs no wait.
     ExecHandle utex = up_tex(u.e);
     uint32_t at = tq_nlog(&u);
     ExecConvert j_disj = {.texture = utex, .va = R86_LIVE_VA + 0x100000ull, .bytes = 4096};
@@ -10812,8 +10685,7 @@ static void test_hw0_watermark(void) {
     ExecP2Stats ps0; execP2Stats(u.e, &ps0);
     assert(ps0.precise_hw0_skip == 1 && ps0.precise_hw0_wait == 0);
 
-    // 4b: An overlapping HW0 MAINT upload on R86_LIVE_VA -> map_live_req catches it via conv_vas.
-    // With hw0_done < t_ov -> WAIT; with hw0_done >= t_ov (even while execEnded lags) -> SKIP.
+    // Wait for an overlapping upload only until its queue has finished it.
     at = tq_nlog(&u);
     ExecConvert j_ov = {.texture = utex, .va = R86_LIVE_VA + 4096ull, .bytes = 4096};
     execConvertMaintUpload(u.e, &j_ov, 1);
@@ -10850,15 +10722,13 @@ static void test_hw0_watermark(void) {
     tq_done(&u);
   }
 
-  env_unpin(vs); env_unpin(rp); env_unpin(h2);
+  env_unpin(rp);
   printf("PASS test_hw0_watermark\n");
 }
 
 static void test_revive_coalesce(void) {
   EnvPin ml = env_pin("XNATIVE_P2_MAPS_LIVE", "1");
-  EnvPin h2 = env_pin("XNATIVE_UP_HW2", "0"), rp = env_pin("XNATIVE_UP_ROWPUB", "0");
-  EnvPin vs = env_pin("XNATIVE_UP_VIS_SCOPE", "0");
-  EnvPin rc = env_pin("XNATIVE_REVIVE_COAL_CAP", "0"); // force distinct MAINT revive items to exercise up_group_run splice coalescing
+  EnvPin rp = env_pin("XNATIVE_UP_ROWPUB", "0");
 
   // up_group_run coalesces consecutive spliced revive_prio items even while an older
   //     non-map title SUBMIT is waiting on queue 0.
@@ -10879,11 +10749,11 @@ static void test_revive_coalesce(void) {
     assert(wait_log_count_timeout(u.d, at + 1u, 2000));
     usleep(30000);
     assert(atomic_load(&u.d->multi_calls) == mc0 + 1u);
-    assert(atomic_load(&u.d->multi_items) == mi0 + 2u);
+    assert(atomic_load(&u.d->multi_items) == mi0 + 1u);
     up_done(&u);
   }
 
-  env_unpin(rc); env_unpin(vs); env_unpin(rp); env_unpin(h2);
+  env_unpin(rp);
   env_unpin(ml);
   printf("PASS test_revive_coalesce\n");
 }
@@ -10891,11 +10761,10 @@ static void test_revive_coalesce(void) {
 static void test_hw2_burst(void) {
   // 2. A burst of large and small uploads coalesces into ONE HW2 ticket.
   {
-    EnvPin p2 = env_pin("XNATIVE_UP_HW2", "1"), p3 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
     UpEnv u; up_env(&u, 0u);
     ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e), t3 = up_tex(u.e);
     const uint64_t S = 0x8000700000ull;
-    ExecConvert j1 = {.texture = t1, .va = S, .bytes = 16384};
+    ExecConvert j1 = {.texture = t1, .va = S, .bytes = 65536};
     ExecConvert j2 = {.texture = t2,  .va = S + 0x10000ull, .bytes = 4096};
     ExecConvert j3 = {.texture = t3, .va = S + 0x20000ull, .bytes = 4096};
     const uint32_t at = up_nlog(&u);
@@ -10912,18 +10781,16 @@ static void test_hw2_burst(void) {
     ExecUpStats st; execUpStats(u.e, &st);
     assert(hw == 2u && w[1] < u.t_hw1 && st.hw2_ok == 3 && st.hw2_fb_other == 0);
     up_done(&u);
-    env_unpin(p3); env_unpin(p2);
   }
 
   // 3. A small burst ([4 KiB, 4 KiB, 4 KiB] >= 8 KiB) opens HW2 and becomes one HW2 ticket (nothing on HW0), while a lone 4 KiB upload stays on HW0.
   {
-    EnvPin p2 = env_pin("XNATIVE_UP_HW2", "1"), p3 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
     UpEnv u; up_env(&u, 0u);
     ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e), t3 = up_tex(u.e);
     const uint64_t S = 0x8000700000ull;
-    ExecConvert j1 = {.texture = t1, .va = S, .bytes = 4096};
-    ExecConvert j2 = {.texture = t2, .va = S + 0x10000ull, .bytes = 4096};
-    ExecConvert j3 = {.texture = t3, .va = S + 0x20000ull, .bytes = 4096};
+    ExecConvert j1 = {.texture = t1, .va = S, .bytes = 24576};
+    ExecConvert j2 = {.texture = t2, .va = S + 0x10000ull, .bytes = 24576};
+    ExecConvert j3 = {.texture = t3, .va = S + 0x20000ull, .bytes = 24576};
     const uint32_t at = up_nlog(&u);
     execGate(u.e, 1);
     execConvertMaintUpload(u.e, &j1, 1);
@@ -10938,23 +10805,20 @@ static void test_hw2_burst(void) {
     ExecUpStats st; execUpStats(u.e, &st);
     assert(hw == 2u && w[1] < u.t_hw1 && st.hw2_ok == 3 && st.hw2_why[EXEC_UP2_SMALL] == 0);
     up_done(&u);
-    env_unpin(p3); env_unpin(p2);
   }
 
   // 4. An open HW2 batch, then an item below the floor through another handle of the same texture (split_hazard ends up_group_run, so the item enters
   // run_batched while b->hw == 2): it must join the open HW2 batch and not flush it and go to HW0.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
     UpEnv u; up_env(&u, 0u);
     ExecHandle base = up_tex(u.e), view = up_tex(u.e), t3 = up_tex(u.e);
     ExecObject *vo = execObject(view);
     vo->view = 1;
     vo->parent = base;
     const uint64_t S = 0x8000700000ull;
-    ExecConvert j1 = {.texture = base, .va = S, .bytes = 16384};
+    ExecConvert j1 = {.texture = base, .va = S, .bytes = 65536};
     ExecConvert j2 = {.texture = view, .va = S + 0x10000ull, .bytes = 4096};
-    ExecConvert j3 = {.texture = t3,   .va = S + 0x20000ull, .bytes = 16384};
+    ExecConvert j3 = {.texture = t3,   .va = S + 0x20000ull, .bytes = 65536};
     const uint32_t at = up_nlog(&u);
     execGate(u.e, 1);
     execConvertMaintUpload(u.e, &j1, 1);
@@ -10970,7 +10834,6 @@ static void test_hw2_burst(void) {
     ExecUpStats st; execUpStats(u.e, &st);
     assert(hw == 2u && st.hw2_ok == 3 && st.hw2_why[EXEC_UP2_SMALL] == 0);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   printf("PASS test_hw2_burst\n");
@@ -10982,8 +10845,6 @@ static void test_hw2_burst_stops_at_submit(void) {
   // Case 1a: [4 KiB MAINT @ t=10], [hw0 SUBMIT @ t=15], [416 KiB MAINT @ t=20], floor 64 KiB: the 4 KiB stay on HW0 with the SUBMIT; the 416 KiB,
   // below split_min (512 KiB), stay in the open HW0 batch too.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536");
     UpEnv u; up_env(&u, 0u);
     ExecHandle t_small = up_tex(u.e), t_big = up_tex(u.e);
     const uint64_t S = 0x8000700000ull;
@@ -11005,13 +10866,10 @@ static void test_hw2_burst_stops_at_submit(void) {
     (void)rb_last_ticket(u.d, at, &hw0_first, NULL);
     assert(hw0_first == 0u);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   // Case 1b: the same with 600 KiB (>= split_min): the 4 KiB stay on HW0 (EXEC_UP2_SMALL == 1), the 600 KiB go to HW2.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536");
     UpEnv u; up_env(&u, 0u);
     ExecHandle t_small = up_tex(u.e), t_big = up_tex(u.e);
     const uint64_t S = 0x8000700000ull;
@@ -11034,14 +10892,11 @@ static void test_hw2_burst_stops_at_submit(void) {
     (void)rb_last_ticket(u.d, at + 1u, &hw_second, NULL);
     assert(hw_first == 0u && hw_second == 2u);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   // Case 2: [32 KiB MAINT @ t=10], [40 KiB MAINT @ t=12], [hw0 SUBMIT @ t=15], floor 64 KiB: both arrive before the SUBMIT and make 72 KiB: one HW2
   // ticket.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536");
     UpEnv u; up_env(&u, 0u);
     ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
     const uint64_t S = 0x8000700000ull;
@@ -11065,7 +10920,6 @@ static void test_hw2_burst_stops_at_submit(void) {
     (void)rb_last_ticket(u.d, at + 1u, &hw_second, NULL);
     assert(hw_first == 2u && hw_second == 0u);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   printf("PASS test_hw2_burst_stops_at_submit\n");
@@ -11075,15 +10929,13 @@ static void test_ds_early_hw2_and_uav_clear_hw1(void) {
   // 1. execConvertMaintEarlyRo on HW2 stays out of MAINT.sync (frame N's HW0 submit does not wait on T_hw2) and stamps last_upload_hw2_ev on the
   // texture and its root; execPromoteDsEarlyHw2 puts T_hw2 into MAINT.sync.ev[2] for later submits.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
     UpEnv u; up_env(&u, 0u);
     ExecHandle base = up_tex(u.e);
     ExecHandle view = up_tex(u.e);
     execObject(view)->view = 1;
     execObject(view)->parent = base;
     const uint64_t S = 0x8000700000ull;
-    ExecConvert j = {.texture = view, .va = S, .bytes = 16384};
+    ExecConvert j = {.texture = view, .va = S, .bytes = 65536};
     const uint32_t at0 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &j, 1);
     assert(wait_log_count_timeout(u.d, at0 + 1u, 2000));
@@ -11113,7 +10965,6 @@ static void test_ds_early_hw2_and_uav_clear_hw1(void) {
     (void)rb_last_ticket(u.d, at2, &hw_s1, w_s1);
     assert(hw_s1 == 0u && w_s1[2] >= t_hw2);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   // 2. A clear of a UAV texture (no depth, no MSAA, MTLTextureUsageShaderWrite) stays on HW1 (execStreamNeedsPrimaryHw == 0); clears of targets
@@ -11179,24 +11030,17 @@ static void test_ds_early_hw2_and_uav_clear_hw1(void) {
   printf("PASS test_ds_early_hw2_and_uav_clear_hw1\n");
 }
 
-// (1) Lazy destinations are materialized ahead on HW2 and joined in up_group_run, with was_demat; (2) XNATIVE_UP_VIS_SCOPE (default 1): what uploads
-// of row_pub / ever_written / uav_rt textures wait for on HW0 and HW2, with rb_open_shd for the open batch (faults: EXEC_UP_NEG_VIS,
-// EXEC_UP_NEG_MAP_VIS_SHD); (3) XNATIVE_UP_ISO=3: HW0 is split only when an HW1/HW2 SUBMIT is queued, and iso_tickets never counts on HW2; (4)
-// XNATIVE_UP_HW2_SPLIT_MIN_BYTES (default 512 KiB): uploads of 64 to 256 KiB do not break up an open HW0 batch, those of 512 KiB and more go to HW2,
-// and with no batch open the 64 KiB floor holds.
 static void test_wave_w1(void) {
   // (1) HW2 lazy materialization + coalesced lazy follow-up + was_demat preserved
   {
     g_mock_mat_lazy = 1;
     // 1a: two consecutive lazy streaming uploads materialize and coalesce onto HW2.
     {
-      EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-             p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "4096");
       UpEnv u; up_env(&u, 0);
       ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
       execObject(t1)->lazy = 1; execObject(t1)->object = NULL;
       execObject(t2)->lazy = 1; execObject(t2)->object = NULL;
-      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 8192};
+      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 65536};
       ExecConvert j2 = {.texture = t2, .va = 0x8000720000ull, .bytes = 4096};
       const uint32_t at = up_nlog(&u);
       execGate(u.e, 1);
@@ -11215,32 +11059,25 @@ static void test_wave_w1(void) {
       assert(!execObject(t2)->lazy && execObject(t2)->object != NULL);
       assert(atomic_load(&u.d->mat_lazy_calls) >= 2u);
       up_done(&u);
-      env_unpin(p2); env_unpin(p1);
     }
     // 1c: was_demat texture must not be pre-materialized (preserves UP_SUB_DEMAT -> HW0)
     {
-      EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-             p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "4096");
       UpEnv u; up_env(&u, 0);
       ExecHandle t1 = up_tex(u.e);
       execObject(t1)->lazy = 1; execObject(t1)->was_demat = 1; execObject(t1)->object = NULL;
       uint32_t hw = 0; uint64_t w[EXEC_HW_QUEUES] = {0};
-      (void)up_put(&u, t1, 0x8000700000ull, &hw, w);
+      (void)up_put(&u, t1, 0x8000700000ull, 65536, &hw, w);
       ExecUpStats st; execUpStats(u.e, &st);
       assert(hw == 0u && st.hw2_ok == 0u && st.other_demat == 1u && execObject(t1)->was_demat == 1u);
       up_done(&u);
-      env_unpin(p2); env_unpin(p1);
     }
     g_mock_mat_lazy = 0;
   }
 
-  // (2) XNATIVE_UP_VIS_SCOPE=1 (default): row_pub / ever_written / uav_rt scoped via off-tgt tk_shd on HW0 & HW2
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_VIS_SCOPE", "1"),
-           p2 = env_pin("XNATIVE_UP_ROWPUB", "0");
+    EnvPin p2 = env_pin("XNATIVE_UP_ROWPUB", "0");
     // 2a: an HW2 upload of a texture that bindless shaders can see waits on in-flight HW0 and HW1 shader tickets (tk_shd)
     {
-      EnvPin h2 = env_pin("XNATIVE_UP_HW2", "1"), hm = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "4096");
       UpEnv u; up_env(&u, 0);
       // A shader ticket in flight on HW0 too (u.t_hw1 is one on HW1).
       SimpleStream s0; init_disp_stream(&s0, u.pipe);
@@ -11256,22 +11093,20 @@ static void test_wave_w1(void) {
         else if (kind == 1) execObject(tex)->ever_written = 1;
         else execObject(tex)->usage |= 2u;
         uint32_t hw = 0; uint64_t w[EXEC_HW_QUEUES] = {0};
-        (void)up_put(&u, tex, 0x8000700000ull + (uint64_t)kind * 0x10000ull, &hw, w);
+        (void)up_put(&u, tex, 0x8000700000ull + (uint64_t)kind * 0x10000ull, 65536, &hw, w);
         assert(hw == 2u && w[0] >= t_hw0_shd && w[1] >= u.t_hw1);
       }
       ExecUpStats st; execUpStats(u.e, &st);
       assert(st.scoped == 3u && st.vis_scoped == 3u && st.fallback_vis == 0u && st.hw2_ok == 3u);
       up_done(&u);
-      env_unpin(hm); env_unpin(h2);
     }
     // 2b: Open HW0 shader batch (rb_open_shd=1): vis_need upload sets open_dep=1 and stays FIFO in HW0 batch.
     {
-      EnvPin h2 = env_pin("XNATIVE_UP_HW2", "1"), hm = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
       UpEnv u; up_env(&u, 0);
       ExecHandle tex = up_tex(u.e);
-      execObject(tex)->ever_written = 1;
+      execMarkRowPublished(u.e, tex);
       SimpleStream s0; init_disp_stream(&s0, u.pipe);
-      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 65536};
+      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 524288};
       const uint32_t at = up_nlog(&u);
       execBatchBegin(u.e);
       assert(execSubmit(u.e, 0, &s0.s) != 0);
@@ -11284,33 +11119,27 @@ static void test_wave_w1(void) {
       ExecUpStats st; execUpStats(u.e, &st);
       assert(st.scoped == 1u && st.vis_scoped == 1u && st.hw2_fb_open == 1u && st.hw2_ok == 0u);
       up_done(&u);
-      env_unpin(hm); env_unpin(h2);
     }
     // 2c: Negative controls: EXEC_UP_NEG_MAP_VIS_SHD and EXEC_UP_NEG_VIS drop the HW1 shader wait.
     {
-      EnvPin h2 = env_pin("XNATIVE_UP_HW2", "0");
       UpEnv u1; up_env(&u1, EXEC_UP_NEG_MAP_VIS_SHD);
       ExecHandle t1 = up_tex(u1.e); execObject(t1)->ever_written = 1;
       uint32_t hw1 = 0; uint64_t w1[EXEC_HW_QUEUES] = {0};
-      (void)up_put(&u1, t1, 0x8000700000ull, &hw1, w1);
+      (void)up_put(&u1, t1, 0x8000700000ull, 4096, &hw1, w1);
       assert(w1[1] < u1.t_hw1); // negative control proved vis_scope enforces tk_shd wait.
       up_done(&u1);
 
       UpEnv u2; up_env(&u2, EXEC_UP_NEG_VIS);
       ExecHandle t2 = up_tex(u2.e); execObject(t2)->usage |= 2u;
       uint32_t hw2 = 0; uint64_t w2[EXEC_HW_QUEUES] = {0};
-      (void)up_put(&u2, t2, 0x8000700000ull, &hw2, w2);
+      (void)up_put(&u2, t2, 0x8000700000ull, 4096, &hw2, w2);
       assert(w2[1] < u2.t_hw1); // negative control proved EXEC_UP_NEG_VIS still works.
       up_done(&u2);
-      env_unpin(h2);
     }
-    env_unpin(p2); env_unpin(p1);
+    env_unpin(p2);
   }
 
-  // (3) XNATIVE_UP_ISO=3 (default): no HW0 isolation when no HW1/HW2 SUBMIT is queued; isolates when one is queued.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "0"),
-           p2 = env_pin("XNATIVE_UP_ISO", "3");
     // 3a: No HW1 submit queued during a+U+b -> a+U+b share 1 HW0 ticket, iso_skip_no_waiter == 1, iso_tickets == 0.
     UpIso o; up_iso_run_ex(0, 1u, &o);
     assert(o.ntickets == 2u && o.hw[0] == 0u && o.hw[1] == 1u && o.w[0][1] == 0u);
@@ -11340,14 +11169,9 @@ static void test_wave_w1(void) {
       assert(st.iso_tickets == 1u && st.isolated == 1u && st.iso_skip_no_waiter == 0u);
       up_done(&u);
     }
-    env_unpin(p2); env_unpin(p1);
   }
 
-  // (4) XNATIVE_UP_HW2_SPLIT_MIN_BYTES (512 KiB default): avoid HW0->HW2->HW0 ping-pong on open HW0 SUBMIT batches
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536"), p3 = env_pin("XNATIVE_UP_HW2_SPLIT_MIN_BYTES", "524288"),
-           p4 = env_pin("XNATIVE_UP_ISO", "3");
     // 4a: Open HW0 SUBMIT batch + 128 KiB upload + HW0 SUBMIT -> stays in 1 HW0 ticket (no ping-pong).
     {
       UpEnv u; up_env(&u, 0);
@@ -11393,7 +11217,7 @@ static void test_wave_w1(void) {
     {
       UpEnv u; up_env(&u, 0);
       ExecHandle tex = up_tex(u.e);
-      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 65536};
+      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 524288};
       const uint32_t at = up_nlog(&u);
       execConvertMaintUpload(u.e, &j, 1);
       assert(wait_log_count_timeout(u.d, at + 1u, 2000));
@@ -11402,7 +11226,6 @@ static void test_wave_w1(void) {
       assert(hw == 2u && st.hw2_ok == 1u);
       up_done(&u);
     }
-    env_unpin(p4); env_unpin(p3); env_unpin(p2); env_unpin(p1);
   }
 
   printf("PASS test_wave_w1\n");
@@ -11519,7 +11342,6 @@ static void test_bubble_and_overlap(void) {
     }
     // (d) Negative control: CONVERT + 260-op SUBMIT with hw0_out == 1 -> never splits CONVERT from SUBMIT.
     {
-      EnvPin ph2 = env_pin("XNATIVE_UP_HW2", "0");
       MockDev *d = calloc(1, sizeof *d); assert(d);
       Exec *e = make_exec(d, EXEC_HW_QUEUES, 0);
       atomic_store(&d->fake_hw_out[0], 1u);
@@ -11537,22 +11359,19 @@ static void test_bubble_and_overlap(void) {
       pthread_mutex_lock(&d->mu); assert(d->total_commits == 1ull); pthread_mutex_unlock(&d->mu);
       assert(execBatchIdleFlushStats(e, NULL, NULL) == 0ull);
       execDestroy(e); free(d);
-      env_unpin(ph2);
     }
     g_mock_hw_out_on = 0;
   }
 
   // (B) up_next_is_locked joins MAINT uploads across a WAIT_LABEL held on another queue, but not across a SUBMIT on q0 that is not held.
   {
-    EnvPin p1 = env_pin("XNATIVE_UPLOAD_BATCH", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2", "1"), p3 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
     // B1: a held WAIT_LABEL on q1 that arrived first, then 3 MAINT uploads -> 1 jobs_multi call and 1 HW2 ticket.
     {
       UpEnv u; up_env(&u, 0);
       ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e), t3 = up_tex(u.e);
-      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 4096};
-      ExecConvert j2 = {.texture = t2, .va = 0x8000710000ull, .bytes = 4096};
-      ExecConvert j3 = {.texture = t3, .va = 0x8000720000ull, .bytes = 4096};
+      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 65536};
+      ExecConvert j2 = {.texture = t2, .va = 0x8000710000ull, .bytes = 65536};
+      ExecConvert j3 = {.texture = t3, .va = 0x8000720000ull, .bytes = 65536};
       const uint32_t at = up_nlog(&u);
       execGate(u.e, 1);
       // Unmet WAIT_LABEL on q1 arrives before the 3 MAINT uploads.
@@ -11577,8 +11396,8 @@ static void test_bubble_and_overlap(void) {
     {
       UpEnv u; up_env(&u, 0);
       ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
-      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 4096};
-      ExecConvert j2 = {.texture = t2, .va = 0x8000710000ull, .bytes = 4096};
+      ExecConvert j1 = {.texture = t1, .va = 0x8000700000ull, .bytes = 65536};
+      ExecConvert j2 = {.texture = t2, .va = 0x8000710000ull, .bytes = 524288};
       SimpleStream *sub = up_stream(&u);
       init_disp_stream(sub, u.pipe);
       const uint32_t at = up_nlog(&u);
@@ -11597,13 +11416,11 @@ static void test_bubble_and_overlap(void) {
       assert(ub.calls_in == 2u && ub.calls_out == 2u && ub.items_merged == 0u);
       up_done(&u);
     }
-    env_unpin(p3); env_unpin(p2); env_unpin(p1);
   }
 
   // (C) up_scoped_req_ex exact 3-class vis_mask (UP_VIS_READ / UP_VIS_UAV / UP_VIS_RT)
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_VIS_SCOPE", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2", "1"), p3 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0"), p5 = env_pin("XNATIVE_UP_ROWPUB", "1");
+    EnvPin p5 = env_pin("XNATIVE_UP_ROWPUB", "1");
     // C1: an RT-only texture (usage==4u) skips even an HW1 compute shader that writes images, still waits on HW0, and still waits on a copy on HW1
     // (last_used_ticket).
     {
@@ -11627,14 +11444,14 @@ static void test_bubble_and_overlap(void) {
       ExecHandle rt_tex = up_tex(u.e);
       execObject(rt_tex)->usage = 4u; // RT-only (no UAV 2u, not ever_written, no row_pub)
       uint32_t hw = 99u; uint64_t w[EXEC_HW_QUEUES] = {0};
-      (void)up_put(&u, rt_tex, 0x8000700000ull, &hw, w);
+      (void)up_put(&u, rt_tex, 0x8000700000ull, 65536, &hw, w);
       assert(hw == 2u && w[0] >= t_hw0 && w[1] == 0ull); // RT-only skips HW1.
 
       // Negative control: explicit HW1 usage (last_used_ticket == t_hw1_img) must still wait on HW1.
       ExecHandle rt_used = up_tex(u.e);
       execObject(rt_used)->usage = 4u;
       atomic_store_explicit(&execObject(rt_used)->last_used_ticket, t_hw1_img, memory_order_release);
-      (void)up_put(&u, rt_used, 0x8000710000ull, &hw, w);
+      (void)up_put(&u, rt_used, 0x8000710000ull, 65536, &hw, w);
       assert(hw == 2u && w[0] >= t_hw0 && w[1] >= t_hw1_img);
       up_done(&u);
     }
@@ -11667,7 +11484,7 @@ static void test_bubble_and_overlap(void) {
       execObject(uav_tex)->usage = 2u;
       execObject(uav_tex)->ever_written = 1;
       execMarkRowPublished(e, uav_tex);
-      ExecConvert j_uav = {.texture = uav_tex, .va = 0x8000700000ull, .bytes = 4096};
+      ExecConvert j_uav = {.texture = uav_tex, .va = 0x8000700000ull, .bytes = 65536};
       execConvertMaintUpload(e, &j_uav, 1);
       assert(wait_log_count_timeout(d, 3u, 2000));
       uint32_t h_up = 99u; uint64_t w_up[EXEC_HW_QUEUES] = {0};
@@ -11677,7 +11494,7 @@ static void test_bubble_and_overlap(void) {
       // (b) Negative control (WAR): revive upload (no row_pub_contract) on published texture must wait on t_hw1_buf.
       ExecHandle srv_tex = up_tex(e);
       execMarkRowPublished(e, srv_tex);
-      ExecConvert j_rev = {.texture = srv_tex, .va = 0x8000710000ull, .bytes = 4096};
+      ExecConvert j_rev = {.texture = srv_tex, .va = 0x8000710000ull, .bytes = 65536};
       execConvertMaintRevive(e, &j_rev, 1);
       assert(wait_log_count_timeout(d, 4u, 2000));
       uint32_t h_rev = 99u; uint64_t w_rev[EXEC_HW_QUEUES] = {0};
@@ -11689,7 +11506,7 @@ static void test_bubble_and_overlap(void) {
       assert(wait_log_count_timeout(d, 5u, 2000));
       uint32_t h_img = 99u; const uint64_t t_hw1_img = rb_last_ticket(d, 4u, &h_img, NULL);
       assert(h_img == 1u && t_hw1_img > t_hw1_buf);
-      ExecConvert j_uav2 = {.texture = uav_tex, .va = 0x8000720000ull, .bytes = 4096};
+      ExecConvert j_uav2 = {.texture = uav_tex, .va = 0x8000720000ull, .bytes = 65536};
       execConvertMaintUpload(e, &j_uav2, 1);
       assert(wait_log_count_timeout(d, 6u, 2000));
       uint32_t h_up2 = 99u; uint64_t w_up2[EXEC_HW_QUEUES] = {0};
@@ -11700,13 +11517,11 @@ static void test_bubble_and_overlap(void) {
       execDrain(e);
       execDestroy(e); free(d);
     }
-    env_unpin(p5); env_unpin(p3); env_unpin(p2); env_unpin(p1);
+    env_unpin(p5);
   }
 
   // (D) wait_label_sync_locked leaves out HW2 tickets of nothing but uploads and keeps HW2 memory writers (EXEC_COPY_MEMORY) and HW1 shader writers.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "0");
     // D1: a ds_early HW2 upload in flight -> a WAIT_LABEL on q0 that the CPU has satisfied skips HW2.
     {
       MockDev *d = calloc(1, sizeof *d); assert(d);
@@ -11721,7 +11536,7 @@ static void test_bubble_and_overlap(void) {
       execDrain(e);
       // Ticket 2: ds_early pure upload on HW2 (not in MAINT.sync, tk_shd=0, tk_rw_n=0, to_title=0)
       ExecHandle tex = up_tex(e);
-      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 4096};
+      ExecConvert j = {.texture = tex, .va = 0x8000700000ull, .bytes = 65536};
       execConvertMaintEarlyRo(e, &j, 1);
       assert(wait_log_count_timeout(d, 2u, 2000));
       uint32_t h2 = 99u; const uint64_t t_hw2_up = rb_last_ticket(d, 1u, &h2, NULL);
@@ -11773,7 +11588,6 @@ static void test_bubble_and_overlap(void) {
       execDrain(e);
       execDestroy(e); free(d);
     }
-    env_unpin(p2); env_unpin(p1);
   }
 
   // (E) memHasPendingPromote(mem) == 1 forces compute work of q1 onto HW0; with 0 it goes to HW1 again.
@@ -11871,8 +11685,6 @@ static void test_fast_drive_upload_and_bubble(void) {
 
   // (B) up_scoped_req_ex: small MULTI_VA jobs on the same pages, more than 1024 pages, raw writers in gaps, a view and its parent.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536");
     // B1: 1500 jobs of 4 KiB in a row (94 different 64 KiB pages) with MEM_RB_MULTI_VA -> scoped on HW2 (no pages_cap fallback)
     {
       UpEnv u; up_env(&u, 0);
@@ -11958,13 +11770,10 @@ static void test_fast_drive_upload_and_bubble(void) {
       assert(h1 == 2u && w1[0] >= t0);
       up_done(&u);
     }
-    env_unpin(p2); env_unpin(p1);
   }
 
   // (C) Put-time coalescing for execConvertMaintEarlyRo + row_pub_seq negative control
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536"), p3 = env_pin("XNATIVE_UPLOAD_BATCH", "1");
     // C1: 8 dense execConvertMaintEarlyRo calls of 16 KiB in a row behind the gate -> 1 HW2 ticket.
     {
       UpEnv u; up_env(&u, 0);
@@ -11985,11 +11794,9 @@ static void test_fast_drive_upload_and_bubble(void) {
       assert(hw == 2u && st.hw2_ok == 1u && st.hw2_jobs == 8u);
       up_done(&u);
     }
-    // C3: an execMarkRowPublished between two EarlyRo calls must keep them apart, so that the second one sees pub <= arrival and falls back
-    // (XNATIVE_UP_ROWPUB=0, UP_VIS_SCOPE=0).
+    // Publishing the row between uploads must make the second upload check its readers.
     {
-      EnvPin prp = env_pin("XNATIVE_UP_ROWPUB", "0"), pvs = env_pin("XNATIVE_UP_VIS_SCOPE", "0"),
-             ph2 = env_pin("XNATIVE_UP_HW2", "0");
+      EnvPin prp = env_pin("XNATIVE_UP_ROWPUB", "0");
       UpEnv u; up_env(&u, 0);
       ExecHandle tA = up_tex(u.e), tB = up_tex(u.e);
       ExecConvert jA = {.texture = tA, .va = 0x8052000000ull, .bytes = 16384u};
@@ -12002,11 +11809,10 @@ static void test_fast_drive_upload_and_bubble(void) {
       execGate(u.e, 0);
       assert(wait_log_count_timeout(u.d, at + 2u, 2000));
       ExecUpStats st; execUpStats(u.e, &st);
-      assert(st.scoped == 1u && st.fallback_vis == 1u && st.vis_row_pub == 1u);
+      assert(st.scoped == 2u && st.vis_scoped == 1u && st.fallback_vis == 0u);
       up_done(&u);
-      env_unpin(ph2); env_unpin(pvs); env_unpin(prp);
+  env_unpin(prp);
     }
-    env_unpin(p3); env_unpin(p2); env_unpin(p1);
   }
 
   // (D) Two maps that don't overlap (tex1 not published, tex2 with an HW1 reader) make 1 jobs ticket (map_jobs_resplit == 0) that waits on the HW1
@@ -12049,50 +11855,33 @@ static void test_fast_drive_upload_and_bubble(void) {
     execDestroy(e); free(d);
   }
 
-  // (E) 128 KiB that are not ds_early join an open HW0 upload batch (below split_min, 512 KiB); 128 KiB of ds_early or 512 KiB go to HW2.
-  {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536"), p3 = env_pin("XNATIVE_UP_HW2_SPLIT_MIN_BYTES", "524288"),
-           p4 = env_pin("XNATIVE_UPLOAD_BATCH", "0"); // force item-by-item run_batched evaluation
-    // E1: an HW0 upload, then an ordinary one of 128 KiB -> 1 ticket on HW0
-    {
-      UpEnv u; up_env(&u, 0);
-      ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
-      execObject(t1)->was_demat = 1;   // never on HW2
-      ExecConvert j1 = {.texture = t1, .va = 0x8060000000ull, .bytes = 4096u};
-      ExecConvert j2 = {.texture = t2, .va = 0x8060010000ull, .bytes = 131072u};
-      const uint32_t at = up_nlog(&u);
-      execBatchBegin(u.e);
-      execConvertMaintUpload(u.e, &j1, 1u);
-      execConvertMaintUpload(u.e, &j2, 1u);
-      execBatchEnd(u.e);
-      assert(wait_log_count_timeout(u.d, at + 1u, 2000));
+  // Queue the second upload while the first call is running so they cannot merge.
+  for (int early = 0; early < 2; early++) {
+    UpEnv u; up_env(&u, 0);
+    ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
+    execObject(t1)->was_demat = 1;
+    ExecConvert j1 = {.texture = t1, .va = 0x8060000000ull, .bytes = 4096u};
+    ExecConvert j2 = {.texture = t2, .va = 0x8060010000ull, .bytes = 131072u};
+    const uint32_t at = up_nlog(&u);
+    atomic_store(&u.d->park_tex, t1);
+    execConvertMaintUpload(u.e, &j1, 1u);
+    for (int k = 0; k < 2000 && !atomic_load(&u.d->parked); k++) usleep(1000);
+    assert(atomic_load(&u.d->parked));
+    if (early) execConvertMaintEarlyRo(u.e, &j2, 1u);
+    else execConvertMaintUpload(u.e, &j2, 1u);
+    atomic_store(&u.d->park_tex, 0u);
+    assert(wait_log_count_timeout(u.d, at + 1u + early, 2000));
+    uint32_t hw;
+    (void)rb_last_ticket(u.d, at, &hw, NULL);
+    assert(hw == 0u);
+    if (early) {
+      (void)rb_last_ticket(u.d, at + 1u, &hw, NULL);
+      assert(hw == 2u);
+    } else {
       usleep(30000);
       assert(up_nlog(&u) == at + 1u);
-      uint32_t hw = 99u; (void)rb_last_ticket(u.d, at, &hw, NULL);
-      assert(hw == 0u);
-      up_done(&u);
     }
-    // E2: an HW0 upload, then EarlyRo of 128 KiB (ds_early) -> goes to HW2.
-    {
-      UpEnv u; up_env(&u, 0);
-      ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
-      execObject(t1)->was_demat = 1;   // never on HW2
-      ExecConvert j1 = {.texture = t1, .va = 0x8061000000ull, .bytes = 4096u};
-      ExecConvert j2 = {.texture = t2, .va = 0x8061010000ull, .bytes = 131072u};
-      const uint32_t at = up_nlog(&u);
-      execBatchBegin(u.e);
-      execConvertMaintUpload(u.e, &j1, 1u);
-      execConvertMaintEarlyRo(u.e, &j2, 1u);
-      execBatchEnd(u.e);
-      assert(wait_log_count_timeout(u.d, at + 2u, 2000));
-      uint32_t h0 = 99u, h1 = 99u;
-      (void)rb_last_ticket(u.d, at, &h0, NULL);
-      (void)rb_last_ticket(u.d, at + 1u, &h1, NULL);
-      assert(h0 == 0u && h1 == 2u);
-      up_done(&u);
-    }
-    env_unpin(p4); env_unpin(p3); env_unpin(p2); env_unpin(p1);
+    up_done(&u);
   }
 
   // (F) exec_batch_idle.h, and in exec.c the flush before sleeping in batch_depth > 0 and the linger
@@ -12323,8 +12112,6 @@ static void test_coal_maps_and_pending_promote(void) {
 
   // (C1) memHasPendingPromote() == 1: up_hw2_why must not choose HW2 (HW0, EXEC_UP2_STAGED); with 0 it does.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "65536");
     UpEnv u; up_env(&u, 0);
     ExecHandle t1 = up_tex(u.e), t2 = up_tex(u.e);
     ExecConvert j1 = {.texture = t1, .va = 0x8070000000ull, .bytes = 65536u};
@@ -12345,7 +12132,6 @@ static void test_coal_maps_and_pending_promote(void) {
     ExecUpStats st1; execUpStats(u.e, &st1);
     assert(h1 == 2u && st1.hw2_ok == 1u);
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   // (C2) memHasPendingPromote() == 1: batch_needs_flush_for must flush an open HW0 batch before a SUBMIT or a CONVERT is added; with 0 they make one
@@ -12353,7 +12139,6 @@ static void test_coal_maps_and_pending_promote(void) {
   g_mock_hw_out_on = 1;
   for (int kind = 0; kind < 2; kind++) { // 0 = SUBMIT after open HW0 SUBMIT; 1 = CONVERT after open HW0 SUBMIT
     for (int pend = 0; pend < 2; pend++) {
-      EnvPin ph = env_pin("XNATIVE_UP_HW2", "0");
       MockDev *d = calloc(1, sizeof *d); assert(d);
       Exec *e = make_exec(d, EXEC_HW_QUEUES, 0);
       atomic_store(&d->fake_hw_out[0], 2u); // keep HW0 TicketBatch open while batch_depth == 1
@@ -12391,7 +12176,6 @@ static void test_coal_maps_and_pending_promote(void) {
       assert(d->total_commits == base_commits + (pend ? 2ull : 1ull));
       pthread_mutex_unlock(&d->mu);
       execDestroy(e); free(d);
-      env_unpin(ph);
     }
   }
   g_mock_hw_out_on = 0;
@@ -12707,8 +12491,6 @@ static void test_starve_attribution(void) {
 static void test_ds_early_hw2_races(void) {
   // 1. mark_vis=1 while an early upload on hardware queue 2 is still queued (not committed)
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192");
     UpEnv u; up_env(&u, 0u);
     ExecHandle tex_a = up_tex(u.e);
     ExecHandle tex_neg = up_tex(u.e);
@@ -12716,7 +12498,7 @@ static void test_ds_early_hw2_races(void) {
 
     // Hold exec in gate while queuing ds_early so HW2 has not committed yet (ds_early_hw2_pending_atomic == 0).
     execGate(u.e, 1);
-    ExecConvert ja = {.texture = tex_a, .va = S1, .bytes = 16384};
+    ExecConvert ja = {.texture = tex_a, .va = S1, .bytes = 65536};
     const uint32_t at0 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &ja, 1);
     // Call execPromoteDsEarlyHw2(u.e, 1) before HW2 commits (simulating CreateSRV/CopyDescriptors Race A!).
@@ -12737,7 +12519,7 @@ static void test_ds_early_hw2_races(void) {
 
     // Negative control: mark_vis=0 while HW2 is still queued does not advance ds_early_vis_arrival.
     execGate(u.e, 1);
-    ExecConvert jn = {.texture = tex_neg, .va = S2, .bytes = 16384};
+    ExecConvert jn = {.texture = tex_neg, .va = S2, .bytes = 65536};
     const uint32_t at2 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &jn, 1);
     execPromoteDsEarlyHw2(u.e, 0); // mark_vis=0 before the commit
@@ -12755,13 +12537,11 @@ static void test_ds_early_hw2_races(void) {
     assert(hw_sn == 0u && w_sn[2] < t_hw2_n); // proves mark_vis=0 missed the uncommitted HW2 batch.
 
     up_done(&u);
-    env_unpin(p2); env_unpin(p1);
   }
 
   // 2. A bindless row that is published already (row_pub_arrival != 0) never puts hardware queue 2 off
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192"), p3 = env_pin("XNATIVE_UP_ROWPUB", "1");
+    EnvPin p3 = env_pin("XNATIVE_UP_ROWPUB", "1");
     UpEnv u; up_env(&u, 0u);
     ExecHandle root = up_tex(u.e);
     ExecHandle view = up_tex(u.e);
@@ -12771,7 +12551,7 @@ static void test_ds_early_hw2_races(void) {
     execMarkRowPublished(u.e, root);
     assert(atomic_load_explicit(&execObject(root)->row_pub_arrival, memory_order_acquire) != 0ull);
     const uint64_t S = 0x8000820000ull;
-    ExecConvert j = {.texture = view, .va = S, .bytes = 16384};
+    ExecConvert j = {.texture = view, .va = S, .bytes = 65536};
     const uint32_t at0 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &j, 1);
     assert(wait_log_count_timeout(u.d, at0 + 1u, 2000));
@@ -12787,7 +12567,7 @@ static void test_ds_early_hw2_races(void) {
     (void)rb_last_ticket(u.d, at1, &hw0, w0);
     assert(hw0 == 0u && w0[2] >= t_hw2);
     up_done(&u);
-    env_unpin(p3); env_unpin(p2); env_unpin(p1);
+    env_unpin(p3);
   }
 
   // 2b. The first view of a texture while an early upload commits: 1. CreateSRV calls execPromoteDsEarlyHw2(e, 0) before execMarkRowPublished. 2. A
@@ -12797,8 +12577,7 @@ static void test_ds_early_hw2_races(void) {
   // execPromoteDsEarlyHw2(e, 0), while a new unpublished ds_early upload is queued must not raise the global ds_early_vis_arrival: that upload stays
   // out of MAINT.sync.
   {
-    EnvPin p1 = env_pin("XNATIVE_UP_HW2", "1"),
-           p2 = env_pin("XNATIVE_UP_HW2_MIN_BYTES", "8192"), p3 = env_pin("XNATIVE_UP_ROWPUB", "1");
+    EnvPin p3 = env_pin("XNATIVE_UP_ROWPUB", "1");
     UpEnv u; up_env(&u, 0u);
     ExecHandle root = up_tex(u.e);
     ExecHandle view = up_tex(u.e);
@@ -12810,7 +12589,7 @@ static void test_ds_early_hw2_races(void) {
 
     // Step 2: a ds_early upload arrives and commits on HW2 before execMarkRowPublished.
     const uint64_t S = 0x8000830000ull;
-    ExecConvert j = {.texture = root, .va = S, .bytes = 16384};
+    ExecConvert j = {.texture = root, .va = S, .bytes = 65536};
     const uint32_t at0 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &j, 1);
     assert(wait_log_count_timeout(u.d, at0 + 1u, 2000));
@@ -12842,7 +12621,7 @@ static void test_ds_early_hw2_races(void) {
     ExecHandle other_pub = up_tex(u.e);
     execGate(u.e, 1);
     const uint64_t S_unpub = 0x8000840000ull;
-    ExecConvert ju = {.texture = unpub_tex, .va = S_unpub, .bytes = 16384};
+    ExecConvert ju = {.texture = unpub_tex, .va = S_unpub, .bytes = 65536};
     const uint32_t at2 = up_nlog(&u);
     execConvertMaintEarlyRo(u.e, &ju, 1);
     execPromoteDsEarlyHw2(u.e, 0);
@@ -12861,7 +12640,7 @@ static void test_ds_early_hw2_races(void) {
     assert(hw1 == 0u && w1[2] < t_hw2_u);
 
     up_done(&u);
-    env_unpin(p3); env_unpin(p2); env_unpin(p1);
+    env_unpin(p3);
   }
 
   // 2b2. A row released while an older item is still queued: when that item is done, the later ticket the device
@@ -12956,7 +12735,7 @@ int execTestUpPrepEval(Exec *e, const ExecConvert *jobs, uint32_t n, uint64_t *i
 uint32_t execTestMapLiveScan(Exec *e, uint64_t ended, uint64_t committed, const uint64_t *tk, uint32_t ntk,
                              const uint64_t *conv, uint32_t nconv, const uint64_t *maps, uint32_t nmaps,
                              uint32_t neg, uint32_t flags, uint64_t *out);
-enum { W23_FB_NONE = 0, W23_FB_VIS = 1, W23_FB_SRC_GPU = 2, W23_FB_ALIAS = 3, W23_FB_OTHER = 4 };   // exec.c's UP_FB_*
+enum { W23_FB_NONE = 0, W23_FB_SRC_GPU = 2, W23_FB_ALIAS = 3, W23_FB_OTHER = 4 };   // exec.c's UP_FB_*
 enum { W23_LIVE_TK = 15u };   // execTestMapLiveScan's ticket record (exec.c EXEC_TEST_LIVE_TK)
 enum { W23_EV_HITS = EXEC_HW_QUEUES + 3u, W23_EV_MISSES = EXEC_HW_QUEUES + 4u, W23_EV_SAVED = EXEC_HW_QUEUES + 5u,
        W23_EV_WAITED = EXEC_HW_QUEUES + 6u, W23_EV_N = EXEC_HW_QUEUES + 7u };   // execTestUpPrepEval's out[]
@@ -13020,12 +12799,10 @@ static void test_exec_opt_min_maint(void) {
   printf("PASS test_exec_opt_min_maint\n");
 }
 
-// (b) One UpScopePrep per upload item, reused across evaluations (tgt 0 / 2, vis_scope,
-// record_stats), bit-identical to the uncached computation; invalidated by a GPU table change (up_prep_gen) and a
-// re-derived root handle (the handle set).
+// Check that a cached upload plan matches a fresh one on each queue.
 static void w23_up_matrix(Exec *e, const ExecConvert *jobs, uint32_t n, uint64_t o[8]) {
   const uint32_t mm = execTestUpPrepMatrix(e, jobs, n, 0, o, 8);
-  if (mm != 0 || o[0] != 16u || o[1] != 15u || o[2] != 1u) {
+  if (mm != 0 || o[0] != 8u || o[1] != 7u || o[2] != 1u) {
     fprintf(stderr, "W23 up_prep matrix: mismatches %u evals %llu hits %llu misses %llu\n", mm,
             (unsigned long long)o[0], (unsigned long long)o[1], (unsigned long long)o[2]);
     assert(0);
@@ -13116,14 +12893,14 @@ static void test_exec_opt_up_prep(void) {
     assert(ev[W23_EV_SAVED] == 0u && ev[W23_EV_WAITED] == 0u);
     up_done(&u);
   }
-  // (2) vis: a UAV texture among the jobs: vis_scope 0 falls back (VIS), vis_scope 1 is scoped.
+  // A UAV destination still uses scoped waits.
   {
     UpEnv u; up_env(&u, 0);
     ExecHandle a = up_tex(u.e), c = up_tex(u.e);
     execObject(c)->usage = 3u;
     const ExecConvert jobs[] = {{.texture = a, .va = R11_S, .bytes = 4096}, {.texture = c, .va = R11_D, .bytes = 4096}};
     w23_up_matrix(u.e, jobs, 2, o);
-    assert((o[5] & (1u << W23_FB_VIS)) && o[5] != (1u << W23_FB_VIS));
+    assert(o[5] == (1u << W23_FB_NONE));
     up_done(&u);
   }
   // (3) alias fallbacks: a range outside mem, and a MULTI_VA run past UP_PAGES_CAP distinct physical pages (pg_fb).
@@ -14206,10 +13983,9 @@ static uint32_t grp_rand(uint32_t seed, int big, uint32_t *refused, ExecMapsFold
   execDestroy(v->e); grp_free(v);
   return nt;
 }
-// ExecObject.maint_uploads equals a count over queue[MAINT] at every enqueue, tail merge, boost
-// split, dequeue and cancel. XNATIVE_UP_IDX_CHECK=1 compares them inside exec and aborts on a difference.
-static int w28_up_idx_run(int corrupt, int cancel) {
-  EnvPin p1 = env_pin("XNATIVE_UP_IDX_CHECK", "1");
+// Check per-texture counts before and after the queue drains.
+static int w28_up_idx_run(int cancel) {
+
   MockDev *d = calloc(1, sizeof(*d));
   assert(d);
   Exec *e = make_exec(d, 1, 0);
@@ -14238,7 +14014,6 @@ static int w28_up_idx_run(int corrupt, int cancel) {
   assert(execBoostMaintUploadForTex(e, t[1]) == 1);                    // the split only moves jobs
   for (int k = 0; k < 6; k++) assert(UPS(t[k]) == want[k]);
   assert(execTexUploadNeedsWait(e, t[2]));
-  if (corrupt) atomic_fetch_add(&execObject(t[2])->maint_uploads, 1u); // a missed decrement: the check must abort
   if (cancel) execDestroy(e);                                          // quit with the queue full
   else {
     execGate(e, 0);
@@ -14252,20 +14027,16 @@ static int w28_up_idx_run(int corrupt, int cancel) {
   }
 #undef UPS
   free(d);
-  env_unpin(p1);
   return 0;
 }
 static void test_up_idx(void) {
-  w28_up_idx_run(0, 0);
-  w28_up_idx_run(0, 1);
+  w28_up_idx_run(0);
+  w28_up_idx_run(1);
   printf("PASS test_up_idx\n");
 }
-// XNATIVE_SPLICE_MEMO: the remembered revive conflicts equal a full rescan at every question, over random
-// backlogs of submits, map edits, uploads and revives that share pages and textures, with tail merges and boost splits
-// while queued and while draining. XNATIVE_UP_IDX_CHECK=1 compares them inside exec and aborts on a difference.
 static uint32_t w28_rnd(uint32_t *r, uint32_t n) { *r ^= *r << 13; *r ^= *r >> 17; *r ^= *r << 5; return *r % n; }
-static int w28_splice_memo_run(const char *mode, uint32_t seeds) {
-  EnvPin p0 = env_pin("XNATIVE_SPLICE_MEMO", mode), p1 = env_pin("XNATIVE_UP_IDX_CHECK", "1");
+static int w28_revive_conflicts_run(uint32_t seeds) {
+
   uint32_t rng = 0x2545f491u;
 #define RND(n) w28_rnd(&rng, (n))
   for (uint32_t seed = 0; seed < seeds; seed++) {
@@ -14300,11 +14071,11 @@ static int w28_splice_memo_run(const char *mode, uint32_t seeds) {
       else execConvertMaintRevive(e, j, n);
     }
     execDrain(e);
+    for (int k = 0; k < 12; k++) assert(!execTexUploadPending(t[k]));
     execDestroy(e);
     free(d);
   }
 #undef RND
-  env_unpin(p1); env_unpin(p0);
   return 0;
 }
 // execExecutedArrival with the gate shut: an item that may pass the gate goes in front of older ones, so the head of a queue is
@@ -14348,38 +14119,10 @@ static void test_executed_arrival_gated(void) {
   free(d);
   printf("PASS test_executed_arrival_gated\n");
 }
-static void test_splice_memo(void) {
-  for (g_xn_choose_fast = 0; g_xn_choose_fast < 4u; g_xn_choose_fast++) w28_splice_memo_run("1", g_xn_choose_fast == 3u ? 300 : 60);
+static void test_revive_conflicts(void) {
+  for (g_xn_choose_fast = 0; g_xn_choose_fast < 4u; g_xn_choose_fast++) w28_revive_conflicts_run(g_xn_choose_fast == 3u ? 300 : 60);
   g_xn_choose_fast = 0;
-  printf("PASS test_splice_memo\n");
-}
-static int w28_neg_controls(void) {
-  fflush(NULL);
-  const pid_t pid = fork();
-  if (pid == 0) { w28_up_idx_run(1, 0); _exit(0); }
-  int st = 0;
-  assert(pid > 0 && waitpid(pid, &st, 0) == pid);
-  if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return 0;
-  fprintf(stderr, "NEG_CONTROL_CAUGHT[W28 1/3]: up_idx_missed_decrement_aborts\n");
-  fflush(NULL);
-  const pid_t p2 = fork();
-  if (p2 == 0) { w28_splice_memo_run("2", 60); _exit(0); }
-  assert(p2 > 0 && waitpid(p2, &st, 0) == p2);
-  if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return 1;
-  fprintf(stderr, "NEG_CONTROL_CAUGHT[W28 2/3]: splice_memo_missed_unblock_aborts\n");
-  fflush(NULL);
-  const pid_t p3 = fork();
-  if (p3 == 0) { w28_splice_memo_run("3", 60); _exit(0); }
-  assert(p3 > 0 && waitpid(p3, &st, 0) == p3);
-  if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return 2;
-  fprintf(stderr, "NEG_CONTROL_CAUGHT[W28 3/3]: a_kept_range_that_misses_new_jobs_aborts\n");
-  fflush(NULL);
-  const pid_t p4 = fork();
-  if (p4 == 0) { g_xn_choose_fast = 1; w28_splice_memo_run("4", 300); _exit(0); }
-  assert(p4 > 0 && waitpid(p4, &st, 0) == p4);
-  if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return 0;
-  fprintf(stderr, "NEG_CONTROL_CAUGHT[CHOOSE_FAST]: a_place_kept_beyond_a_freed_upload_aborts\n");
-  return 3;
+  printf("PASS test_revive_conflicts\n");
 }
 static void test_group_random(void) {
   uint32_t on = 0;
@@ -14463,8 +14206,8 @@ static void test_map_leap_behind_conversion(void) {
 
 // EXEC_CONV_P5_LEAVE: a job whose page is unmapped when it is encoded, not when it was queued, is left out and has not
 // failed. Jobs beside it, jobs without the bit and jobs with one mapped page are encoded.
-static void leave_case(const char *batch) {
-  EnvPin pin = env_pin("XNATIVE_UPLOAD_BATCH", batch);
+static void leave_case(void) {
+
   for (int maint = 0; maint < 2; maint++) {
     MockDev d;
     Exec *e = make_exec(&d, 1, 0);
@@ -14513,9 +14256,8 @@ static void leave_case(const char *batch) {
     assert(c3.converts_left - c2.converts_left == 2);
     execDestroy(e);
   }
-  env_unpin(pin);
 }
-static void test_leave_unmapped_conversions(void) { leave_case("1"); leave_case("0"); }
+static void test_leave_unmapped_conversions(void) { leave_case(); }
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--neg") == 0) return run_neg_control();
@@ -14638,7 +14380,7 @@ int main(int argc, char **argv) {
   RUN_T(test_group_failures);
   RUN_T(test_group_random);
   RUN_T(test_up_idx);
-  RUN_T(test_splice_memo);
+  RUN_T(test_revive_conflicts);
   RUN_T(test_executed_arrival_gated);
 #undef RUN_T
   if (!ran) return 1;

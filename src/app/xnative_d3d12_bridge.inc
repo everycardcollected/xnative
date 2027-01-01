@@ -28,10 +28,7 @@ static int com_is_sret_slot(uint32_t kind, uint32_t slot) {
 }
 
 static uint64_t d3d_read_stack_u64(XnRuntime *rt, uint64_t rsp, uint32_t arg_index) {
-  // arg_index >= 4: [RSP + 0x28 + (arg_index - 4)*8]
-  uint64_t v = 0;
-  hostRead(m30GlueHostRt(rt->glue), rsp + 0x28ull + (uint64_t)(arg_index - 4) * 8ull, &v, 8);
-  return v;
+  return xgr_stack_u64(rt, rsp, (int)arg_index + 1);
 }
 
 static float d3d_arg_f32(cpu_ctx *ctx, unsigned xmm_idx) {
@@ -149,8 +146,7 @@ static void com_dispatch_dxgi(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, uint32
 
   if (slot == 0) { // QueryInterface(this, riid, **ppv)
     if (!g[CPU_R8]) { g[CPU_RAX] = (uint64_t)(uint32_t)E_POINTER; return; }
-    char gstr[40] = {0};
-    if (g[CPU_RDX]) { uint8_t gb[16] = {0}; hostRead(hrt, g[CPU_RDX], gb, 16); fmt_guid_le(gb, gstr); }
+    if (g[CPU_RDX]) { uint8_t gb[16]; hostRead(hrt, g[CPU_RDX], gb, 16); }
     atomic_fetch_add(&o->refs, 1);
     hostWrite(hrt, g[CPU_R8], &obj_va, 8);
     g[CPU_RAX] = 0; return;
@@ -204,7 +200,7 @@ static void com_dispatch_dxgi(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, uint32
         uint32_t flags, graphics_preempt, compute_preempt;
       } ad;
       memset(&ad, 0, sizeof ad);
-      const char *name = (rt_console_mode_explicit() && g_console_mode == 0x60u) ? "Xbox Series S GPU (Metal 4)" : "Xbox Series X GPU (Metal 4)";
+      const char *name = (g_console_mode == 0x60u) ? "Xbox Series S GPU (Metal 4)" : "Xbox Series X GPU (Metal 4)";
       for (size_t i = 0; name[i] && i < 127; i++) ad.desc[i] = (uint16_t)name[i];
       ad.vendor_id = 0x1002; ad.device_id = 0x13fe;
       ad.ded_vram = 10ull << 30; ad.shared_sys = 6ull << 30;
@@ -1230,9 +1226,6 @@ static void com_dispatch_d3d_dev(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, uin
         g[CPU_RAX] = (uint64_t)(uint32_t)E_INVALIDARG; return;
       }
       uint32_t flags = (uint32_t)stk_flags;
-      if (interval_us > 0u && period > 0u && (flags & ~GFX_FRAME_INTERVAL_KNOWN_MASK) == 0u) {
-        rt->frame_interval_us = interval_us;
-      }
       char unimpl[256] = "";
       uint32_t hr = gfxFramePacerSetInterval(&rt->pacer, interval_us, period, flags,
                                              g[CPU_RDX] != 0ull, unimpl, sizeof unimpl);
@@ -1315,8 +1308,6 @@ static void com_dispatch_d3d_dev(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, uin
         if (hostWrite(hrt, tok_va, &tok, 8) != 0) {
           rt_log("D3D12 Device::WaitFrameEventX: failed writing *pToken -> E_INVALIDARG");
           hr = (uint32_t)E_INVALIDARG;
-        } else {
-          atomic_store_explicit(&rt->frame_token, tok, memory_order_relaxed);
         }
       }
       if (gfxPacingRecordWaitEvent(&rt->pacing_table, ev_type, timeout_ms,
@@ -1340,13 +1331,7 @@ static void com_dispatch_d3d_dev(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, uin
 }
 
 // ---- ID3D12CommandQueue_XS (64 slots) ----
-static float fp16_to_f32(uint16_t h) {
-  uint32_t s = (uint32_t)(h >> 15) << 31;
-  uint32_t e = (h >> 10) & 0x1fu;
-  uint32_t m = h & 0x3ffu;
-  uint32_t bits = (e == 0) ? (s | (m ? (m << 13) : 0)) : (e == 31) ? (s | 0x7f800000u | (m << 13)) : (s | ((e + 112u) << 23) | (m << 13));
-  float f = 0.0f; memcpy(&f, &bits, 4); return f;
-}
+#include "exec_fg_dump.h"
 
 typedef struct {
   const char *dir;
@@ -1391,18 +1376,7 @@ static void pass_dump_live(XnRuntime *rt, uint64_t fno) {
 
 // "set TWICE <n>" in a control script (src/exec/xn_pass_twice.inc).
 static void pass_twice_live(XnRuntime *rt) {
-  static uint32_t done, since, turn; static int running;
-  // TWICE_AUTO n: a script stands still while a drive is played, so ask by ourselves n pictures after the last answer, in turns of arm, kind and every.
-  static const uint8_t turns[][3] = {{1, 1, 1}, {1, 2, 1}, {4, 1, 1}, {1, 1, 1}, {1, 2, 2}, {2, 0, 1}, {4, 1, 1}, {1, 1, 1}, {1, 2, 3}, {4, 1, 1}, {1, 1, 1}, {1, 2, 1}, {5, 0, 1}};
-  // TWICE_TURNS 1: only the ground in two steps, with its planted fault now and then; 2: mostly passes without colours (shadow maps).
-  static const uint8_t ground[][3] = {{4, 1, 1}, {4, 1, 1}, {4, 1, 1}, {4, 1, 1}, {4, 1, 1}, {4, 1, 1}, {4, 1, 1}, {5, 0, 1}}, flat[][3] = {{1, 2, 1}, {1, 2, 2}, {1, 2, 3}, {1, 1, 1}, {1, 2, 4}, {1, 2, 5}, {2, 2, 1}};
-  const uint32_t aut = __atomic_load_n(&g_xn_twice_auto, __ATOMIC_RELAXED), which = __atomic_load_n(&g_xn_twice_turns, __ATOMIC_RELAXED);
-  if (!aut || running) since = 0;
-  else if (++since >= aut) {
-    const uint8_t *t = which == 1u ? ground[turn % (sizeof ground / sizeof *ground)] : which == 2u ? flat[turn % (sizeof flat / sizeof *flat)] : turns[turn % (sizeof turns / sizeof *turns)]; turn++;
-    __atomic_store_n(&g_xn_twice_arm, t[0], __ATOMIC_RELAXED); __atomic_store_n(&g_xn_twice_kind, t[1], __ATOMIC_RELAXED); __atomic_store_n(&g_xn_twice_every, t[2], __ATOMIC_RELAXED);
-    __atomic_store_n(&g_tw_req, done + 1, __ATOMIC_RELAXED);
-  }
+  static uint32_t done; static int running;
   const uint32_t ask = __atomic_load_n(&g_tw_req, __ATOMIC_RELAXED);
   if (running) {
     execPassTwiceEnd(rt->exec);
@@ -1485,7 +1459,7 @@ static void dump_write(XnRuntime *rt, uint64_t fno, uint32_t plane_idx, uint32_t
       }
     } else if (fmt == 10) { // RGBA16F
       uint16_t hw[4]; memcpy(hw, raw + i*8, 8);
-      float fr = fp16_to_f32(hw[0]), fg = fp16_to_f32(hw[1]), fb = fp16_to_f32(hw[2]);
+      float fr = xn_half_to_float(hw[0]), fg = xn_half_to_float(hw[1]), fb = xn_half_to_float(hw[2]);
       if (fr < 0) fr = 0; if (fr > 1) fr = 1;
       if (fg < 0) fg = 0; if (fg > 1) fg = 1;
       if (fb < 0) fb = 0; if (fb > 1) fb = 1;
@@ -1954,9 +1928,7 @@ static void com_dispatch_d3d_queue(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, u
         }
       }
 
-      // F12b (B1/B3/B4/B6): Wait for N=2 capacity UNLOCKED, then serialize monotonic slot/frame_no
-      // reservation with execPresentPlanesEx + execSignal + execFenceNotify under present_submit_mu.
-      // Never submits unpaced work once stopping/execIsDead; DO_NOT_WAIT returns WAS_STILL_DRAWING when full.
+      // Wait for capacity before locking present_submit_mu to reserve and submit the frame.
       int did_present2 = (np > 0u && have_planes_block && (has_win || thumb_now) && (plane_tex[0] || plane_tex[1])) ? 1 : 0;
       int need_handoff = (has_win && did_present2) ? 1 : 0;
       uint64_t fno = 0ull;
@@ -2451,8 +2423,7 @@ static void com_dispatch_d3d_queue(XnRuntime *rt, cpu_ctx *ctx, uint32_t kind, u
         } else if (fno >= 3000 && dpf >= 50) {
           static _Atomic uint32_t world_dumps = 0;
           uint32_t wd = atomic_fetch_add(&world_dumps, 1);
-          // Every frame through the opening cutscene's first ~60 world frames: the visual gate's golden shots (yard, window,
-          // the character's pans) are each only 2-4 frames long, and where the cutscene starts shifts by several frames run to run.
+          // Keep every early frame because the scenes used for picture checks are short and can shift.
           if (wd < 60 || (wd % 5) == 0) want_dump = 1;
         } else if (atomic_load_explicit(&rt->stat_dispatches, memory_order_relaxed) > 0) {
           uint32_t ad = atomic_fetch_add(&active_dumps, 1);

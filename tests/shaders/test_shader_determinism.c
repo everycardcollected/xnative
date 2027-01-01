@@ -25,6 +25,7 @@
 #include "compile/ir.h"
 #include "gpuc_build_id.h"
 #include "shader.h"
+#include "tex.h"
 
 extern char **environ;
 
@@ -53,7 +54,7 @@ DEAD_STUB(int, execHasPackedShader, (void *e, uint64_t guest_hash))
 DEAD_STUB(void, execWireShader, (void *e, const void *lib, size_t bytes, uint64_t plan))
 DEAD_STUB(int, execRoadLater, (uint32_t h, void (*run)(void *), void *arg))
 DEAD_STUB(int, execRoadForm, (void *e, uint32_t h, const void *lib, size_t bytes, const uint32_t group[3], uint32_t simd, char why[160]))
-DEAD_STUB(uint32_t, execPipeline, (void *e, const void *desc, char why[96]))
+DEAD_STUB(uint32_t, execPipeline, (void *e, const void *desc, char why[160]))
 DEAD_STUB(int, execPackHasMasked, (void *e, uint64_t guest_hash))
 DEAD_STUB(uint32_t, execPipelineEx, (void *e, const void *desc, int *out_outcome, char why[160]))
 DEAD_STUB(void, execReleaseAfterQueued, (void *e, uint32_t h))
@@ -76,18 +77,12 @@ DEAD_STUB(void, gfxBgPsoDeferGfxPrewarm, (void *d, void *p, int boot, int strict
 DEAD_STUB(void, gfxBgPsoNormalCapStats, (void *out))
 DEAD_STUB(int, gfxPsoStrictReason, (const void *d, const void *p))
 DEAD_STUB(const char *, gfxPsoStrictReasonName, (int r))
-DEAD_STUB(void *, execObject, (void *e, uint32_t h))
+DEAD_STUB(void *, execObject, (uint32_t h))
 int g_xn_audit_on = 0;
 DEAD_STUB(int, gfxQueueLiveVariant, (void *d, void *p, unsigned variant))
 DEAD_STUB(uint32_t, gfxBufferWords, (void *b))
 DEAD_STUB(int32_t, gfxGetDevice, (void *o, const void *iid, void **out))
 DEAD_STUB(int32_t, gfxGetPriv, (void *o, const void *g, uint32_t *sz, void *p))
-uint64_t gfxHash(const void *p, size_t n) {   // the real one (gfx_device.c, which this test doesn't link): the stage key asks for the shader's number
-  const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull, w;
-  for (; n >= 8; b += 8, n -= 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x100000001b3ull; h ^= h >> 29; }
-  for (; n; b++, n--) h = (h ^ *b) * 0x100000001b3ull;
-  return h;
-}
 DEAD_STUB(const char *, gfxLastRefusal, (void *d))
 DEAD_STUB(void, gfxLifeAdd, (void *d, void *o))
 DEAD_STUB(void, gfxLifeDrop, (void *d, void *o))
@@ -104,7 +99,7 @@ DEAD_STUB(int32_t, gfxSetPrivIface, (void *o, const void *g, const void *p))
 DEAD_STUB(void, gfxUnlock, (void *d))
 DEAD_STUB(void *, memCreate, (void *dev, int *err))
 DEAD_STUB(void, memDestroy, (void *m))
-DEAD_STUB(const void *, texFormat, (uint32_t fmt))
+DEAD_STUB(TexErr, texFormat, (uint32_t fmt, TexFormat *out, char why[96]))
 DEAD_STUB(uint64_t, xnProf3dFrame, (void))
 DEAD_STUB(void, xnProfAddPsoCompile, (uint64_t ns, int hit))
 DEAD_STUB(void, xnProfAddPsoGate, (uint64_t ns, int kind))

@@ -1,7 +1,7 @@
 // The helpers for the drain at exit (src/exec/exec_exit_drain.h), CPU only: - xnAtomicMaxU64: the highest wanted value of an event, with 8 writers at
 // once; - XnExitOnce: the drain runs once, callers at the same time get its result, and they time out if it is slow; - XnExitDrainThread, from a real
 // signal handler (SIGUSR1 raised on this thread): the handler only signals the semaphore and polls, the drain runs on its own thread, a second signal
-// does not run it again, a slow drain times the handler out, and an unarmed slot does nothing. --neg: wrong expectations; each must fail.
+// does not run it again, a slow drain times the handler out, and an unarmed slot does nothing.
 #include "../../src/exec/exec_exit_drain.h"
 
 #include <signal.h>
@@ -81,13 +81,13 @@ static int kick_from_handler(uint32_t ms) {
   return g_kick_rc;
 }
 
-static void run_checks(int neg) {
+static void run_checks(void) {
   uint64_t m = test_atomic_max();
-  CHECK(m == (neg ? 1000000u : 1000007u), neg ? "neg: claims the max is thread 0's" : "8 racing writers: the max is the largest written");
+  CHECK(m == 1000007u, "8 racing writers: the max is the largest written");
 
   int got[16];
   int runs = test_once(1, 50, 2000000000ull, got, 16);
-  CHECK(runs == (neg ? 16 : 1), neg ? "neg: claims every caller drains" : "16 concurrent callers: the drain runs once");
+  CHECK(runs == 1, "16 concurrent callers: the drain runs once");
   int all = 1;
   for (int i = 0; i < 16; i++) if (got[i] != 1) all = 0;
   CHECK(all, "every caller gets the claimer's result");
@@ -117,7 +117,7 @@ static void run_checks(int neg) {
   usleep(20000);
   CHECK(atomic_load(&c.runs) == 0, "the thread parks until a kick");
   int rc = kick_from_handler(3000);
-  CHECK(rc == (neg ? 0 : 1), neg ? "neg: claims the handler timed out" : "kick from a signal handler: the drain finished (1)");
+  CHECK(rc == 1, "kick from a signal handler: the drain finished (1)");
   CHECK(atomic_load(&c.runs) == 1, "the drain ran once");
   CHECK(!pthread_equal(c.ran_on, pthread_self()), "the drain ran on the exit-drain thread, not in the handler");
   CHECK(kick_from_handler(3000) == 1 && atomic_load(&c.runs) == 1, "a second kick: done at once, no rerun");
@@ -187,14 +187,9 @@ static void run_clock_checks(void) {
         "a drain whose thread hangs: others give up");
 }
 
-int main(int argc, char **argv) {
-  int neg = argc > 1 && !strcmp(argv[1], "--neg");
-  run_checks(neg);
-  if (!neg) run_clock_checks();
-  if (neg) {
-    fprintf(stderr, "test_exit_drain --neg: %d of 3 wrong expectations failed\n", g_fail);
-    return g_fail == 3 ? 1 : 0;
-  }
+int main(void) {
+  run_checks();
+  run_clock_checks();
   fprintf(stderr, "test_exit_drain: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

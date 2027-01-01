@@ -169,12 +169,10 @@ typedef struct {
 static const DxFnSig kFnSigs[DX_FN_COUNT] = {
   [DX_FN_THREAD_ID]         = {"dx.op.threadId.i32", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I32}},
   [DX_FN_GROUP_ID]          = {"dx.op.groupId.i32", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I32}},
-  [DX_FN_TID_IN_GROUP]      = {"dx.op.threadIdInGroup.i32", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I32}},
   [DX_FN_FLAT_TID_IN_GROUP] = {"dx.op.flattenedThreadIdInGroup.i32", DX_TY_I32, 1, {DX_TY_I32}},
   [DX_FN_CREATE_HANDLE_HEAP]= {"dx.op.createHandleFromHeap", DX_TY_HANDLE, 4, {DX_TY_I32, DX_TY_I32, DX_TY_I1, DX_TY_I1}},
   [DX_FN_CREATE_HANDLE_BINDING]= {"dx.op.createHandleFromBinding", DX_TY_HANDLE, 4, {DX_TY_I32, DX_TY_RESBIND, DX_TY_I32, DX_TY_I1}},
   [DX_FN_ANNOTATE_HANDLE]   = {"dx.op.annotateHandle", DX_TY_HANDLE, 3, {DX_TY_I32, DX_TY_HANDLE, DX_TY_RESPROPS}},
-  [DX_FN_CB_LOAD_F32]       = {"dx.op.cbufferLoadLegacy.f32", DX_TY_CBRET_F32, 3, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32}},
   [DX_FN_CB_LOAD_I32]       = {"dx.op.cbufferLoadLegacy.i32", DX_TY_CBRET_I32, 3, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32}},
   [DX_FN_TEX_LOAD_F32]      = {"dx.op.textureLoad.f32", DX_TY_RESRET_F32, 9, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32}},
   [DX_FN_TEX_LOAD_I32]      = {"dx.op.textureLoad.i32", DX_TY_RESRET_I32, 9, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32}},
@@ -191,13 +189,8 @@ static const DxFnSig kFnSigs[DX_FN_COUNT] = {
   [DX_FN_RAW_BUF_STORE_I32] = {"dx.op.rawBufferStore.i32", DX_TY_VOID, 10, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I8, DX_TY_I32}},
   [DX_FN_RAW_BUF_STORE_I16] = {"dx.op.rawBufferStore.i16", DX_TY_VOID, 10, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I16, DX_TY_I16, DX_TY_I16, DX_TY_I16, DX_TY_I8, DX_TY_I32}},
   [DX_FN_RAW_BUF_STORE_I8]  = {"dx.op.rawBufferStore.i8",  DX_TY_VOID, 10, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I8,  DX_TY_I8,  DX_TY_I8,  DX_TY_I8,  DX_TY_I8, DX_TY_I32}},
-  [DX_FN_BUF_LOAD_F32]      = {"dx.op.bufferLoad.f32", DX_TY_RESRET_F32, 4, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32}},
-  [DX_FN_BUF_LOAD_I32]      = {"dx.op.bufferLoad.i32", DX_TY_RESRET_I32, 4, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32}},
-  [DX_FN_BUF_STORE_F32]     = {"dx.op.bufferStore.f32", DX_TY_VOID, 9, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_FLOAT, DX_TY_FLOAT, DX_TY_FLOAT, DX_TY_FLOAT, DX_TY_I8}},
-  [DX_FN_BUF_STORE_I32]     = {"dx.op.bufferStore.i32", DX_TY_VOID, 9, {DX_TY_I32, DX_TY_HANDLE, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I8}},
   [DX_FN_UNARY_F32]         = {"dx.op.unary.f32", DX_TY_FLOAT, 2, {DX_TY_I32, DX_TY_FLOAT}},
   [DX_FN_UNARY_F16]         = {"dx.op.unary.f16", DX_TY_HALF, 2, {DX_TY_I32, DX_TY_HALF}},
-  [DX_FN_IS_SPECIAL_F32]    = {"dx.op.isSpecialFloat.f32", DX_TY_I1, 2, {DX_TY_I32, DX_TY_FLOAT}},
   [DX_FN_UNARY_BITS_I32]    = {"dx.op.unaryBits.i32", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I32}},
   [DX_FN_BINARY_F32]        = {"dx.op.binary.f32", DX_TY_FLOAT, 3, {DX_TY_I32, DX_TY_FLOAT, DX_TY_FLOAT}},
   [DX_FN_BINARY_I32]        = {"dx.op.binary.i32", DX_TY_I32, 3, {DX_TY_I32, DX_TY_I32, DX_TY_I32}},
@@ -207,11 +200,9 @@ static const DxFnSig kFnSigs[DX_FN_COUNT] = {
   [DX_FN_F16_TO_F32]        = {"dx.op.legacyF16ToF32", DX_TY_FLOAT, 2, {DX_TY_I32, DX_TY_I32}},
   [DX_FN_WAVE_LANE_IDX]     = {"dx.op.waveGetLaneIndex", DX_TY_I32, 1, {DX_TY_I32}},
   [DX_FN_WAVE_ANY_TRUE]     = {"dx.op.waveAnyTrue", DX_TY_I1, 2, {DX_TY_I32, DX_TY_I1}},
-  [DX_FN_WAVE_ALL_TRUE]     = {"dx.op.waveAllTrue", DX_TY_I1, 2, {DX_TY_I32, DX_TY_I1}},
   [DX_FN_WAVE_BALLOT]       = {"dx.op.waveActiveBallot", DX_TY_V4I32, 2, {DX_TY_I32, DX_TY_I1}},
   [DX_FN_WAVE_READ_LANE_I32]= {"dx.op.waveReadLaneAt.i32", DX_TY_I32, 3, {DX_TY_I32, DX_TY_I32, DX_TY_I32}},
   [DX_FN_WAVE_READ_FIRST_I32]={"dx.op.waveReadLaneFirst.i32", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I32}},
-  [DX_FN_WAVE_PREFIX_CNT]   = {"dx.op.wavePrefixBitCount", DX_TY_I32, 2, {DX_TY_I32, DX_TY_I1}},
   [DX_FN_WAVE_ACTIVE_OP_I32]= {"dx.op.waveActiveOp.i32", DX_TY_I32, 4, {DX_TY_I32, DX_TY_I32, DX_TY_I8, DX_TY_I8}},
   [DX_FN_WAVE_ACTIVE_OP_F32]= {"dx.op.waveActiveOp.f32", DX_TY_FLOAT, 4, {DX_TY_I32, DX_TY_FLOAT, DX_TY_I8, DX_TY_I8}},
   [DX_FN_WAVE_ACTIVE_BIT_I32]={"dx.op.waveActiveBit.i32", DX_TY_I32, 3, {DX_TY_I32, DX_TY_I32, DX_TY_I8}},
@@ -237,7 +228,6 @@ static const DxFnSig kFnSigs[DX_FN_COUNT] = {
   [DX_FN_SET_MESH_OUTPUT_COUNTS] = {"dx.op.setMeshOutputCounts", DX_TY_VOID, 3, {DX_TY_I32, DX_TY_I32, DX_TY_I32}},
   [DX_FN_EMIT_INDICES] = {"dx.op.emitIndices", DX_TY_VOID, 5, {DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I32}},
   [DX_FN_STORE_VERTEX_F32] = {"dx.op.storeVertexOutput.f32", DX_TY_VOID, 6, {DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I8, DX_TY_FLOAT, DX_TY_I32}},
-  [DX_FN_STORE_VERTEX_I32] = {"dx.op.storeVertexOutput.i32", DX_TY_VOID, 6, {DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I8, DX_TY_I32, DX_TY_I32}},
   [DX_FN_STORE_VERTEX_F16] = {"dx.op.storeVertexOutput.f16", DX_TY_VOID, 6, {DX_TY_I32, DX_TY_I32, DX_TY_I32, DX_TY_I8, DX_TY_HALF, DX_TY_I32}},
   // The query object is an i32 token in DXIL. State reads share one
   // declaration per result type and shape, selected by the opcode.
@@ -596,7 +586,7 @@ DxVal dxilCmp(DxilMod *m, uint32_t pred, DxVal a, DxVal b) {
   uint32_t args[2] = {a, b};
   return emitInst(m, IK_CMP, DX_TY_I1, pred, 0u, args, 2u);
 }
-_Thread_local uint32_t g_dxil_diag_nsel;   // R86-61 diagnostics: selects requested from the emitter (stats only)
+_Thread_local uint32_t g_dxil_diag_nsel;   // Count requested selects for diagnostics.
 DxVal dxilSelect(DxilMod *m, DxType ty, DxVal cond, DxVal tv, DxVal fv) {
   uint32_t args[3] = {tv, fv, cond};
   g_dxil_diag_nsel++;
@@ -650,7 +640,7 @@ DxVal dxilCall(DxilMod *m, DxIntrinsic fn, const DxVal *args, uint32_t nargs) {
   if (!m || fn >= DX_FN_COUNT) return DX_VAL_NONE;
   m->fn_used[fn] = 1u;
   if (fn == DX_FN_RQ_ALLOC) m->sfi0 |= DX_SFI_RAYTRACING_1_1;
-  if (fn >= DX_FN_WAVE_LANE_IDX && fn <= DX_FN_WAVE_PREFIX_CNT) m->sfi0 |= DX_SFI_WAVE_OPS;
+  if (fn >= DX_FN_WAVE_LANE_IDX && fn <= DX_FN_WAVE_READ_FIRST_I32) m->sfi0 |= DX_SFI_WAVE_OPS;
   if (fn == DX_FN_UNARY_F16 || fn == DX_FN_BINARY_F16 || fn == DX_FN_TERTIARY_F16) m->sfi0 |= DX_SFI_NATIVE_16BIT;
   return emitInst(m, IK_CALL, kFnSigs[fn].ret, (uint32_t)fn, 0u, args, nargs);
 }
@@ -721,24 +711,17 @@ DxVal dxilLdsCmpxchg(DxilMod *m, DxVal word_idx, DxVal cmp_val, DxVal new_val) {
   return dxilExtract(m, DX_TY_I32, agg, 0u);
 }
 
-// ---- R86-47b: exact per-block value numbering of pure instructions (dxilLocalCse) ----
-// An instruction identical to an earlier one in the same basic block (same kind, type, opcode, flags and
-// already-numbered operands; commutative integer operands canonicalised) is the same value: its uses are redirected
-// to the earlier definition and it is dropped. Repeated root-CB row loads and extracted words, resource handles,
-// descriptor fields, address arithmetic and float zero tests of one block collapse to one copy.
-// Values never merge across blocks: measured on G17S (t=32618 cohort, R86-47b), dominator-scoped reuse of uniform
-// values (handles, CB rows) costs +0.8..1.6% stack and of lane-varying values +0.26%, because every merged copy
-// becomes one more value live across block boundaries. Nothing is hoisted or speculated.
+// Reuse identical pure instructions only within a block to avoid keeping values live across block boundaries.
 // Pure = integer/float arithmetic, casts, compares, selects, aggregate extracts, address GEPs, loads of the
 // immutable .rodata array, and the readnone / immutable-input dx.ops in lvnPureCall. Never memory the shader can
 // write, samples, wave/cross-lane ops, atomics, barriers or anything with an effect. FP results are bit-identical
 // (the same operation on the same bits), so this is exact under every FP mode.
 static int lvnPureCall(uint32_t fn) {
   switch (fn) {
-    case DX_FN_THREAD_ID: case DX_FN_GROUP_ID: case DX_FN_TID_IN_GROUP: case DX_FN_FLAT_TID_IN_GROUP:
+    case DX_FN_THREAD_ID: case DX_FN_GROUP_ID: case DX_FN_FLAT_TID_IN_GROUP:
     case DX_FN_CREATE_HANDLE_HEAP: case DX_FN_CREATE_HANDLE_BINDING: case DX_FN_ANNOTATE_HANDLE:
-    case DX_FN_CB_LOAD_F32: case DX_FN_CB_LOAD_I32:   // constant buffers are immutable for the dispatch
-    case DX_FN_UNARY_F32: case DX_FN_UNARY_F16: case DX_FN_IS_SPECIAL_F32: case DX_FN_UNARY_BITS_I32:
+    case DX_FN_CB_LOAD_I32:   // constant buffers are immutable for the dispatch
+    case DX_FN_UNARY_F32: case DX_FN_UNARY_F16: case DX_FN_UNARY_BITS_I32:
     case DX_FN_BINARY_F32: case DX_FN_BINARY_I32: case DX_FN_BINARY_F16:
     case DX_FN_TERTIARY_F32: case DX_FN_TERTIARY_I32: case DX_FN_TERTIARY_F16:
     case DX_FN_F32_TO_F16: case DX_FN_F16_TO_F32:

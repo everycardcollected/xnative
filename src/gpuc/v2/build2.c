@@ -37,8 +37,7 @@ typedef struct {
   // Pixel barycentric tracking (same contract as pixel.c)
   uint64_t v_written[4];
   uint32_t p1_key[256];   // v_interp_p1ll_f16: 1 + index in p1s of the last P1 (build order) that wrote the VGPR
-  // R86-47a: v_interp_p1ll_f16 / v_interp_p2_f16 are paired and their barycentric sources resolved after sealing
-  // (b2ResolveInterpF16): during the build, a loop header's phis are still incomplete.
+  // Resolve half precision interpolation pairs after all incoming values are known.
   struct { V2Val tok, bary, exec; uint32_t key; } *p1s;
   uint32_t n_p1, cap_p1;
   struct { uint32_t inst, p1; V2Val bary, exec, src2; } *p2s;
@@ -103,13 +102,6 @@ static inline V2Val b2GetSlot(Bld2 *b, uint32_t blk, uint32_t slot) {
 
 static inline void b2SetSlot(Bld2 *b, uint32_t blk, uint32_t slot, V2Val v) {
   b->cur[(size_t)blk * b->n_slots + slot] = b2Resolve(b, v);
-}
-
-static int b2ConstLane(const Inst *inst, unsigned code, uint32_t *out) {
-  if (code >= 128u && code <= 192u) { *out = code - 128u; return 1; }
-  if (code >= 193u && code <= 208u) { *out = (uint32_t)(192 - (int)code); return 1; }
-  if (code == 255u) { *out = inst->literal; return 1; }
-  return 0;
 }
 
 static uint32_t b2FindSpillSlot(const Bld2 *b, unsigned v, uint32_t lane) {
@@ -458,10 +450,6 @@ static int b2EmitDpp(Bld2 *b, uint32_t blk, uint32_t oi, const Inst *inst, int i
   return 1;
 }
 
-static int b2LdsClass(const char *rest) {
-  return !strncmp(rest, "read", 4) ? 1 : !strncmp(rest, "write", 5) ? 2 : 4;
-}
-
 static void b2OrderedLds(Bld2 *b, uint32_t blk, uint32_t oi, int cls) {
   if (!b->lds_both) return;
   if (b->lds_pending & ~cls) {
@@ -499,8 +487,7 @@ static int b2TryPixelReduce(Bld2 *b, uint32_t blk, const Block *cb, uint32_t oi)
                                     (instField(q, 0, 9) == 256u + x && instField(q, 9, 8) == y))) return 0;
   V2Val srcv = b2ReadV(b, blk, x);
   if (is_vs) {
-    // R86-69 (Neon #4 Bug 3B): 1-lane vertex wave reduction identity (WaveActiveOp(x) == x).
-    // Fold the 6-op ladder directly to srcv without pixel_simd or V2_OP_DPP/PERMLANE so MSC compiles cleanly!
+    // A reduction over a single vertex lane returns its input.
     unsigned p_fi = instField(p, 11, 1), p_bc = instField(p, 12, 1);
     if (y != x) {
       if (p_fi) b2WriteV(b, blk, oi + 4u, y, srcv);
@@ -526,9 +513,8 @@ static int b2TryPixelReduce(Bld2 *b, uint32_t blk, const Block *cb, uint32_t oi)
 // Decode a 9-bit RDNA2 source operand (SGPR, inline int/float constant, literal, or VGPR)
 static V2Val b2Src32(Bld2 *b, uint32_t blk, const Inst *inst, unsigned code) {
   if (code >= 256u && code < 512u) return b2ReadV(b, blk, code - 256u);
-  if (code >= 128u && code <= 192u) return v2ConstU32(b->fn, blk, code - 128u);
-  if (code >= 193u && code <= 208u) return v2ConstU32(b->fn, blk, (uint32_t)(192 - (int)code));
-  if (code >= 240u && code <= 248u) return v2ConstU32(b->fn, blk, v2FloatConsts[code - 240u]);
+  uint32_t bits;
+  if (inlineConstant(code, &bits)) return v2ConstU32(b->fn, blk, bits);
   if (code == 255u) return v2ConstU32(b->fn, blk, inst->literal);
   if (code == R_NULL) return v2ConstU32(b->fn, blk, 0u);
   if (code == 253u) { // SCC as 0/1
@@ -621,13 +607,7 @@ static uint32_t b2InterpKey(unsigned a, unsigned chan, int mode, int half) {
   return 1u + a + 64u * chan + 256u * (unsigned)mode + 4096u * (unsigned)half;
 }
 
-// ---- R86-47a: barycentric provenance after sealing ----------------------------------------------------------------
-// A lattice over SSA values, per component part (0: the I VGPR, 1: the J VGPR of a pair): 0 Unknown (not yet seen),
-// 1 + mode = Bary(mode) (the value is that component of barycentric mode `mode` in every lane), 0xff Conflict.
-// PARAM seeds Bary from the program's GPU_IN_BARY inits; COPY passes; PHI and PSEL meet their incoming values (a PSEL
-// keeps the old value in the lanes its predicate leaves out, so both sides must agree); every other definition is
-// Conflict. Optimistic: a loop-carried PHI that only ever receives one Bary (and itself) keeps it; a cycle no seed
-// reaches stays Unknown and is rejected like a Conflict.
+// Each component of a barycentric pair must have one known interpolation mode across all incoming paths.
 enum { B2_BARY_UNKNOWN = 0, B2_BARY_CONFLICT = 0xff };
 static uint8_t b2BaryMeet(uint8_t x, uint8_t y) {
   if (x == B2_BARY_UNKNOWN) return y;
@@ -838,21 +818,7 @@ static uint32_t b2DemandBits(const V2Inst *in, uint32_t k, uint32_t *keep) {
   return 0xffffffffu;
 }
 
-// R86-47a, after gpuc2Optimize: the v_interp_p1ll_f16 tokens leave the function. P1's f32 partial (P0 + I * P10, which
-// the hardware leaves in P1's VGPR and in the half of P2's dst that P2 keeps when dst is that VGPR) is computed by no
-// route: Metal gives the interpolant, not the plane. gpuc1 (pixel.c) and HEAD gpuc2 let P1 write nothing; so does the
-// default here (b2ForwardP1Tokens: each token becomes its register's previous value), and the routing is unchanged.
-// XNATIVE_INTERP_F16_STRICT=1 is the audit: refuse gpuc2 (why "interp_f16 p1 result read (reader)") when any lane of
-// any bit of a token can be observed:
-//   1. Forward bit taint (lane-blind): which bits of which values may hold a token's bits. Tokens: all 32; PSEL / PHI /
-//      COPY the union of their operands'; the preserved halves of b2DemandBits pass theirs on.
-//   2. Backward demanded lanes per value (b2LanePass: the EXEC BDD algebra opt2's PSEL elimination uses, recomputed on
-//      the final function: a PSEL's new value is observed on dst-demand & p, its old value on dst-demand & ~p; an
-//      operand of an EXEC-predicated instruction on its EXEC & dst-demand; loop back edges abstract loop-variant vars).
-//   3. Backward observed taint: every non-propagator operand whose demanded bits meet its taint seeds (bits, lanes);
-//      PSEL splits the lanes by its predicate, PHI / COPY pass them (back edges abstracted), preserved halves pass the
-//      bits they keep. A token reached with any bit on a non-empty lane set is read: refuse.
-// 0: ok; -1: refused (why).
+// Forward the previous register value for the first interpolation step unless strict mode detects a read of its intermediate result.
 static BddId b2Bdd(const V2Func *fn, V2Val v) {
   return (fn->val_bdd && v < fn->nval) ? fn->val_bdd[v] : BDD_NONE;
 }
@@ -1089,8 +1055,7 @@ static int b2ForwardP1Tokens(V2Func *fn) {
     if (in->nargs == 1u && in->dst < fn->nval) rep[in->dst] = fn->args[in->arg_off];
     in->flags |= V2_F_DEAD;
   }
-  // Forward, then fold what the forwarding made trivial (P1's EXEC write PSEL(e, tok, prev) is now PSEL(e, prev, prev);
-  // a join of it with prev is PHI(prev, prev)), until nothing changes: what HEAD built when P1 wrote nothing.
+  // Fold redundant selects and joins after forwarding the previous register value.
   for (int changed = 1, rounds = 0; changed && rounds < 64; rounds++) {
     changed = 0;
     for (uint32_t v = 0; v < fn->nval; v++) {   // a token's operand may be an earlier token (P1 twice into one VGPR)
@@ -1619,7 +1584,7 @@ static void b2LowerOp(Bld2 *b, uint32_t blk, uint32_t oi) {
   if (!strcmp(nm, "v_readlane_b32")) {
     unsigned dst = instField(inst, 0, 8), src0 = instField(inst, 32, 9), src1 = instField(inst, 41, 9);
     uint32_t clane = 0u;
-    if (src0 >= 256u && b->c->laneOnly[src0 - 256u] && !b->c->usesV[src0 - 256u] && b2ConstLane(inst, src1, &clane)) {
+    if (src0 >= 256u && b->c->laneOnly[src0 - 256u] && !b->c->usesV[src0 - 256u] && laneConstant(inst, src1, &clane)) {
       uint32_t sp = b2FindSpillSlot(b, src0 - 256u, clane & (b->c->wave64 ? 63u : 31u));
       if (sp != UINT32_MAX) {
         b2WriteNum(b, blk, dst, b2ReadSlot(b, blk, sp));
@@ -1642,7 +1607,7 @@ static void b2LowerOp(Bld2 *b, uint32_t blk, uint32_t oi) {
   if (!strcmp(nm, "v_writelane_b32")) {
     unsigned dst = instField(inst, 0, 8), src0 = instField(inst, 32, 9), src1 = instField(inst, 41, 9);
     uint32_t clane = 0u;
-    if (b->c->laneOnly[dst] && !b->c->usesV[dst] && b2ConstLane(inst, src1, &clane)) {
+    if (b->c->laneOnly[dst] && !b->c->usesV[dst] && laneConstant(inst, src1, &clane)) {
       uint32_t sp = b2FindSpillSlot(b, dst, clane & (b->c->wave64 ? 63u : 31u));
       if (sp != UINT32_MAX) {
         b2SetSlot(b, blk, sp, b2Src32(b, blk, inst, src0));
@@ -2416,7 +2381,7 @@ static void b2LowerOp(Bld2 *b, uint32_t blk, uint32_t oi) {
     int pair = !strncmp(rest, "read2", 5) || !strncmp(rest, "write2", 6);
     int wide = (strlen(rest) >= 2 && !strcmp(rest + strlen(rest) - 2, "64"));
     b->fn->uses_lds = 1;
-    b2OrderedLds(b, blk, oi, b2LdsClass(rest));
+    b2OrderedLds(b, blk, oi, ldsClass(rest));
     if (!strncmp(rest, "read", 4) && !strstr(rest, "addtid")) {
       int d16 = strstr(rest, "_d16") != NULL;   // read_{u8,i8,u16}_d16[_hi]: args addr, dst's old value, exec
       unsigned nres = (d16 || !strcmp(rest, "read_u16") || !strcmp(rest, "read_i16") || !strcmp(rest, "read_u8") || !strcmp(rest, "read_i8"))
@@ -2623,8 +2588,7 @@ static void b2LowerOp(Bld2 *b, uint32_t blk, uint32_t oi) {
     if (is_atom) {
       unsigned glc = instField(inst, 13, 1);
       int is_cas = !strcmp(nm, "image_atomic_cmpswap");
-      // R86-20b-1: DMASK 0x3 on a non-CAS atomic is a 64-bit atomic on {vdata (lo), vdata+1 (hi)}.
-      // Lift both dwords (V2_IMG_ATOM64) and refuse widths nothing can express (incl. 64-bit CAS, DMASK 0xF).
+      // A non-compare-exchange atomic with mask 3 uses consecutive registers for the low and high words.
       int atom64 = !is_cas && dmask == 0x3u;
       if (!is_cas && dmask != 0x1u && !atom64) { b2Fail(b, "MIMG atomic dmask %x %s", dmask, nm); return; }
       if (is_cas && dmask != 0x3u) { b2Fail(b, "MIMG cmpswap dmask %x", dmask); return; }
@@ -2782,12 +2746,12 @@ int gpuc2Build(const C *c, V2Func *fn) {
     if (!strcmp(onm, "v_readlane_b32")) {
       unsigned s0 = instField(inst, 32, 9), s1 = instField(inst, 41, 9);
       uint32_t cl = 0u;
-      if (s0 >= 256u && c->laneOnly[s0 - 256u] && !c->usesV[s0 - 256u] && b2ConstLane(inst, s1, &cl))
+      if (s0 >= 256u && c->laneOnly[s0 - 256u] && !c->usesV[s0 - 256u] && laneConstant(inst, s1, &cl))
         b2AddSpillKey(&b, s0 - 256u, cl & (c->wave64 ? 63u : 31u));
     } else if (!strcmp(onm, "v_writelane_b32")) {
       unsigned vd = instField(inst, 0, 8), s1 = instField(inst, 41, 9);
       uint32_t cl = 0u;
-      if (c->laneOnly[vd] && !c->usesV[vd] && b2ConstLane(inst, s1, &cl))
+      if (c->laneOnly[vd] && !c->usesV[vd] && laneConstant(inst, s1, &cl))
         b2AddSpillKey(&b, vd, cl & (c->wave64 ? 63u : 31u));
     }
   }
@@ -2809,7 +2773,7 @@ int gpuc2Build(const C *c, V2Func *fn) {
       const char *onm = c->op[k].i.row->name;
       if (!strcmp(onm, "image_store") || !strncmp(onm, "image_atomic", 12)) b.has_img_store = 1u;
       if (c->op[k].i.row->enc == E_DS && strcmp(onm, "ds_swizzle_b32") && strcmp(onm, "ds_bpermute_b32") && strchr(onm, '_'))
-        lds_seen |= b2LdsClass(strchr(onm, '_') + 1);
+        lds_seen |= ldsClass(strchr(onm, '_') + 1);
     }
     b.lds_both = (lds_seen && lds_seen != 1 && lds_seen != 2 && lds_seen != 4) ? 1u : 0u;
   }

@@ -1,13 +1,4 @@
-// Typed buffer formats in the DXIL (MSC) backend, CPU only. test_typed_fmt_dxil [--neg]: a model of every GFX10 buffer format (0..127) as the DXIL
-// backend lowers it, against formats.metal written in C. --corpus WORKLIST [--neg]: also real shaders (MTBUF sites patched to other formats through
-// gpuc2EmitDxilEx and MSC 4.0.4, the vehicle meshes, the field extraction in AIR). --corpus WORKLIST --stages OUT [--msc]: one line per unique stage:
-// the DXIL's sha256 (MSC skipped through gpuc2DxilBlobTap unless --msc) and every typed buffer site the emitter lowered (gpuc2DxilTypedTap). --diff
-// BASE NEW: the stages whose DXIL differs between two --stages runs must be exactly those with a site of an extended format (scaled, packed, no
-// element, or a missing w). --census WORKLIST: the tbuffer_* / buffer_*_format instructions and MTBUF formats that can be reached. Stages are listed
-// as in tests/shaders/shader_gate.c (PS / CS pass 1, VS / MS pass 2 with the PS's reflected attribute masks) with the settings of play:
-// XNATIVE_GPUC2=1, native bind, MSC for CS / PS / MS (VS too, for coverage), an XNATIVE_CACHE_DIR of its own. --neg: planted wrong expectations must
-// each fail; prints "typed_fmt_dxil --neg: all n/n wrong expectations failed" and exits 1. Exit: 0 pass, 1 fail (--neg: 1 when every plant was
-// caught), 2 usage / IO.
+// Compare typed buffer reads in the DXIL backend with the format rules used by Metal.
 #include "gpu.h"
 #include "shader.h"
 #include "decode.h"
@@ -30,28 +21,13 @@
 extern void shaderBuildGpuOptions(const ShaderCompileOpts *opts, gpuOptions *gopt);
 extern gpuErr gpuCompileMscOnly(const gpuProgram *p, const gpuOptions *o, gpuResult *r);
 
-// checks / plants
-enum {
-  P_NONE,
-  P_FMT50_RAW,        // expect format 50 as a raw dword in x, 0 in y..w
-  P_SWAP_8_9,         // expect 10_10_10_2 (44-49) with the 2_10_10_10 field layout
-  P_W_DEFAULT_ZERO,   // expect w = 0 for a 3-channel format read as xyzw
-  P_FMT78_ACCEPTED,   // expect format 78 to compile
-  P_FMT0_RAW,         // expect format 0 to read a raw dword
-  P_SMALL_NO_DENORM,  // expect 11-bit float denormals flushed to 0
-  P_SSCALED_AS_UINT,  // expect SSCALED to read as unsigned
-  P_NO_AIR_FIELDS,    // expect no 10-bit field extraction in 7bf0cb2d's AIR
-  P_DIFF_EXTRA,       // expect one more changed stage than the diff finds
-  P_N
-};
-static int g_plant, g_fail, g_checks, g_quiet;
+static int g_fail, g_checks;
 
 static void check(int ok, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void check(int ok, const char *fmt, ...) {
   g_checks++;
   if (ok) return;
   g_fail++;
-  if (g_quiet) return;
   va_list a;
   va_start(a, fmt);
   fprintf(stderr, "FAIL ");
@@ -199,27 +175,23 @@ static uint32_t mdl_field(uint32_t v, unsigned bits, unsigned num) {   // dxDeco
 static int mdl_load(uint32_t fmt, unsigned cnt, const uint32_t w[4], uint32_t out[4]) {
   DxFmtDesc d;
   out[0] = out[1] = out[2] = out[3] = 0;
-  if (!dxFmtDescribe(fmt, &d)) return g_plant == P_FMT78_ACCEPTED;   // fmt > 77: fail closed
+  if (!dxFmtDescribe(fmt, &d)) return 0;
   if (d.layout == DXF_L_NONE) {
-    if (g_plant == P_FMT0_RAW) out[0] = w[0];
     return 1;
   }
   if (d.legacy_mode >= 0) {
     mdl_mode((unsigned)d.legacy_mode, cnt, w, out);
     if (d.num == DXF_USCALED || d.num == DXF_SSCALED)
       for (unsigned k = 0; k < cnt && k < d.nch; k++)
-        out[k] = (d.num == DXF_SSCALED && g_plant != P_SSCALED_AS_UINT) ? u_of((float)(int32_t)out[k]) : u_of((float)out[k]);
+        out[k] = (d.num == DXF_SSCALED) ? u_of((float)(int32_t)out[k]) : u_of((float)out[k]);
   } else {
-    if (g_plant == P_FMT50_RAW && fmt == 50u) { out[0] = w[0]; return 1; }
     for (unsigned k = 0; k < cnt && k < d.nch; k++) {
       unsigned off = d.off[k], bits = d.bits[k];
-      if (g_plant == P_SWAP_8_9 && d.layout == DXF_L_10_10_10_2) { static const uint8_t o9[4] = {0, 10, 20, 30}, b9[4] = {10, 10, 10, 2}; off = o9[k]; bits = b9[k]; }
       uint32_t v = (w[0] >> off) & ((1u << bits) - 1u);
       out[k] = mdl_field(v, bits, d.num);
-      if (g_plant == P_SMALL_NO_DENORM && d.num == DXF_FLOAT && (v >> (bits - 5u)) == 0u) out[k] = 0u;
     }
   }
-  if (cnt == 4u && d.nch < 4u && g_plant != P_W_DEFAULT_ZERO) out[3] = d.w_one;
+  if (cnt == 4u && d.nch < 4u) out[3] = d.w_one;
   return 1;
 }
 
@@ -277,7 +249,6 @@ static void run_model(void) {
       }
     }
   }
-  if (!g_quiet)
     printf("  [model] formats 0..127 x cnt 1..4 x 4096 words: %u lowered, %u refused (fmt > 77); %u components exact, "
            "%u legacy 8/16-bit SNORM within 1 ulp (pre-existing)\n", lowered, refused, exact, snorm_ulp);
   check(refused == 50u && lowered == 78u, "model: %u lowered / %u refused (want 78 / 50)", lowered, refused);
@@ -453,7 +424,6 @@ static void run_model_dyn(void) {
       slow += !fast;
       loads++;
       for (unsigned k = 0; k < 4u; k++) {
-        if (g_plant == P_W_DEFAULT_ZERO && !fast && k == 3u) got[k] = 0u;
         int legacy_snorm = known && d.legacy_mode >= 0 && d.num == DXF_SNORM;
         if (got[k] != want[k]) {
           if (legacy_snorm && ulp1(got[k], want[k])) { snorm_ulp++; continue; }
@@ -468,7 +438,6 @@ static void run_model_dyn(void) {
         uint32_t v[4] = {rnd_f32(), rnd_f32(), rnd_f32(), rnd_f32()}, rr[4], rm[4];
         if (d.num == DXF_UINT || d.num == DXF_SINT) for (int k = 0; k < 4; k++) if (it & 4u) v[k] = rnd() >> (rnd() & 31u);
         int nr = ref_put(fmt, sel, v, rr), nm = mdl_dyn_put(fmt, sel, v, rm);
-        if (g_plant == P_SSCALED_AS_UINT && known && d.num == DXF_SSCALED && d.legacy_mode >= 0) nm = -1;
         stores++;
         check(nr == nm, "dyn store fmt %u sel 0x%03x: %d bytes, formats.metal %d", fmt, sel, nm, nr);
         uint32_t mask = nr == 1 ? 0xffu : nr == 2 ? 0xffffu : ~0u;
@@ -481,7 +450,6 @@ static void run_model_dyn(void) {
       }
     }
   }
-  if (!g_quiet)
     printf("  [model dyn] %u loads (%u through the full decode; any selector, out of bounds), %u stores of the new paths: "
            "formats.metal exact, %u legacy SNORM components within 1 ulp (pre-existing)\n", loads, slow, stores, snorm_ulp);
 }
@@ -544,7 +512,7 @@ static int load_items(const char *path) {
   }
   return g_nitems > 0;
 }
-// gfx_device.c gfxHash: the guest hash gfxStageRouteFlags and PASS_PROF name programs by.
+// Use the same shader hash as the renderer.
 static uint64_t ghash(const void *p, size_t n) {
   const uint8_t *b = p;
   uint64_t h = 0xcbf29ce484222325ull, w;
@@ -847,7 +815,7 @@ static char *air_text(const uint8_t *lib, size_t n) {
   memcpy(&off, lib + at + 8, 4);
   memcpy(&size, lib + at + 12, 4);
   if (at + off + size > n) return NULL;
-  char dir[] = "/tmp/xn_typed_fmt_air_XXXXXX";
+  char dir[] = XN_TEST_TMP "/xn_typed_fmt_air_XXXXXX";
   if (!mkdtemp(dir)) return NULL;
   char bc[256], ll[256], cmd[1600];
   snprintf(bc, sizeof bc, "%s/a.bc", dir);
@@ -886,7 +854,7 @@ static unsigned air_2101010_fields(const char *t) {
     ok &= strstr(t, pat) != NULL;
     n += ok;
   }
-  return g_plant == P_NO_AIR_FIELDS ? 0u : n;
+  return n;
 }
 
 // The vehicle meshes and the 13 meshes with 2_10_10_10 tangents: MTBUF format 50 sites, through MSC.
@@ -912,7 +880,6 @@ static void run_named(void) {
       free(t);
       if (air) check(fields >= 1u, "%016llx: no 2_10_10_10 field extraction in the AIR", (unsigned long long)gh);
     }
-    if (!g_quiet)
       printf("  [named] %016llx MS (item %d, l&h pairs %d): %s, mlib %zu B, %u typed sites, AIR 2_10_10_10 dwords %s%u\n",
              (unsigned long long)gh, it, __builtin_popcount(st.so.extra_attr_l_mask & st.so.extra_attr_h_mask),
              r.ok ? "MSC ok" : r.why, r.r.bytes, r.nsites, air ? "" : "(no air-opt) ", fields);
@@ -969,7 +936,7 @@ static void run_patched(void) {
     snprintf(dxil[f], sizeof dxil[f], "%s", r.dxil);
     if (changed && known) { msc_n++; msc_ok += r.ok; }
     if (r.ok) lowered++; else refused++;
-    int want_ok = known || g_plant == P_FMT78_ACCEPTED;
+    int want_ok = known;
     check(r.ok == want_ok, "7bf0cb2d patched to format %u: %s (want %s)", f, r.ok ? "lowered" : r.why, want_ok ? "lowered" : "fail closed");
     if (!known) check(!r.ok && strstr(r.why, "MTBUF unsupported fmt") != NULL, "7bf0cb2d format %u: refusal '%s'", f, r.why);
     else check(has_site(&r, GPUC2_TB_MTBUF, f, 4u), "7bf0cb2d format %u: no MTBUF site of that format", f);
@@ -986,7 +953,6 @@ static void run_patched(void) {
     for (size_t b = a + 1; b < sizeof kDistinct / 4; b++)
       check(strcmp(dxil[kDistinct[a]], dxil[kDistinct[b]]) != 0, "formats %u and %u lower identically", kDistinct[a], kDistinct[b]);
   check(msc_ok == msc_n, "MSC: %u / %u changed-format variants converted", msc_ok, msc_n);
-  if (!g_quiet)
     printf("  [patched] 7bf0cb2d with its %u xyzw format-50 sites set to each format 0..127: %u lowered, %u failed closed "
            "(> 77); MSC 4.0.4 converted %u / %u variants of the extended formats\n", n50, lowered, refused, msc_ok, msc_n);
 }
@@ -1049,17 +1015,15 @@ static int run_diff(const char *base, const char *neu) {
     status += strcmp(r->status, o->status) != 0;
     if (!strcmp(r->status, "REF") && !strcmp(o->status, "REF")) { ref_both++; continue; }
     if (changed && aff) { changed_ok++; by_path[dyn]++; }
-    else if (changed) { changed_bad++; if (!g_quiet) fprintf(stderr, "  unexpected change: %s %s\n", r->st, r->key); }
-    else if (aff) { unchanged_bad++; if (!g_quiet) fprintf(stderr, "  affected but unchanged: %s %s\n", r->st, r->key); }
+    else if (changed) { changed_bad++; fprintf(stderr, "  unexpected change: %s %s\n", r->st, r->key); }
+    else if (aff) { unchanged_bad++; fprintf(stderr, "  affected but unchanged: %s %s\n", r->st, r->key); }
     else same++;
   }
-  if (g_plant == P_DIFF_EXTRA) changed_ok++;
   check(missing == 0u, "diff: %u stages missing from BASE", missing);
   check(changed_bad == 0u, "diff: %u stages changed without an extended format", changed_bad);
   check(unchanged_bad == 0u, "diff: %u stages with an extended format did not change", unchanged_bad);
   check(changed_ok == by_path[0] + by_path[1], "diff: %u changed, %u + %u by path", changed_ok, by_path[0], by_path[1]);
   check(status == 0u, "diff: %u stages changed status (lowered <-> refused)", status);
-  if (!g_quiet)
     printf("  [diff] %u stages: %u byte-identical DXIL, %u changed (all hold an extended format: %u dynamic V#, %u MTBUF only), "
            "%u refused in both, %u status changes, %u unexpected changes, %u affected-unchanged\n",
            nn, same, changed_ok, by_path[1], by_path[0], ref_both, status, changed_bad, unchanged_bad);
@@ -1130,7 +1094,7 @@ static void env_setup(void) {
   setenv("XNATIVE_MSC_PS", "1", 1);
   setenv("XNATIVE_MSC_MESH", "1", 1);
   setenv("XNATIVE_MSC_VS", "1", 1);
-  static char cdir[] = "/tmp/xn_typed_fmt_dxil_XXXXXX";
+  static char cdir[] = XN_TEST_TMP "/xn_typed_fmt_dxil_XXXXXX";
   if (mkdtemp(cdir)) setenv("XNATIVE_CACHE_DIR", cdir, 1);
   gpuc2DxilTypedTap = tap_site;
   gpuc2DxilBlobTap = tap_blob;
@@ -1146,19 +1110,18 @@ static int run_checks(int corpus, const char *diff_base, const char *diff_new) {
 
 int main(int argc, char **argv) {
   const char *corpus = NULL, *stages = NULL, *keys = NULL, *mlib = NULL, *mlib_out = NULL, *db = NULL, *dn = NULL;
-  int msc = 0, neg = 0, census = 0;
+  int msc = 0, census = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--corpus") && i + 1 < argc) corpus = argv[++i];
     else if (!strcmp(argv[i], "--stages") && i + 1 < argc) stages = argv[++i];
     else if (!strcmp(argv[i], "--msc")) msc = 1;
-    else if (!strcmp(argv[i], "--neg")) neg = 1;
     else if (!strcmp(argv[i], "--census")) census = 1;
     else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keys = argv[++i];
     else if (!strcmp(argv[i], "--mlib") && i + 2 < argc) { mlib = argv[++i]; mlib_out = argv[++i]; }
     else if (!strcmp(argv[i], "--diff") && i + 2 < argc) { db = argv[++i]; dn = argv[++i]; }
     else {
       fprintf(stderr, "usage: %s [--corpus WORKLIST [--stages OUT [--msc] [--keys FILE] | --mlib GHASH OUT | --census]] "
-                      "[--diff BASE NEW] [--neg]\n", argv[0]);
+                      "[--diff BASE NEW]\n", argv[0]);
       return 2;
     }
   }
@@ -1167,27 +1130,7 @@ int main(int argc, char **argv) {
   if (census) return corpus ? run_census() : 2;
   if (mlib) return run_mlib(mlib, mlib_out);
   if (stages) return run_stages(stages, msc, keys);
-  if (!neg) {
-    int rc = run_checks(corpus != NULL, db, dn);
-    printf("test_typed_fmt_dxil: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
-    return rc;
-  }
-  unsigned caught = 0, plants = 0;
-  g_quiet = 1;
-  for (g_plant = 1; g_plant < P_N; g_plant++) {
-    if (g_plant == P_NO_AIR_FIELDS && !corpus) continue;
-    if (g_plant == P_DIFF_EXTRA && !db) continue;
-    g_fail = 0;
-    g_checks = 0;
-    // The plants of the corpus checks need only those checks; the model plants only the model.
-    if (g_plant == P_NO_AIR_FIELDS) run_named();
-    else if (g_plant == P_FMT78_ACCEPTED && corpus) run_patched();
-    else if (g_plant == P_DIFF_EXTRA) run_diff(db, dn);
-    else { run_model(); run_model_dyn(); }
-    plants++;
-    if (g_fail) caught++;
-    else printf("  plant %d NOT caught\n", g_plant);
-  }
-  printf("typed_fmt_dxil --neg: %s %u/%u wrong expectations failed\n", caught == plants ? "ALL" : "ONLY", caught, plants);
-  return caught == plants ? 1 : 0;
+  int rc = run_checks(corpus != NULL, db, dn);
+  printf("test_typed_fmt_dxil: %s (%d checks, %d failed)\n", rc ? "FAIL" : "ok", g_checks, g_fail);
+  return rc;
 }

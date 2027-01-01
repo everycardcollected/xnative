@@ -157,7 +157,7 @@ enum {
 };
 enum { EXEC_NB_DC_HIT_VIEW = 0, EXEC_NB_DC_HIT_CB, EXEC_NB_DC_HIT_BUF, EXEC_NB_DC_HIT_SAMP, EXEC_NB_DC_HIT_N };
 
-// 64 bytes, so a 2-way set is exactly one 128-byte cache line (was 88 bytes: a set straddled up to three).
+// Two 64-byte entries fit in one 128-byte cache line.
 enum { EXEC_NB_DC_HEAPS = 16u };
 typedef struct {
   uint64_t desc_va;
@@ -318,7 +318,6 @@ static inline int execNbDcFormat(const ExecNbDcStats *s, int on, char *buf, size
 typedef struct {
   Mem                 *mem;
   const GpuViewRow    *view_shadow;
-  const GpuViewRow    *views_live;
   uint32_t             view_rows;
   const GpuSamplerRow *samplers;
   uint32_t             sampler_rows;
@@ -328,8 +327,6 @@ typedef struct {
   const ExecNbDirtyTracker *dirty;
   uint32_t             pipe_handle;
   uint64_t             plan_hash;
-  uint32_t             variant_id;
-  uint64_t             epoch;
   void (*on_view_row)(void *ud, uint32_t row);
   // Optional caller-owned scratch populated by execNbResolveEx() with the
   // 4-dword V# of each resolved BIND_OP_CB / BIND_OP_BUFFER guest descriptor (slots 0..raw_v_cap-1),
@@ -433,15 +430,6 @@ static inline void execNbNoteBacks(ExecNbDirtyTracker *t, const GpuConvertJob *j
   execNbNoteWrite(t, lo, hi - lo, ticket, ended_ticket, 1u);
 }
 
-
-ExecBindResult execNbResolve(const ExecNbCtx *ctx,
-                             const ExecBind *b,
-                             const ExecStageData *sd,
-                             const ExecStream *s,
-                             const ExecBindSlot *slots,
-                             uint32_t nslots,
-                             uint64_t *out_root_gpu,
-                             VariantProof *out_facts);
 
 ExecBindResult execNbResolveEx(const ExecNbCtx *ctx,
                                const ExecBind *b,

@@ -19,14 +19,6 @@ uint32_t g_xn_boom_dice = 1u;
 enum { BOOM_MS = 20 };   // ms a frame the test may take; after that jobs run whole. A small limit costs more GPU time in full explosions
                          // than the test does
 __attribute__((constructor)) static void boom_dice_env(void) { const char *v = getenv("XNATIVE_BOOM_DICE"); if (v && (*v == '0' || *v == '1')) g_xn_boom_dice = (uint32_t)(*v - '0'); }
-uint32_t g_xn_boom_thin;   // `set BOOM_THIN N`, changes the picture, off: N of 8 thread groups that may make a particle are left out,
-                           // another N in every frame, so fires and smoke over meshes have fewer particles. Count and emission must leave
-                           // out the same ones
-static uint32_t boom_thin(uint16_t *g, uint32_t n, uint32_t word, uint32_t out) {
-  uint32_t m = 0;
-  for (uint32_t i = 0; i < n; i++) { uint32_t h = (g[i] + 1u) * 2654435761u ^ word * 2246822519u; h ^= h >> 15; h *= 3266489917u; if ((h >> 29) >= out) g[m++] = g[i]; }
-  return m;
-}
 static struct { uint64_t near, left, untold; } g_dice;   // groups in reach, those left, jobs whose triangles or time weren't there
 static uint8_t boom_kind(uint64_t guest) {
   switch ((uint32_t)(guest >> 32)) { case 0xf378d3d0u: return 1u; case 0x103c8dd0u: case 0x95fb86e5u: case 0xd7244eb2u: case 0xafb969c4u: return 2u; default: return 0u; }
@@ -151,6 +143,7 @@ static void bs_gpu_bytes(__unsafe_unretained ExecMetal *d, BsSlot *s, const uint
       else if (g_gq_bad++ < 60u) { uint32_t x[8]; memcpy(x, c + first, 16); memcpy(x + 4, g + first, 16);
         fprintf(stderr, "[BOOM_LIST] GPU reads other bytes: %u triangles, ib %llx + %llx, vb %llx + %llx, %llu words from %s%llx to %llx; processor %08x %08x %08x %08x, GPU %08x %08x %08x %08x\n", g_gq[i].s->k.n, (unsigned long long)g_gq[i].s->k.ib, (unsigned long long)ibn,
           (unsigned long long)g_gq[i].s->k.vb, (unsigned long long)(m - ibn), (unsigned long long)bad, first < ibn ? "ib " : "vb ", (unsigned long long)(first < ibn ? first : first - ibn), (unsigned long long)(last < ibn ? last : last - ibn), x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]); }
+      xnLedgerRemoveMtl(d->ledger, b);
       free(g_gq[i].cpu); memset(&g_gq[i], 0, sizeof g_gq[i]);
     }
     if (!g_gq[i].s) at = i;
@@ -164,7 +157,7 @@ static void bs_gpu_bytes(__unsafe_unretained ExecMetal *d, BsSlot *s, const uint
   resident(d, to, XN_LEDGER_EXEC_MISC);
   memcpy(c, cpu, n);
   id<MTL4ComputeCommandEncoder> e = need_stage(d, MTLStageBlit);
-  if (!e) { free(c); return; }
+  if (!e) { xnLedgerRemoveMtl(d->ledger, to); free(c); return; }
   const MTLStages all = MTLStageDispatch | MTLStageBlit;
   [e barrierAfterQueueStages:all beforeStages:all visibilityOptions:VIS];
   [e barrierAfterEncoderStages:all beforeEncoderStages:all visibilityOptions:VIS];
@@ -316,8 +309,6 @@ static int bs_look(__unsafe_unretained ExecMetal *d, const ExecStream *st, const
       if (told) { got = bb_runs_dice(&s->p, r, bones, rows, ns, x->count[0], e->dens, e->word, g_bs.run + at, &in); if (got >= 0) { g_dice.near += in; g_dice.left += (uint32_t)got; } }
       else { got = bb_runs(&s->p, r, bones, rows, ns, x->count[0], g_bs.run + at); in = got != 0; g_dice.untold += dice != 0u; }
       reach = in;
-      const uint32_t thin = __atomic_load_n(&g_xn_boom_thin, __ATOMIC_RELAXED);
-      if (thin && got > 0) got = (int)boom_thin(g_bs.run + at, (uint32_t)got, e->word, thin);
     }
     empty = !reach;   // out of reach, not only without a particle: BOOM_SKIP shares this answer
     if (got >= 0 && !empty) { g_bs.nrun += (uint32_t)got; *run = g_bs.run + at; *near = got; }

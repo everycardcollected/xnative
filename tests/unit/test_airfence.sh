@@ -1,6 +1,6 @@
 #!/bin/bash
 # test_airfence.sh: airfence.h swaps exactly the pairs of airfence.metal it should; then each planted fault must be noticed.
-D=$(mktemp -d); trap '/bin/rm -rf "$D"' EXIT; C=src/gpuc/compile; bad=0; faults=0
+D=$(mktemp -d tests/airfence.XXXXXX) || exit 1; trap '/bin/rm -rf "$D"' EXIT; C=src/gpuc/compile; bad=0; faults=0
 xcrun metal -std=metal4.0 -S -emit-llvm tests/unit/airfence.metal -o "$D/a.ll" && sed "s/@xn_fence/@air.atomic.fence/g; s/@xn_bar/@air.wg.barrier/g" "$D/a.ll" > "$D/b.ll" && xcrun metal-as "$D/b.ll" -o "$D/b.air" && xcrun metallib "$D/b.air" -o "$D/in.metallib" || exit 1
 calls() { xcrun metal-objdump --disassemble "$1" </dev/null | sed -nE 's/.*call void @air\.(atomic\.fence|wg\.barrier)\((.*)\).*/\1 \2/p' | sed -E 's/i32 //g; s/noundef //g; s/, /,/g; s/atomic.fence/F/; s/wg.barrier/B/' | tr '\n' ' '; }
 rest() { xcrun metal-objdump --disassemble "$1" </dev/null | grep -v 'air.atomic.fence(\|air.wg.barrier(\|file format\|-- main\|^!\|ModuleID\|source_filename' ; }

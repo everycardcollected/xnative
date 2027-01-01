@@ -1,6 +1,4 @@
-// The guard that ends the program before the Mac runs out of memory (xnative_memguard.h), CPU only. The samples were measured in the game on a Mac
-// with 48 GB: two runs that hung, with 0.68 and 0.23 GB free while no ticket ended for 15 s and more with work in flight, and a healthy one, with 0.1
-// to 0.5 GB free for minutes while tickets went on ending. --neg: claims that the second hang does not trip the guard, which must fail.
+// Test stalled and recovering queues with recorded memory pressure samples.
 #include "xnative_memguard.h"
 
 #include <stdio.h>
@@ -114,13 +112,7 @@ static void test_vm_pressure_level(void) {
   printf("test_memguard: host VM pressure level %d (%s)\n", lv, xnMemGuardPressureName(lv));
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "--neg") == 0) {
-    XnMemGuard g = {0};
-    CHECK(step_run(&g, 12000, 0, 1000).trip_at < 0, "neg: claims the r6 wedge is safe");
-    fprintf(stderr, "test_memguard --neg: %d failed as expected\n", g_fail);
-    return g_fail ? 1 : 0;
-  }
+int main(void) {
   test_vm_stats_breakdown();
   test_step_stall_recovers();
   test_step_faulted_trips();

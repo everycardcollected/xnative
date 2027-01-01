@@ -259,9 +259,6 @@ typedef struct {
   id<MTLAccelerationStructure> as; // nil when using shared dummyBlas (0-triangle BLAS) or bad sentinel
   id<MTLBuffer> primPtrs;
   id<MTLBuffer> vertsBuf;          // out-of-line packed float3[3] per tri (geom_bases_gpu)
-  XnRtHeapLease as_lease;          // slab_id > 0 when sub-allocated from XnRtHeapPool
-  XnRtHeapLease prim_lease;        // slab_id > 0 when primPtrs sub-allocated from compactedPool
-  XnRtHeapLease verts_lease;       // slab_id > 0 when vertsBuf sub-allocated from compactedPool
 }
 @end
 @implementation ExecRtBlasRec @end
@@ -271,9 +268,7 @@ typedef struct {
   id<MTLAllocation> as;            // an old object; with XNATIVE_RT_SCENE_HOLD=1 also its index map or vertices
   uint64_t guest_va, kept, frame;        // kept: its bytes when it is here for a scene (XNATIVE_RT_SCENE_HOLD), 0 after a compaction
   BOOL told;                       // a compaction, once its scene would have gone dark: [RAY_KEPT]
-  XnRtHeapLease as_lease;          // preserves heap lease until deferred retirement completes
   uint64_t bytes;                  // Standalone physical bytes counted in rt->totalDeferredBytes (0 if heap-backed)
-  uint64_t heap_bytes;             // Heap-backed suballocation footprint tracked in rt->totalDeferredHeapBytes
   uint64_t enqueue_ticket;
   uint64_t tlas_mask; // bitmask of TLAS slots (0..63) that could reference `as`
   uint32_t retire_after_seq;
@@ -416,7 +411,6 @@ struct ExecRt {
   uint64_t totalTlasBytes;                 // sum of physical allocatedSize (as + instMeta) across tlasMap
   uint64_t fixedRtBytes;                   // physical allocatedSize of static RT tables/hash/aux/miss/dummyBlas
   uint64_t totalDeferredBytes;             // physical allocatedSize of standalone pre-compaction oldAs in deferredRetire
-  uint64_t totalDeferredHeapBytes;         // suballocation bytes of heap-backed pre-compaction oldAs in deferredRetire (for cap/diag, NOT double-counted in liveBytes)
   uint64_t pendingRetireBytes;             // physical allocatedSize of retired RT allocs awaiting GPU completion
   uint64_t lastSeenTicket;                 // highest cur_ticket observed (bounds retire_ticket for t_inv_rt)
   BOOL     hasTicketClock;                 // YES once ops->cur_ticket or ops->ended_ticket has been seen
@@ -453,8 +447,6 @@ struct ExecRt {
   uint64_t statCopyCompactDirect;
   uint64_t statCompactSkippedBudget, statCompactDeferredBatch;
   uint64_t statTopoCompact, statTopoNew, statTopoRealloc, statTopoEvict, statTopoInval;
-  BOOL heapPoolEnabled;
-  XnRtHeapPool heapPool;                   // Segregated stagingPool + compactedPool 4 MiB MTLHeapTypePlacement slabs
   uint64_t statTrimCount;                  // High-water buffer/AS trims behind GPU fence
   uint64_t statTrimSavedBytes;
 };
@@ -488,10 +480,9 @@ static inline uint64_t rtAllocBytes(id<MTLAllocation> alloc, uint64_t fallback) 
 
 // Total live Metal bytes currently resident in ExecRt
 // (standalone BLAS + TLAS + static tables + standalone deferred-retire oldAs + live MTLHeap slabs).
-// Heap-backed BLASes have as_alloc_bytes==0 because their backing MTLHeap is counted once in heapPool.total_heap_bytes.
 static inline uint64_t rtLiveBytesLocked(const ExecRt *rt) {
   return rt->fixedRtBytes + rt->totalTlasBytes + rt->totalBlasBytes +
-         rt->totalDeferredBytes + rt->heapPool.total_heap_bytes;
+         rt->totalDeferredBytes;
 }
 
 static void drainPendingRetireLocked(ExecRt *rt, uint64_t ended) {
@@ -531,116 +522,9 @@ static void rtRetireAllocLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocati
   }
 }
 
-// ---- Metal backend for segregated stagingPool vs compactedPool MTLHeapTypePlacement ----
-typedef struct {
-  ExecRt *rt;
-  const ExecRtOps *ops;
-} ExecRtHeapCtx;
-
-static void *rtHeapCreateCb(void *ctx, uint32_t kind, uint64_t size, uint64_t *outAllocBytes) {
-  ExecRtHeapCtx *hc = (ExecRtHeapCtx *)ctx;
-  if (!hc || !hc->rt || !hc->rt->device || !hc->ops || !hc->ops->add_resident) return NULL;
-  MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
-  hd.type = MTLHeapTypePlacement;
-  hd.storageMode = MTLStorageModePrivate;
-  hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
-  hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
-  hd.size = (NSUInteger)size;
-  id<MTLHeap> h = [hc->rt->device newHeapWithDescriptor:hd];
-  if (!h) return NULL;
-  h.label = (kind == EXEC_RT_HEAP_STAGING) ? @"xnative-rt-staging" : @"xnative-rt-compacted";
-  uint64_t ab = rtAllocBytes(h, (uint64_t)[h size]);
-  // Register ONLY the MTLHeap itself to XN_LEDGER_RAY_TRACING (never sub-allocated resources -> zero double-count).
-  hc->ops->add_resident(hc->ops->ctx, h);
-  if (outAllocBytes) *outAllocBytes = ab;
-  return (void *)CFBridgingRetain(h);
-}
-
-static void rtHeapRetireCb(void *ctx, void *rawHeap, uint64_t allocBytes) {
-  ExecRtHeapCtx *hc = (ExecRtHeapCtx *)ctx;
-  if (!rawHeap) return;
-  id<MTLHeap> h = CFBridgingRelease(rawHeap);
-  if (hc && hc->rt && hc->ops && hc->ops->retire_alloc) {
-    rtRetireAllocLocked(hc->rt, hc->ops, h, allocBytes);
-  }
-}
-
-static void rtHeapReleaseObjCb(void *ctx, void *rawObj) {
-  (void)ctx;
-  if (!rawObj) return;
-  (void)CFBridgingRelease(rawObj);
-}
-
-static inline XnRtHeapBackend rtHeapBackendForOps(const ExecRtOps *ops) {
-  return (XnRtHeapBackend){
-    .create_heap = (ops && ops->add_resident) ? rtHeapCreateCb : NULL,
-    .retire_heap = (ops && ops->retire_alloc) ? rtHeapRetireCb : NULL,
-    .release_obj = rtHeapReleaseObjCb,
-  };
-}
-
-// Retire either a heap-backed sub-allocation (retained inside heapPool.retire_q until GPU completion;
-// never registered to XN_LEDGER_RAY_TRACING) or a standalone allocation via ops->retire_alloc.
-static void rtRetireResourceLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocation> alloc,
-                                   uint64_t standaloneBytes, XnRtHeapLease lease) {
-  if (!alloc) return;
-  if (lease.slab_id != 0u) {
-    if (ops && (ops->cur_ticket || ops->ended_ticket)) rt->hasTicketClock = YES;
-    uint64_t curTkt = (ops && ops->cur_ticket) ? ops->cur_ticket(ops->ctx) : 0ull;
-    if (curTkt > rt->lastSeenTicket) rt->lastSeenTicket = curTkt;
-    uint64_t retireTkt = curTkt ? curTkt : UINT64_MAX;
-    xnRtHeapPoolRetire(&rt->heapPool, (void *)CFBridgingRetain(alloc), lease, retireTkt);
-    return;
-  }
-  rtRetireAllocLocked(rt, ops, alloc, standaloneBytes);
-}
-
-static void rtAbortUnusedResourceLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocation> alloc,
-                                        uint64_t standaloneBytes, XnRtHeapLease lease) {
-  if (!alloc) return;
-  if (lease.slab_id != 0u) {
-    ExecRtHeapCtx hc = { .rt = rt, .ops = ops };
-    XnRtHeapBackend be = rtHeapBackendForOps(ops);
-    xnRtHeapPoolAbortUnused(&rt->heapPool, lease, &be, &hc);
-    return;
-  }
-  rtRetireAllocLocked(rt, ops, alloc, standaloneBytes);
-}
-
 static id<MTLAccelerationStructure> rtAllocBlasAsLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t allocSize,
-                                                        BOOL isUpdatable, BOOL willCompact, BOOL isCompacted,
-                                                        XnRtHeapLease *outLease, uint64_t *outStandaloneBytes) {
-  if (outLease) memset(outLease, 0, sizeof *outLease);
+                                                        uint64_t *outStandaloneBytes) {
   if (outStandaloneBytes) *outStandaloneBytes = 0ull;
-  uint32_t wantKind = execRtHeapPoolClass(allocSize, isUpdatable ? 1 : 0, willCompact ? 1 : 0,
-                                          isCompacted ? 1 : 0, rt->heapPoolEnabled ? 1 : 0);
-  if (wantKind != EXEC_RT_HEAP_NONE && ops && ops->add_resident) {
-    MTLSizeAndAlign sa = [rt->device heapAccelerationStructureSizeAndAlignWithSize:(NSUInteger)allocSize];
-    uint64_t reqSize = (uint64_t)sa.size;
-    uint64_t reqAlign = (uint64_t)sa.align;
-    if (reqSize > 0ull && reqSize <= EXEC_RT_HEAP_MAX_ALLOC &&
-        reqAlign > 0ull && (reqAlign & (reqAlign - 1ull)) == 0ull) {
-      ExecRtHeapCtx hc = { .rt = rt, .ops = ops };
-      XnRtHeapBackend be = rtHeapBackendForOps(ops);
-      XnRtHeapLease lease = {0};
-      void *rawHeap = NULL;
-      if (xnRtHeapPoolAlloc(&rt->heapPool, wantKind, reqSize, reqAlign, &be, &hc, &lease, &rawHeap)) {
-        id<MTLHeap> heap = (__bridge id<MTLHeap>)rawHeap;
-        id<MTLAccelerationStructure> as = [heap newAccelerationStructureWithSize:(NSUInteger)allocSize
-                                                                          offset:(NSUInteger)lease.offset];
-        if (as) {
-          if (outLease) *outLease = lease;
-          return as;
-        }
-        xnRtHeapPoolAbortUnused(&rt->heapPool, lease, &be, &hc);
-      }
-      rt->heapPool.stat_fallbacks++;
-    } else if (reqSize > EXEC_RT_HEAP_MAX_ALLOC) {
-      rt->heapPool.stat_fallbacks++;
-    }
-  } else if (rt->heapPoolEnabled && allocSize > EXEC_RT_HEAP_MAX_ALLOC) {
-    rt->heapPool.stat_fallbacks++;
-  }
   uint64_t standaloneBytes = 0ull;
   id<MTLAccelerationStructure> as = [rt->device newAccelerationStructureWithSize:(NSUInteger)allocSize];
   if (!as) return nil;
@@ -651,38 +535,9 @@ static id<MTLAccelerationStructure> rtAllocBlasAsLocked(ExecRt *rt, const ExecRt
 }
 
 static id<MTLBuffer> rtAllocBlasBufLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t allocBytes,
-                                          XnRtHeapLease *outLease, uint64_t *outStandaloneBytes) {
-  if (outLease) memset(outLease, 0, sizeof *outLease);
+                                          uint64_t *outStandaloneBytes) {
   if (outStandaloneBytes) *outStandaloneBytes = 0ull;
   const MTLResourceOptions bufOpts = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-  if (rt->heapPoolEnabled && allocBytes > 0ull && allocBytes <= EXEC_RT_HEAP_MAX_ALLOC && ops && ops->add_resident) {
-    MTLSizeAndAlign sa = [rt->device heapBufferSizeAndAlignWithLength:(NSUInteger)allocBytes options:bufOpts];
-    uint64_t reqSize = (uint64_t)sa.size;
-    uint64_t reqAlign = (uint64_t)sa.align;
-    if (reqSize > 0ull && reqSize <= EXEC_RT_HEAP_MAX_ALLOC &&
-        reqAlign > 0ull && (reqAlign & (reqAlign - 1ull)) == 0ull) {
-      ExecRtHeapCtx hc = { .rt = rt, .ops = ops };
-      XnRtHeapBackend be = rtHeapBackendForOps(ops);
-      XnRtHeapLease lease = {0};
-      void *rawHeap = NULL;
-      if (xnRtHeapPoolAlloc(&rt->heapPool, EXEC_RT_HEAP_COMPACTED, reqSize, reqAlign, &be, &hc, &lease, &rawHeap)) {
-        id<MTLHeap> heap = (__bridge id<MTLHeap>)rawHeap;
-        id<MTLBuffer> buf = [heap newBufferWithLength:(NSUInteger)allocBytes
-                                              options:bufOpts
-                                               offset:(NSUInteger)lease.offset];
-        if (buf) {
-          if (outLease) *outLease = lease;
-          return buf;
-        }
-        xnRtHeapPoolAbortUnused(&rt->heapPool, lease, &be, &hc);
-      }
-      rt->heapPool.stat_fallbacks++;
-    } else if (reqSize > EXEC_RT_HEAP_MAX_ALLOC) {
-      rt->heapPool.stat_fallbacks++;
-    }
-  } else if (rt->heapPoolEnabled && allocBytes > EXEC_RT_HEAP_MAX_ALLOC) {
-    rt->heapPool.stat_fallbacks++;
-  }
   uint64_t standaloneBytes = 0ull;
   id<MTLBuffer> buf = [rt->device newBufferWithLength:(NSUInteger)allocBytes options:bufOpts];
   if (!buf) return nil;
@@ -690,14 +545,6 @@ static id<MTLBuffer> rtAllocBlasBufLocked(ExecRt *rt, const ExecRtOps *ops, uint
   if (ops && ops->add_resident) ops->add_resident(ops->ctx, buf);
   if (outStandaloneBytes) *outStandaloneBytes = standaloneBytes;
   return buf;
-}
-
-static inline uint64_t rtEstAllocExtraLocked(const ExecRt *rt, uint64_t reqBytes) {
-  if (reqBytes == 0ull) return 0ull;
-  if (rt->heapPoolEnabled && reqBytes <= EXEC_RT_HEAP_MAX_ALLOC) {
-    return execRtAlignUpPow2(reqBytes, EXEC_RT_HEAP_MIN_ALIGN);
-  }
-  return execRtAlignAllocBytes(reqBytes);
 }
 
 static void drainDeferredRetireLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t curTicket);
@@ -817,11 +664,7 @@ static inline uint64_t endedTicketLocked(ExecRt *rt, const ExecRtOps *ops) {
   if (ops && (ops->ended_ticket || ops->cur_ticket)) rt->hasTicketClock = YES;
   uint64_t curTkt = (ops && ops->cur_ticket) ? ops->cur_ticket(ops->ctx) : 0ull;
   if (curTkt > rt->lastSeenTicket) rt->lastSeenTicket = curTkt;
-  if (curTkt != 0ull) xnRtHeapPoolStampTickets(&rt->heapPool, curTkt);
   uint64_t ended = (ops && ops->ended_ticket) ? ops->ended_ticket(ops->ctx) : 0ull;
-  ExecRtHeapCtx hc = { .rt = rt, .ops = ops };
-  XnRtHeapBackend be = rtHeapBackendForOps(ops);
-  xnRtHeapPoolDrain(&rt->heapPool, ended, &be, &hc);
   if (ended != 0ull) {
     drainPendingRetireLocked(rt, ended);
     for (ExecRtTlasRec *tr in [rt->tlasMap allValues]) {
@@ -872,7 +715,7 @@ ExecRtHoldStats g_execRtHold;
 enum { kHoldPlantList = 1, kHoldPlantEarly = 2, kHoldPlantNoList = 3, kHoldEntries = 4096 };
 static uint64_t holdNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-static void retireFinalLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocation> a, uint64_t bytes, XnRtHeapLease lease) {
+static void retireFinalLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocation> a, uint64_t bytes) {
   if (rt->holdPoison && ops && ops->need_stage && rt->dummyBlasBuilt) {   // tests: whoever still reads it finds nothing
     const MTLStages all = MTLStageAccelerationStructure | MTLStageBlit | MTLStageDispatch;
     ops->barrier(ops->ctx, all, all, NO);
@@ -882,11 +725,11 @@ static void retireFinalLocked(ExecRt *rt, const ExecRtOps *ops, id<MTLAllocation
     ops->barrier(ops->ctx, all, all, NO);
     g_execRtHold.poisoned++;
   }
-  rtRetireResourceLocked(rt, ops, a, bytes, lease);
+  rtRetireAllocLocked(rt, ops, a, bytes);
 }
 
 static void keptGoneLocked(ExecRt *rt, const ExecRtOps *ops, ExecRtDeferredAs *d) {
-  retireFinalLocked(rt, ops, d->as, d->bytes, d->as_lease);
+  retireFinalLocked(rt, ops, d->as, d->bytes);
   if (d->kept) {
     const uint64_t f = xnProf3dFrame() - d->frame;
     if (f > g_execRtHold.longest_frames) g_execRtHold.longest_frames = f;
@@ -895,7 +738,6 @@ static void keptGoneLocked(ExecRt *rt, const ExecRtOps *ops, ExecRtDeferredAs *d
   } else {
     g_execRtHold.smaller_gone++;
     subBytesSafe(&rt->totalDeferredBytes, d->bytes);
-    subBytesSafe(&rt->totalDeferredHeapBytes, d->heap_bytes);
   }
 }
 
@@ -929,14 +771,14 @@ static uint64_t scenesThatMayUseLocked(ExecRt *rt, const ExecRtOps *ops, uint32_
 }
 
 // Lets go of one part of an object that is replaced, dropped or freed. birth, lu: of the object as it was.
-static void rtRetirePartLocked(ExecRt *rt, const ExecRtOps *ops, uint32_t birth, uint32_t lu, uint64_t va, id<MTLAllocation> a, uint64_t bytes, XnRtHeapLease lease) {
+static void rtRetirePartLocked(ExecRt *rt, const ExecRtOps *ops, uint32_t birth, uint32_t lu, uint64_t va, id<MTLAllocation> a, uint64_t bytes) {
   if (!a) return;
-  if (!rt->sceneHold) { retireFinalLocked(rt, ops, a, bytes, lease); return; }
-  const uint64_t t0 = holdNs(), mask = scenesThatMayUseLocked(rt, ops, birth, lu), size = lease.slab_id ? lease.size : bytes;
-  if (!mask || rt->holdPlant == kHoldPlantEarly) retireFinalLocked(rt, ops, a, bytes, lease);
+  if (!rt->sceneHold) { retireFinalLocked(rt, ops, a, bytes); return; }
+  const uint64_t t0 = holdNs(), mask = scenesThatMayUseLocked(rt, ops, birth, lu), size = bytes;
+  if (!mask || rt->holdPlant == kHoldPlantEarly) retireFinalLocked(rt, ops, a, bytes);
   else if (size > rt->holdCap) {
     holdLimitLocked(rt, ops, mask, va, size);
-    retireFinalLocked(rt, ops, a, bytes, lease);
+    retireFinalLocked(rt, ops, a, bytes);
   } else {
     for (NSUInteger i = 0; i < rt->deferredRetire.count && (g_execRtHold.now_bytes + size > rt->holdCap || g_execRtHold.now >= kHoldEntries);) {   // oldest first
       ExecRtDeferredAs *old = rt->deferredRetire[i];
@@ -946,11 +788,11 @@ static void rtRetirePartLocked(ExecRt *rt, const ExecRtOps *ops, uint32_t birth,
       [rt->deferredRetire removeObjectAtIndex:i];
     }
     const uint64_t still = mask & ~rt->slotsOff;
-    if (!still) retireFinalLocked(rt, ops, a, bytes, lease);
+    if (!still) retireFinalLocked(rt, ops, a, bytes);
     else {
       const uint64_t cur = ops && ops->cur_ticket ? ops->cur_ticket(ops->ctx) : 0ull;
       ExecRtDeferredAs *d = [ExecRtDeferredAs new];
-      d->as = a; d->as_lease = lease; d->bytes = bytes; d->guest_va = va; d->frame = xnProf3dFrame();
+      d->as = a; d->bytes = bytes; d->guest_va = va; d->frame = xnProf3dFrame();
       d->kept = size ? size : 1ull;
       d->enqueue_ticket = cur ? cur : rt->lastSeenTicket;
       d->tlas_mask = still;
@@ -1019,7 +861,7 @@ static void holdLookLocked(ExecRt *rt) {
 }
 static void drainKeptLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t cur) {
   const uint64_t t0 = holdNs();
-  const BOOL full = execRtDeferredCompactCapped(rt->totalDeferredBytes, rt->totalDeferredHeapBytes, execRtMaxDeferredCompactBytes(rt->maxBlasBytes)) != 0;
+  const BOOL full = rt->totalDeferredBytes >= execRtMaxDeferredCompactBytes(rt->maxBlasBytes);
   NSMutableIndexSet *done = nil;
   for (NSUInteger i = 0; i < rt->deferredRetire.count; i++) {
     ExecRtDeferredAs *d = rt->deferredRetire[i];
@@ -1035,15 +877,15 @@ static void drainKeptLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t cur) {
         d->told = YES;
         continue;
       }
-      const uint64_t size = MAX(d->bytes + d->heap_bytes, 1ull);
+      const uint64_t size = MAX(d->bytes, 1ull);
       if (g_execRtHold.now_bytes + size <= rt->holdCap && g_execRtHold.now < kHoldEntries) {   // the room for old copies is full, the one for kept objects is not: from now on it is one of those
-        subBytesSafe(&rt->totalDeferredBytes, d->bytes); subBytesSafe(&rt->totalDeferredHeapBytes, d->heap_bytes);
+        subBytesSafe(&rt->totalDeferredBytes, d->bytes);
         d->kept = size; d->frame = xnProf3dFrame();
         g_execRtHold.kept++; g_execRtHold.now++; g_execRtHold.now_bytes += size;
         if (g_execRtHold.now_bytes > g_execRtHold.max_bytes) g_execRtHold.max_bytes = g_execRtHold.now_bytes;
         continue;
       }
-      holdLimitLocked(rt, ops, d->tlas_mask, d->guest_va, d->bytes + d->heap_bytes);   // compaction would stand still for ever
+      holdLimitLocked(rt, ops, d->tlas_mask, d->guest_va, d->bytes);   // compaction would stand still for ever
     }
     keptGoneLocked(rt, ops, d);
     if (!done) done = [NSMutableIndexSet indexSet];
@@ -1229,27 +1071,27 @@ static uint32_t dropCachedBlasLocked(ExecRt *rt, const ExecRtOps *ops, ExecRtBla
     uint64_t affMask = 0ull;
     topo += markTlasTopoForBlasLocked(rt, ops, birthSeq, lu, NO, &affMask, why, vr->guest_va);
     if (!rt->sceneHold) *invalSlotMask |= affMask;   // else told as kept by the call above
-    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->as, vr->as_alloc_bytes, vr->as_lease);
+    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->as, vr->as_alloc_bytes);
     subBytesSafe(&rt->totalBlasBytes, vr->as_alloc_bytes);
     vr->as = nil;
-    vr->as_lease = (XnRtHeapLease){0};
+
     vr->as_size = 0ull;
     vr->as_alloc_bytes = 0ull;
   } else if (!vr->is_bad) {
     topo += markTlasTopoForBlasLocked(rt, ops, birthSeq, lu, NO, NULL, RSL_W_NONE, 0ull);
   }
   if (vr->primPtrs) {
-    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->primPtrs, vr->prim_bytes, vr->prim_lease);
+    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->primPtrs, vr->prim_bytes);
     subBytesSafe(&rt->totalBlasBytes, vr->prim_bytes);
     vr->primPtrs = nil;
-    vr->prim_lease = (XnRtHeapLease){0};
+
     vr->prim_bytes = 0ull;
   }
   if (vr->vertsBuf) {
-    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->vertsBuf, vr->verts_bytes, vr->verts_lease);
+    rtRetirePartLocked(rt, ops, birthSeq, lu, vr->guest_va, vr->vertsBuf, vr->verts_bytes);
     subBytesSafe(&rt->totalBlasBytes, vr->verts_bytes);
     vr->vertsBuf = nil;
-    vr->verts_lease = (XnRtHeapLease){0};
+
     vr->verts_bytes = 0ull;
   }
   vr->compact_pending = NO;
@@ -1359,7 +1201,7 @@ static void dropFreedBlasesLocked(ExecRt *rt, const ExecRtOps *ops) {
       [left addObject:rec];
       continue;
     }
-    most--; bytes += rec->as_alloc_bytes + rec->as_lease.size + rec->prim_bytes + rec->prim_lease.size + rec->verts_bytes + rec->verts_lease.size;
+    most--; bytes += rec->as_alloc_bytes + rec->prim_bytes + rec->verts_bytes;
     topo += dropCachedBlasLocked(rt, ops, rec, raw, &wroteHash, &slots, RSL_W_OBJ_FREED);
     rt->freedNote.dropped++;
   }
@@ -1420,22 +1262,17 @@ static void evictBlasIfNeededLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t e
   }
 
   // Snapshot eviction plan ONCE before retiring any victims so pendingRetireBytes cannot self-amplify.
-  // Credit heap-pool slices already sitting in retire_q (bounded by total_heap_bytes) against Pass 0/1
-  // while keeping raw physical rtLiveBytesLocked() for Pass 2 hardCap safety.
   uint64_t rawLive = rtLiveBytesLocked(rt);
-  uint64_t poolPending = rt->heapPool.pending_free_bytes;
-  if (poolPending > rt->heapPool.total_heap_bytes) poolPending = rt->heapPool.total_heap_bytes;
-  ExecRtEvictPlan plan = (less ? execRtPlanEvictionLess : execRtPlanEviction)(budget, rt->pendingRetireBytes + poolPending);
+  ExecRtEvictPlan plan = (less ? execRtPlanEvictionLess : execRtPlanEviction)(budget, rt->pendingRetireBytes);
   if (rule >= 2u && budget < usual + usual / 2ull && usedPct) { plan.pass0LivePin = 128u; plan.pass0BuildPin = 32u; }   // a full Mac: room matters more than what was used a while ago
-  uint64_t liveBytes = (rawLive > poolPending) ? (rawLive - poolPending) : 0ull;
   BOOL triggeredByCount = (rt->blasMap.count >= kRtMaxCachedBlas);
-  BOOL triggeredByBytes = (liveBytes + extraBytes > plan.effectiveBudget) || (rawLive + extraBytes > plan.hardCapBytes);
+  BOOL triggeredByBytes = (rawLive + extraBytes > plan.effectiveBudget) || (rawLive + extraBytes > plan.hardCapBytes);
   if (!triggeredByCount && !triggeredByBytes) {
     return;
   }
   NSUInteger targetCount = (kRtMaxCachedBlas * 9u) / 10u;
   // Avoid O(N log N) re-sort on every BLAS build in a frame when below the next active tier threshold.
-  if (!triggeredByCount && execRtEvictWait(rt->evictEmptyTier, rt->evictEmptySeq, rt->tlasSeq, less, rawLive, liveBytes, extraBytes, &plan)) return;
+  if (!triggeredByCount && execRtEvictWait(rt->evictEmptyTier, rt->evictEmptySeq, rt->tlasSeq, less, rawLive, rawLive, extraBytes, &plan)) return;
   const RtBlasSlotAux *auxArr = rt->slotAuxBuf ? (const RtBlasSlotAux *)rt->slotAuxBuf.contents : NULL;
   if (!triggeredByCount) {
     __block int found = 0;
@@ -1444,7 +1281,7 @@ static void evictBlasIfNeededLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t e
       const uint32_t rawLu = (auxArr && rec->hash_slot < XN_RT_BLAS_HASH_SIZE) ? auxArr[rec->hash_slot].last_use : 0u;
       if (execRtLetGo(!execRtEvictSkipCandidate(0, rec->is_bad ? 1 : 0, 0, rec->compact_pending ? 1 : 0, rt->tlasSeq, rawLu, rec->lu_floor, rec->built_tlas_seq, &plan), rec->copying)) { found = 1; *stop = YES; }
     }];
-    if (execRtEvictNothing(0, found, liveBytes, extraBytes, &plan)) {
+    if (execRtEvictNothing(0, found, rawLive, extraBytes, &plan)) {
       rt->evictEmptyTier = 1u; rt->evictEmptySeq = rt->tlasSeq; rt->keepNote.nothing++;
       return;
     }
@@ -1475,16 +1312,13 @@ static void evictBlasIfNeededLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t e
   BOOL spent = YES;
   for (int pass = 0; pass < 3; pass++) {
     uint64_t curRaw = rtLiveBytesLocked(rt);
-    uint64_t curPend = rt->heapPool.pending_free_bytes;
-    if (curPend > rt->heapPool.total_heap_bytes) curPend = rt->heapPool.total_heap_bytes;
-    uint64_t curLive = (pass < 2 && curRaw > curPend) ? (curRaw - curPend) : curRaw;
     if (pass == 1) {
       if (spent) {
         rt->evictEmptyTier = 1u;
         rt->evictEmptySeq = rt->tlasSeq;
       }
       BOOL softOver = (rt->blasMap.count >= kRtMaxCachedBlas) ||
-                      (curLive + extraBytes > plan.softCapBytes);
+                      (curRaw + extraBytes > plan.softCapBytes);
       if (!softOver) break;
     } else if (pass == 2) {
       if (spent) {
@@ -1501,14 +1335,11 @@ static void evictBlasIfNeededLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t e
     for (ExecRtBlasRec *vr in sorted) {
       if (rt->blasMap[@(vr->guest_va)] != vr) continue; // already evicted in earlier pass
       curRaw = rtLiveBytesLocked(rt);
-      curPend = rt->heapPool.pending_free_bytes;
-      if (curPend > rt->heapPool.total_heap_bytes) curPend = rt->heapPool.total_heap_bytes;
-      curLive = (curRaw > curPend) ? (curRaw - curPend) : 0ull;
       BOOL overCount = (pass == 0 && triggeredByCount) ? (rt->blasMap.count > targetCount)
                                                        : (rt->blasMap.count >= kRtMaxCachedBlas);
-      BOOL overBytes = (triggeredByBytes || pass > 0) ? (curLive + extraBytes > targetBytes) : NO;
+      BOOL overBytes = (triggeredByBytes || pass > 0) ? (curRaw + extraBytes > targetBytes) : NO;
       if (!overCount && !overBytes) { spent = NO; break; }
-      if (evicted >= 512u && curLive + extraBytes <= budget &&
+      if (evicted >= 512u && curRaw + extraBytes <= budget &&
           rt->blasMap.count < kRtMaxCachedBlas) { spent = NO; break; }
       uint32_t rawLu = (auxArr && vr->hash_slot < XN_RT_BLAS_HASH_SIZE) ? auxArr[vr->hash_slot].last_use : 0u;
       if (!execRtLetGo(!execRtEvictSkipCandidate(pass, vr->is_bad ? 1 : 0, overCount ? 1 : 0,
@@ -1574,11 +1405,11 @@ static uint32_t blasHashUpsert(ExecRt *rt, const ExecRtOps *ops, uint64_t va, ui
       const uint32_t usesAt = rt->usesAt;   // the caller may be in the middle of replacing another object
       uint32_t vLu = lastUseLocked(rt, victimRec);
       BOOL vWasBad = victimRec->is_bad;
-      if (victimRec->as) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->as, victimRec->as_alloc_bytes, victimRec->as_lease);
-      if (victimRec->primPtrs) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->primPtrs, victimRec->prim_bytes, victimRec->prim_lease);
-      if (victimRec->vertsBuf) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->vertsBuf, victimRec->verts_bytes, victimRec->verts_lease);
+      if (victimRec->as) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->as, victimRec->as_alloc_bytes);
+      if (victimRec->primPtrs) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->primPtrs, victimRec->prim_bytes);
+      if (victimRec->vertsBuf) rtRetirePartLocked(rt, ops, vBirth, vLu, victimRec->guest_va, victimRec->vertsBuf, victimRec->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, victimRec->as_alloc_bytes + victimRec->prim_bytes + victimRec->verts_bytes);
-      victimRec->as_lease = victimRec->prim_lease = victimRec->verts_lease = (XnRtHeapLease){0};
+
       victimRec->compact_pending = NO;
       victimRec->compact_slot_p1 = 0u;
       diagNoteDropLocked(rt, victimRec->guest_va, kRtDropEvict);
@@ -1630,11 +1461,11 @@ static void invalidateBlasVa(ExecRt *rt, const ExecRtOps *ops, uint64_t dstVa, R
     BOOL wasBad = rec->is_bad;
     cleared = blasHashTombstoneSlot(rt, ops, slot, dstVa, &tomb);
     BOOL retiredAs = (rec->as != nil);
-    if (rec->as) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes, rec->as_lease);
-    if (rec->primPtrs) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes, rec->prim_lease);
-    if (rec->vertsBuf) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+    if (rec->as) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes);
+    if (rec->primPtrs) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes);
+    if (rec->vertsBuf) rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
     subBytesSafe(&rt->totalBlasBytes, rec->as_alloc_bytes + rec->prim_bytes + rec->verts_bytes);
-    rec->as_lease = rec->prim_lease = rec->verts_lease = (XnRtHeapLease){0};
+
     rec->compact_pending = NO;
     rec->compact_slot_p1 = 0u;
     [rt->blasMap removeObjectForKey:@(dstVa)];
@@ -1670,25 +1501,25 @@ static void markBadBlasPermanentLocked(ExecRt *rt, const ExecRtOps *ops, uint64_
   } else {
     if (rec->as) {
       retiredAs = YES;
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes, rec->as_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->as_alloc_bytes);
       rec->as = nil;
-      rec->as_lease = (XnRtHeapLease){0};
+
       rec->as_size = 0ull;
       rec->as_alloc_bytes = 0ull;
     }
     if (rec->primPtrs) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes, rec->prim_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->prim_bytes);
       rec->primPtrs = nil;
-      rec->prim_lease = (XnRtHeapLease){0};
+
       rec->prim_bytes = 0ull;
     }
     if (rec->vertsBuf) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->verts_bytes);
       rec->vertsBuf = nil;
-      rec->verts_lease = (XnRtHeapLease){0};
+
       rec->verts_bytes = 0ull;
     }
     rec->compact_pending = NO;
@@ -1876,8 +1707,6 @@ ExecRt *execRtCreate(id<MTLDevice> device, Mem *mem, XnLedger *ledger, uintptr_t
   if (rt->sceneHold) fprintf(stderr, "[RT_HOLD] on: ray scenes stay on when an object goes away; at most %.0f MiB kept\n", (double)rt->holdCap / 1048576.0);
   rt->compactPct = execRtCompactPctVal(getenv("XNATIVE_HW_RT_COMPACT_PCT"));
   rt->compactInterval = execRtCompactIntervalVal(getenv("XNATIVE_HW_RT_COMPACT_INTERVAL"));
-  rt->heapPoolEnabled = execRtHeapPoolEnabledVal(getenv("XNATIVE_HW_RT_HEAP_POOL")) != 0;
-  xnRtHeapPoolInit(&rt->heapPool);
   rt->enabled = (want > 0 && device && [device supportsRaytracing] && psoConvertInst && psoExtractBlas) ? 1 : 0;
 
   if (!rt->enabled) {
@@ -1986,13 +1815,12 @@ ExecRt *execRtCreate(id<MTLDevice> device, Mem *mem, XnLedger *ledger, uintptr_t
     xnLedgerAddMtl(ledger, rt->dummyBlas, XN_LEDGER_RAY_TRACING, XN_LEDGER_AUTO_BYTES, owner);
     for (uint32_t r = 0; r < kRtMissRings; r++) xnLedgerAddMtl(ledger, rt->missBuf[r], XN_LEDGER_RAY_TRACING, XN_LEDGER_AUTO_BYTES, owner);
   }
-  const int vmode = execRtBlasVertsMode(rt->includeVertices ? 1 : 0, 0);
-  fprintf(stderr, "[HW_RT] R86-67B finishOverlap=1 tlasRefitWide=%d tlasCapBucket=%d fastTrace=%d | R86-77B vertsMode=%s | W7-C budget=%lluMiB maxBlas=%lu compactPct=%u%% compactInt=%u | W16-D heapPool=%d\n",
-          execRtTlasRefitWide(), execRtTlasCapBucket(),
+  fprintf(stderr, "[HW_RT] finishOverlap=1 tlasRefitWide=%d tlasCapBucket=%d fastTrace=%d | vertsMode=%s | budget=%lluMiB maxBlas=%lu compactPct=%u%% compactInt=%u\n",
+          1, 1,
           execRtFastTraceMode(),
-          vmode == EXEC_RT_VERTS_OUT_OF_LINE ? "out-of-line" : "off",
+          rt->includeVertices ? "out-of-line" : "off",
           (unsigned long long)(rt->maxBlasBytes >> 20), (unsigned long)kRtMaxCachedBlas,
-          rt->compactPct, rt->compactInterval, (int)rt->heapPoolEnabled);
+          rt->compactPct, rt->compactInterval);
   if (rt->diag)
     fprintf(stderr, "[HW_RT_DIAG] only=%d diag=%d shadowMask=0x%x\n", (int)rt->only, rt->diag, (unsigned)RT_DIAG_SHADOW_MASK);
   return rt;
@@ -2004,7 +1832,7 @@ static void rthSayLocked(ExecRt *rt, const char *when);
 
 void execRtSummary(ExecRt *rt) {
   if (g_rt_whole_did) fprintf(stderr, "[RT_WHOLE] %llu compacting copies of objects the title may update were made whole\n", (unsigned long long)g_rt_whole_did);
-  if (g_rt_off_did[0]) {
+  if (rt && rt->wokeBuf && g_rt_off_did[0]) {
     const uint32_t *w = rt->wokeBuf.contents;
     fprintf(stderr, "[RT_OFF] trees built without empty triangles %llu, updated %llu times; places lent to triangles that lived again %u, most at once %u, fewest empty places left over then %d; WITHOUT A PLACE %u (objects built as before since then %llu); built anew because half the reserve was lent %llu, steady and at least a quarter empty, so built without %llu; not steady %llu; updates of trees with all their triangles that ran as without RT_OFF %llu\n",
       (unsigned long long)g_rt_off_did[0], (unsigned long long)g_rt_off_did[1], w[0], w[2], (int)w[3], w[1], (unsigned long long)rt->offLate, (unsigned long long)rt->wokeBuilds, (unsigned long long)rt->offBuilds, (unsigned long long)rt->offRestless, (unsigned long long)g_rt_off_plain);
@@ -2039,7 +1867,7 @@ void execRtSummary(ExecRt *rt) {
     const uint64_t *m = rt->statTlasMiss;
     char fl[512];
     int at = 0;
-    for (uint32_t f = 0; f < 64u && at < (int)sizeof fl - 24; f++)
+    for (uint32_t f = 0; f < 64u && at < (int)sizeof fl - 32; f++)
       if (rt->statTlasMissFlags[f])
         at += snprintf(fl + at, sizeof fl - (size_t)at, " 0x%02x:%llu", f, (unsigned long long)rt->statTlasMissFlags[f]);
     fl[at] = 0;
@@ -2048,12 +1876,12 @@ void execRtSummary(ExecRt *rt) {
             (unsigned long long)m[kRtTlasMissNoPrior], (unsigned long long)m[kRtTlasMissFlags],
             (unsigned long long)m[kRtTlasMissFlagsChanged], (unsigned long long)m[kRtTlasMissCount],
             (unsigned long long)m[kRtTlasMissAge], (unsigned long long)m[kRtTlasMissTopo],
-            execRtTlasRefitWide(), at ? fl : " none",
+            1, at ? fl : " none",
             (unsigned long long)rt->statFinishOverlap, (unsigned long long)rt->statFinishSerial);
     fprintf(stderr, "[HW_RT_DIAG] exit: topoWhy(compact=%llu new=%llu realloc=%llu evict=%llu inval=%llu) "
                     "compactSkippedBudget=%llu compactDeferredBatch=%llu compacted=%llu copyCompDir=%llu "
                     "blasMem=%.1f/%.1fMiB(tlas=%.1f def=%.1f ret=%.1f fix=%.1f) cached=%lu/%lu overwritten=%llu evictedLive=%llu pass1Evict=%llu pass2Evict=%llu "
-                    "heaps(stg=%u/%.1fMiB, cmp=%u/%.1fMiB, fallbacks=%llu, freed=%llu) trims=%llu(saved=%.1fMiB)\n",
+                    "trims=%llu(saved=%.1fMiB)\n",
             (unsigned long long)rt->statTopoCompact, (unsigned long long)rt->statTopoNew,
             (unsigned long long)rt->statTopoRealloc, (unsigned long long)rt->statTopoEvict,
             (unsigned long long)rt->statTopoInval,
@@ -2064,25 +1892,17 @@ void execRtSummary(ExecRt *rt) {
             (double)rtLiveBytesLocked(rt) / (1024.0 * 1024.0),
             (double)rt->maxBlasBytes / (1024.0 * 1024.0),
             (double)rt->totalTlasBytes / (1024.0 * 1024.0),
-            (double)(rt->totalDeferredBytes + rt->totalDeferredHeapBytes) / (1024.0 * 1024.0),
+            (double)(rt->totalDeferredBytes) / (1024.0 * 1024.0),
             (double)rt->pendingRetireBytes / (1024.0 * 1024.0),
             (double)rt->fixedRtBytes / (1024.0 * 1024.0),
             (unsigned long)rt->blasMap.count, (unsigned long)kRtMaxCachedBlas,
             (unsigned long long)rt->statDeadDrops, (unsigned long long)rt->statLiveEvicts,
             (unsigned long long)rt->statPass1Evicts,
             (unsigned long long)rt->statPass2Evicts,
-            rt->heapPool.stg_slabs, (double)rt->heapPool.stg_bytes / (1024.0 * 1024.0),
-            rt->heapPool.cmp_slabs, (double)rt->heapPool.cmp_bytes / (1024.0 * 1024.0),
-            (unsigned long long)rt->heapPool.stat_fallbacks,
-            (unsigned long long)rt->heapPool.stat_freed_slabs,
             (unsigned long long)rt->statTrimCount,
             (double)rt->statTrimSavedBytes / (1024.0 * 1024.0));
-  } else if (rt->enabled && (rt->heapPool.stat_created_slabs > 0ull || rt->statTrimCount > 0ull)) {
-    fprintf(stderr, "[HW_RT] exit: heaps(stg=%u/%.1fMiB, cmp=%u/%.1fMiB, fallbacks=%llu, freed=%llu) trims=%llu(saved=%.1fMiB)\n",
-            rt->heapPool.stg_slabs, (double)rt->heapPool.stg_bytes / (1024.0 * 1024.0),
-            rt->heapPool.cmp_slabs, (double)rt->heapPool.cmp_bytes / (1024.0 * 1024.0),
-            (unsigned long long)rt->heapPool.stat_fallbacks,
-            (unsigned long long)rt->heapPool.stat_freed_slabs,
+  } else if (rt->enabled && (rt->statTrimCount > 0ull)) {
+    fprintf(stderr, "[HW_RT] exit: trims=%llu(saved=%.1fMiB)\n",
             (unsigned long long)rt->statTrimCount,
             (double)rt->statTrimSavedBytes / (1024.0 * 1024.0));
   }
@@ -2224,10 +2044,7 @@ void execRtDestroy(ExecRt *rt) {
   [rt->badRetryCount removeAllObjects];
   [rt->deferredRetire removeAllObjects];
   for (uint32_t i = 0; i < XN_RT_MAX_TLAS; i++) { free(rt->sceneList[i].key); rt->sceneList[i] = (RtSceneList){0}; }
-  // Release sub-allocated objects FIRST, then backing MTLHeap slabs (gpu already drained at teardown).
-  XnRtHeapBackend beDestroy = { .create_heap = NULL, .retire_heap = NULL, .release_obj = rtHeapReleaseObjCb };
-  xnRtHeapPoolDestroy(&rt->heapPool, &beDestroy, NULL);
-  rt->totalBlasBytes = rt->totalTlasBytes = rt->totalDeferredBytes = rt->totalDeferredHeapBytes = 0ull;
+  rt->totalBlasBytes = rt->totalTlasBytes = rt->totalDeferredBytes = 0ull;
   rt->pendingRetireBytes = rt->fixedRtBytes = 0ull;
   rt->retireHead = rt->retireCount = 0u;
   rt->blasMap = nil;
@@ -2293,25 +2110,25 @@ static void registerEmptyBlas(ExecRt *rt, const ExecRtOps *ops, uint64_t dstVa, 
   } else {
     if (rec->as) {
       retiredAs = YES;
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes, rec->as_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->as_alloc_bytes);
       rec->as = nil;
-      rec->as_lease = (XnRtHeapLease){0};
+
       rec->as_size = 0ull;
       rec->as_alloc_bytes = 0ull;
     }
     if (rec->primPtrs) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes, rec->prim_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->prim_bytes);
       rec->primPtrs = nil;
-      rec->prim_lease = (XnRtHeapLease){0};
+
       rec->prim_bytes = 0ull;
     }
     if (rec->vertsBuf) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->verts_bytes);
       rec->vertsBuf = nil;
-      rec->verts_lease = (XnRtHeapLease){0};
+
       rec->verts_bytes = 0ull;
     }
     rec->compact_pending = NO;
@@ -2465,41 +2282,13 @@ static uint64_t lookupCompletedCompactSizeLocked(const ExecRt *rt, uint64_t srcV
   return execRtCopyCompactAllocSize(srcB->as_size, cSize, 1);
 }
 
-// Pre-check whether scheduleCompactQueryLocked() will succeed so buildBlasBatch / copyAS only route
-// BLASes into stagingPool when they are guaranteed to be scheduled for compaction (never stranding a staging slab).
-static BOOL canScheduleCompactQueryLocked(const ExecRt *rt, uint64_t allocSize, BOOL allowUpd, BOOL compacted,
-                                          uint64_t curTkt, uint64_t ended) {
-  if (allowUpd || compacted || allocSize < EXEC_RT_HEAP_SMALL_CUTOFF || curTkt == 0ull || !rt->compactSizeBuf) {
-    return NO;
-  }
-  if (!execRtShouldCompact(rtLiveBytesLocked(rt), rt->maxBlasBytes, rt->compactPct)) {
-    return NO;
-  }
-  for (uint32_t probe = 0; probe < kRtCompactSlots; probe++) {
-    uint32_t idx = (rt->compactCursor + probe) & (kRtCompactSlots - 1u);
-    if (!rt->compactSlots[idx].in_use) return YES;
-  }
-  if (ended != 0ull) {
-    for (uint32_t probe = 0; probe < kRtCompactSlots; probe++) {
-      uint32_t idx = (rt->compactCursor + probe) & (kRtCompactSlots - 1u);
-      const RtCompactSlot *s = &rt->compactSlots[idx];
-      if (!s->in_use || ended < s->build_ticket) continue;
-      ExecRtBlasRec *owner = rt->blasMap[@(s->guest_va)];
-      BOOL stale = (s->inval_gen != rt->invalGen) || !owner || owner->is_bad || !owner->as ||
-                   owner->allow_update || owner->last_gen != s->build_gen || owner->as_size != s->old_size;
-      if (stale) return YES;
-    }
-  }
-  return NO;
-}
-
 // Reserve a compaction size-query ring slot for a newly built or copied non-updatable BLAS >= 16 KiB.
 // Reaps completed stale slots if the ring is full so invalidated entries can never clog compaction.
 static uint32_t scheduleCompactQueryLocked(ExecRt *rt, const ExecRtOps *ops, ExecRtBlasRec *rec,
                                            uint64_t dstVa, uint32_t hashSlot, uint64_t curTkt, uint64_t ended) {
   if (!rec || rec->allow_update || rec->compacted || rec->compact_pending) return UINT32_MAX;
-  if (rec->as_size < EXEC_RT_HEAP_SMALL_CUTOFF ||
-      (rec->as_lease.slab_id == 0u && rec->as_alloc_bytes <= 16384ull) ||
+  if (rec->as_size < 16384ull ||
+      (rec->as_alloc_bytes <= 16384ull) ||
       curTkt == 0ull || !rt->compactSizeBuf) {
     return UINT32_MAX;
   }
@@ -2657,8 +2446,7 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
   uint32_t nActive = 0u;
   NSMutableData *offJobs = nil, *offBins = nil; uint32_t offLists = 0u;
   uint64_t winGpu = memGpuTable(rt->mem);
-  const int vertsMode = execRtBlasVertsMode(rt->includeVertices ? 1 : 0, 0);
-  const BOOL outOfLineVerts = (vertsMode == EXEC_RT_VERTS_OUT_OF_LINE);
+  const BOOL outOfLineVerts = rt->includeVertices;
   const BOOL offAll = rt->psoWoke[0] && outOfLineVerts && __atomic_load_n(&g_xn_rt_off, __ATOMIC_RELAXED) != 0u;   // RT_OFF
   // RT_HEALTH, a count only: the looks of earlier batches that the GPU has ended are read here; this batch's own are gathered below and run beside its builds.
   const uint32_t healthAsk = __atomic_load_n(&g_xn_rt_health, __ATOMIC_RELAXED);
@@ -2738,7 +2526,7 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
     }
     desc.usage = execRtBlasUsage(jb->build_flags, jb->is_static ? 1 : 0);
     const BOOL rehydrate = jb->build && jb->build->blas_builder == EXEC_RT_BUILDER_REHYDRATE;
-    const MTLAccelerationStructureUsage wish = (MTLAccelerationStructureUsage)execRtQuickUsage((uint32_t)desc.usage, jb->build_flags, 2u, rehydrate);   // the same triangles, so the same nearest hits; an object keeps the tree it was built with
+    const MTLAccelerationStructureUsage wish = (MTLAccelerationStructureUsage)execRtQuickUsage((uint32_t)desc.usage, jb->build_flags);   // the same triangles, so the same nearest hits; an object keeps the tree it was built with
     uint64_t toldSize = 0ull;   // what the title set aside; 0: the size of the tree built below
     if (wish != desc.usage) {
       if (!rehydrate) toldSize = [rt->device accelerationStructureSizesWithDescriptor:desc].accelerationStructureSize;   // a rehydrated one lies in a range we never sized
@@ -2759,9 +2547,9 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
     uint64_t needPrimBytes = (uint64_t)maxTris * 4ull;
     const uint64_t vertsAlloc = vertsBytes + (offAll ? rtOffMarks(maxTris) : 0ull);
     uint64_t needVertsBytes = outOfLineVerts ? vertsAlloc : 0ull;
-    uint64_t estExtraBytes = rtEstAllocExtraLocked(rt, sizes.accelerationStructureSize) +
-                             rtEstAllocExtraLocked(rt, needPrimBytes) +
-                             rtEstAllocExtraLocked(rt, needVertsBytes);
+    uint64_t estExtraBytes = execRtAlignAllocBytes(sizes.accelerationStructureSize) +
+                             execRtAlignAllocBytes(needPrimBytes) +
+                             execRtAlignAllocBytes(needVertsBytes);
     evictBlasIfNeededLocked(rt, ops, estExtraBytes);
     uint64_t curTkt = (ops && ops->cur_ticket) ? ops->cur_ticket(ops->ctx) : 0ull;
     uint64_t endedTkt = endedTicketLocked(rt, ops);
@@ -2785,26 +2573,22 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
       rt->blasMap[@(dstVa)] = rec;
     }
     BOOL retiredOldAs = NO;
-    // Never reuse a stagingPool AS in place when transitioning to allowUpd (would pin staging slab!).
-    BOOL stagingToUpd = (rec->as != nil && rec->as_lease.kind == EXEC_RT_HEAP_STAGING && allowUpd);
-    BOOL reusedInPlace = (rec->as != nil && rec->as_size >= sizes.accelerationStructureSize && !stagingToUpd);
+    BOOL reusedInPlace = (rec->as != nil && rec->as_size >= sizes.accelerationStructureSize);
     if (!reusedInPlace) {
       if (rec->as) {
         retiredOldAs = YES;
-        rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes, rec->as_lease);
+        rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes);
         subBytesSafe(&rt->totalBlasBytes, rec->as_alloc_bytes);
         rec->as = nil;
-        rec->as_lease = (XnRtHeapLease){0};
+
         rec->as_size = 0ull;
         rec->as_alloc_bytes = 0ull;
       }
       uint64_t allocSize = (jb->is_static || !allowUpd)
           ? ((sizes.accelerationStructureSize + 255ull) & ~255ull)
           : growBytes(sizes.accelerationStructureSize, rec->as_size, 4096ull);
-      BOOL willCompact = canScheduleCompactQueryLocked(rt, allocSize, allowUpd, NO, curTkt, endedTkt);
-      XnRtHeapLease asLease = {0};
       uint64_t asStandaloneBytes = 0ull;
-      rec->as = rtAllocBlasAsLocked(rt, ops, allocSize, allowUpd, willCompact, NO, &asLease, &asStandaloneBytes);
+      rec->as = rtAllocBlasAsLocked(rt, ops, allocSize, &asStandaloneBytes);
       if (!rec->as) {
         if (retiredOldAs) markTlasTopoForBlasLocked(rt, ops, oldBirth, oldLu, YES, NULL, RSL_W_OBJ_MEMORY, dstVa);
         pthread_mutex_unlock(&rt->mu);
@@ -2812,7 +2596,7 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
         continue;
       }
       rec->as_size = allocSize;
-      rec->as_lease = asLease;
+
       rec->as_alloc_bytes = asStandaloneBytes;
       rec->compacted = NO;
       rec->compact_pending = NO;
@@ -2831,20 +2615,19 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
     const BOOL keepsCorners = outOfLineVerts && rec->vertsBuf && rec->vertsBuf.length >= vertsAlloc;
     if (!keepsMap) {
       if (rec->primPtrs) {
-        rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes, rec->prim_lease);
+        rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes);
         subBytesSafe(&rt->totalBlasBytes, rec->prim_bytes);
         rec->primPtrs = nil;
-        rec->prim_lease = (XnRtHeapLease){0};
+
         rec->prim_bytes = 0ull;
       }
       uint64_t allocBytes = (jb->is_static || !allowUpd)
           ? ((needPrimBytes + 255ull) & ~255ull)
           : growBytes(needPrimBytes, 0ull, 4096ull);
-      XnRtHeapLease primLease = {0};
       uint64_t primStandaloneBytes = 0ull;
-      rec->primPtrs = rtAllocBlasBufLocked(rt, ops, allocBytes, &primLease, &primStandaloneBytes);
+      rec->primPtrs = rtAllocBlasBufLocked(rt, ops, allocBytes, &primStandaloneBytes);
       if (rec->primPtrs) {
-        rec->prim_lease = primLease;
+
         rec->prim_bytes = primStandaloneBytes;
         rt->totalBlasBytes += primStandaloneBytes;
       }
@@ -2858,20 +2641,19 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
     if (outOfLineVerts) {
       if (!keepsCorners) {
         if (rec->vertsBuf) {
-          rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+          rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
           subBytesSafe(&rt->totalBlasBytes, rec->verts_bytes);
           rec->vertsBuf = nil;
-          rec->verts_lease = (XnRtHeapLease){0};
+
           rec->verts_bytes = 0ull;
         }
         uint64_t allocBytes = (jb->is_static || !allowUpd)
             ? ((vertsAlloc + 255ull) & ~255ull)
             : growBytes(vertsAlloc, 0ull, 4096ull);
-        XnRtHeapLease vertsLease = {0};
         uint64_t vertsStandaloneBytes = 0ull;
-        rec->vertsBuf = rtAllocBlasBufLocked(rt, ops, allocBytes, &vertsLease, &vertsStandaloneBytes);
+        rec->vertsBuf = rtAllocBlasBufLocked(rt, ops, allocBytes, &vertsStandaloneBytes);
         if (rec->vertsBuf) {
-          rec->verts_lease = vertsLease;
+
           rec->verts_bytes = vertsStandaloneBytes;
           rt->totalBlasBytes += vertsStandaloneBytes;
         }
@@ -2891,10 +2673,10 @@ static void buildBlasBatch(ExecRt *rt, const ExecRtOps *ops,
       }
       [retainPool addObject:rec->vertsBuf];
     } else if (rec->vertsBuf) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->verts_bytes);
       rec->vertsBuf = nil;
-      rec->verts_lease = (XnRtHeapLease){0};
+
       rec->verts_bytes = 0ull;
     }
     // scenes from before may reference a part that goes on: they must not pass for older than it, nor its last use for too early.
@@ -3526,9 +3308,8 @@ static void drainDeferredRetireLocked(ExecRt *rt, const ExecRtOps *ops, uint64_t
         }
       }
     }
-    rtRetireResourceLocked(rt, ops, d->as, d->bytes, d->as_lease);
+    rtRetireAllocLocked(rt, ops, d->as, d->bytes);
     subBytesSafe(&rt->totalDeferredBytes, d->bytes);
-    subBytesSafe(&rt->totalDeferredHeapBytes, d->heap_bytes);
     if (!doneIdx) doneIdx = [NSMutableIndexSet indexSet];
     [doneIdx addIndex:i];
   }
@@ -3591,13 +3372,11 @@ static void drainCompactBlases(ExecRt *rt, const ExecRtOps *ops, uint64_t ended)
   }
 
   // Keep ticket retirement above independent of the size-query ring.
-  // Cap simultaneous pre-compaction deferredRetire footprint (standalone + heap-backed oldAs)
-  // so compaction waves never bypass maxDeferredBytes under XNATIVE_HW_RT_HEAP_POOL=1.
   uint64_t maxDeferredBytes = execRtMaxDeferredCompactBytes(rt->maxBlasBytes);
   uint32_t compTopoBumped = 0u;
   (void)endedTicketLocked(rt, ops);   // for lastUseLocked below: with nothing kept, drainDeferredRetireLocked above has not asked
   for (uint32_t i = 0; rt->pendingCompactions && i < kRtCompactSlots && nComp < kRtCompactBatchMax; i++) {
-    if (nComp > 0u && execRtDeferredCompactCapped(rt->totalDeferredBytes, rt->totalDeferredHeapBytes, maxDeferredBytes)) {
+    if (nComp > 0u && rt->totalDeferredBytes >= maxDeferredBytes) {
       break;
     }
     RtCompactSlot *s = &rt->compactSlots[i];
@@ -3618,51 +3397,38 @@ static void drainCompactBlases(ExecRt *rt, const ExecRtOps *ops, uint64_t ended)
     rt->pendingCompactions--;
 
     if (!valid) continue;
-    // Require genuine >=15% + >=4KiB savings for heap-backed BLASes too (never burn GPU AS copy
-    // + TLAS topo_gen churn for negligible savings); standalone BLASes also require 16 KiB physical page shrink.
-    uint64_t alignedC = (rec->as_lease.slab_id != 0u)
-        ? execRtCompactWorthwhile(rec->as_size, 0ull, cSize)
-        : execRtCompactWorthwhile(rec->as_size, rec->as_alloc_bytes, cSize);
+    uint64_t alignedC = execRtCompactWorthwhile(rec->as_size, rec->as_alloc_bytes, cSize);
     if (alignedC == 0ull) {
       rec->compacted = YES; // Already tight enough (or won't save >=15% / 16 KiB standalone page); don't re-query.
       continue;
     }
-    XnRtHeapLease compactLease = {0};
     uint64_t compactStandaloneBytes = 0ull;
     id<MTLAccelerationStructure> compactAs =
-        rtAllocBlasAsLocked(rt, ops, alignedC, NO, NO, YES, &compactLease, &compactStandaloneBytes);
+        rtAllocBlasAsLocked(rt, ops, alignedC, &compactStandaloneBytes);
     if (!compactAs) continue;
     if (!retainPool) retainPool = [NSMutableArray arrayWithCapacity:kRtCompactBatchMax * 2u];
     id<MTLAccelerationStructure> oldAs = rec->as;
-    XnRtHeapLease oldLease = rec->as_lease;
     uint64_t oldAllocBytes = rec->as_alloc_bytes;
-    uint64_t oldHeapBytes = oldLease.slab_id ? oldLease.size : 0ull;
     uint32_t oldBirth = rec->as_birth_seq;
     uint32_t oldLu = lastUseLocked(rt, rec);
     [retainPool addObject:oldAs];
     [retainPool addObject:compactAs];
 
     rec->as = compactAs;
-    rec->as_lease = compactLease;
+
     rec->as_size = alignedC;
     rec->as_alloc_bytes = compactStandaloneBytes;
     rec->compacted = YES;
     // Birth and use floor stay: no scene has compactAs yet, but the triangle map and the vertices go on, and scenes built before this read them.
-    // Move standalone oldAs bytes into totalDeferredBytes; track heap-backed oldAs
-    // suballocation bytes separately in totalDeferredHeapBytes (enforces maxDeferredBytes without double-counting
-    // against heapPool.total_heap_bytes in rtLiveBytesLocked!).
     subBytesSafe(&rt->totalBlasBytes, oldAllocBytes);
     rt->totalBlasBytes += compactStandaloneBytes;
     rt->totalDeferredBytes += oldAllocBytes;
-    rt->totalDeferredHeapBytes += oldHeapBytes;
     uint64_t affSlotMask = 0ull;
     // Only mark TLASes that could possibly reference oldAs -> force full TLAS build before oldAs retires.
     compTopoBumped += markTlasTopoForBlasLocked(rt, ops, oldBirth, oldLu, NO, &affSlotMask, RSL_W_NONE, 0ull);
     ExecRtDeferredAs *def = [ExecRtDeferredAs new];
     def->as = oldAs;
-    def->as_lease = oldLease;
     def->bytes = oldAllocBytes;
-    def->heap_bytes = oldHeapBytes;
     def->enqueue_ticket = curTicket;
     def->tlas_mask = affSlotMask;
     def->retire_after_seq = rt->tlasSeq;
@@ -3848,28 +3614,28 @@ static void rtOffHeal(ExecRt *rt, const ExecRtOps *ops) {
   desc.geometryDescriptors = parts; desc.usage = execRtBlasUsage(rec->directFlags, 0);
   const MTLAccelerationStructureSizes sizes = [rt->device accelerationStructureSizesWithDescriptor:desc];
   const uint64_t asSize = growBytes(sizes.accelerationStructureSize, 0ull, 4096ull), primSize = growBytes((uint64_t)tris * 4ull, 0ull, 4096ull), vertsSize = growBytes(all, 0ull, 4096ull);
-  evictBlasIfNeededLocked(rt, ops, rtEstAllocExtraLocked(rt, asSize) + rtEstAllocExtraLocked(rt, primSize) + rtEstAllocExtraLocked(rt, vertsSize));
+  evictBlasIfNeededLocked(rt, ops, execRtAlignAllocBytes(asSize) + execRtAlignAllocBytes(primSize) + execRtAlignAllocBytes(vertsSize));
   if (rt->blasMap[@(va)] != rec || !rec->as || !rec->primPtrs || !rec->vertsBuf || rec->hash_slot != slot) { rt->healFailed++; pthread_mutex_unlock(&rt->mu); return; }   // thrown out to make room
-  XnRtHeapLease lease[3] = {{0}}; uint64_t bytes[3] = {0};
-  id<MTLAccelerationStructure> as = sizes.accelerationStructureSize ? rtAllocBlasAsLocked(rt, ops, asSize, YES, NO, NO, &lease[0], &bytes[0]) : nil;
-  id<MTLBuffer> prim = as ? rtAllocBlasBufLocked(rt, ops, primSize, &lease[1], &bytes[1]) : nil, verts = prim ? rtAllocBlasBufLocked(rt, ops, vertsSize, &lease[2], &bytes[2]) : nil;
+  uint64_t bytes[3] = {0};
+  id<MTLAccelerationStructure> as = sizes.accelerationStructureSize ? rtAllocBlasAsLocked(rt, ops, asSize, &bytes[0]) : nil;
+  id<MTLBuffer> prim = as ? rtAllocBlasBufLocked(rt, ops, primSize, &bytes[1]) : nil, verts = prim ? rtAllocBlasBufLocked(rt, ops, vertsSize, &bytes[2]) : nil;
   const RtHealJob job = {rec->vertsBuf.gpuAddress, rec->primPtrs.gpuAddress, rec->vertsBuf.gpuAddress + corners, verts.gpuAddress, prim.gpuAddress};
   const uint64_t scratch = verts ? ops->alloc_scratch(ops->ctx, sizes.buildScratchBufferSize) : 0ull;
   const uint64_t jobGpu = scratch ? ops->upload_bytes(ops->ctx, &job, sizeof job) : 0ull, tilesGpu = jobGpu ? ops->upload_bytes(ops->ctx, tiles.bytes, tiles.length) : 0ull;
   if (!tilesGpu) {   // no memory: as it was, until the title's next update
-    if (as) retireFinalLocked(rt, ops, as, bytes[0], lease[0]);
-    if (prim) retireFinalLocked(rt, ops, prim, bytes[1], lease[1]);
-    if (verts) retireFinalLocked(rt, ops, verts, bytes[2], lease[2]);
+    if (as) retireFinalLocked(rt, ops, as, bytes[0]);
+    if (prim) retireFinalLocked(rt, ops, prim, bytes[1]);
+    if (verts) retireFinalLocked(rt, ops, verts, bytes[2]);
     rt->healFailed++; pthread_mutex_unlock(&rt->mu); return;
   }
   { uint32_t from = 0u; for (MTL4AccelerationStructureTriangleGeometryDescriptor *g in parts) { g.vertexBuffer = MTL4BufferRangeMake(job.to_corners + from * 36ull, g.triangleCount * 36ull); from += (uint32_t)g.triangleCount; } }
   const uint32_t birth = rec->as_birth_seq, lu = lastUseLocked(rt, rec);
   __unsafe_unretained id<MTLAllocation> old[3] = {rec->as, rec->primPtrs, rec->vertsBuf};
-  const uint64_t oldBytes[3] = {rec->as_alloc_bytes, rec->prim_bytes, rec->verts_bytes}; const XnRtHeapLease oldLease[3] = {rec->as_lease, rec->prim_lease, rec->verts_lease};
-  for (int k = 0; k < 3; k++) { rtRetirePartLocked(rt, ops, birth, lu, va, old[k], oldBytes[k], oldLease[k]); subBytesSafe(&rt->totalBlasBytes, oldBytes[k]); rt->totalBlasBytes += bytes[k]; }
-  rec->as = as; rec->as_size = asSize; rec->as_lease = lease[0]; rec->as_alloc_bytes = bytes[0];
-  rec->primPtrs = prim; rec->prim_lease = lease[1]; rec->prim_bytes = bytes[1];
-  rec->vertsBuf = verts; rec->verts_lease = lease[2]; rec->verts_bytes = bytes[2];
+  const uint64_t oldBytes[3] = {rec->as_alloc_bytes, rec->prim_bytes, rec->verts_bytes};
+  for (int k = 0; k < 3; k++) { rtRetirePartLocked(rt, ops, birth, lu, va, old[k], oldBytes[k]); subBytesSafe(&rt->totalBlasBytes, oldBytes[k]); rt->totalBlasBytes += bytes[k]; }
+  rec->as = as; rec->as_size = asSize; rec->as_alloc_bytes = bytes[0];
+  rec->primPtrs = prim; rec->prim_bytes = bytes[1];
+  rec->vertsBuf = verts; rec->verts_bytes = bytes[2];
   rec->as_birth_seq = rt->tlasSeq; rec->lu_floor = 0u; rec->last_gen = ++rt->gen; rec->built_tlas_seq = rt->tlasSeq; rec->made_by = 'B'; rec->made_seq = rt->tlasSeq;
   rec->offSlim = rec->offNan = NO; rec->offWatch = 0u; rec->directShape = nil;   // no shape: an update of it can't be one in place
   rec->health = nil;   // RT_HEALTH: a new tree from the corners of its last update; its next update is a full build, counted there
@@ -4193,7 +3959,7 @@ static BOOL prepTlas(ExecRt *rt, const ExecRtOps *ops, const ExecBuildAS *b, RtT
   uint32_t capCount = spots ? spots->cap : (isUpdate && srcCap >= instCount && srcCap > 0u)
       ? srcCap
       : execRtTlasCapCountForOp(instCount, priorCap, b->flags, isUpdate ? 1 : 0,
-                                execRtTlasRefitWide(), execRtTlasCapBucket());
+                                1, 1);
 
   uint64_t mtlDescBytes = MAX((uint64_t)capCount, 1ull) * (uint64_t)sizeof(MTLIndirectAccelerationStructureInstanceDescriptor);
   // With places one more: the conversion writes the objects without a place there.
@@ -4231,7 +3997,7 @@ static BOOL prepTlas(ExecRt *rt, const ExecRtOps *ops, const ExecBuildAS *b, RtT
       srcRec ? srcRec->nativeRefits : 0u,
       srcRec ? srcRec->built_topo_gen : 0ull,
       srcRec ? srcRec->topo_gen : 1ull,
-      execRtTlasRefitWide()) != 0;
+      1) != 0;
   // With places every descriptor is written anew, also when a mesh was moved in memory: an update needs the same number of places, no more.
   if (spots && !spots->full && rec && rec->as && rec->cap_count == capCount && rec->buildFlags != b->flags) xnHuntCase(XN_HUNT_T3F, dstVa, (uint64_t)rec->buildFlags << 32 | b->flags);
   if (spots) canRefit = !spots->full && rec && rec->as && rec->cap_count == capCount;
@@ -4244,7 +4010,7 @@ static BOOL prepTlas(ExecRt *rt, const ExecRtOps *ops, const ExecBuildAS *b, RtT
         rec ? rec->nativeRefits : 0u,
         rec ? rec->built_topo_gen : 0ull,
         rec ? rec->topo_gen : 1ull,
-        execRtTlasRefitWide());
+        1);
     if (why < kRtTlasMissN) {
       rt->statTlasMiss[why]++;
       rt->statTlasMissFlags[b->flags & 63u]++;
@@ -4866,8 +4632,7 @@ typedef struct {
 uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *const *copies, uint32_t count) {
   if (!rt || !rt->enabled || !ops || !copies || count < 2u) return 0u;
   if (count > EXEC_RT_COPY_BATCH_CAP) count = EXEC_RT_COPY_BATCH_CAP;
-  const BOOL outOfLineVerts =
-      execRtBlasVertsMode(rt->includeVertices ? 1 : 0, 0) == EXEC_RT_VERTS_OUT_OF_LINE;
+  const BOOL outOfLineVerts = rt->includeVertices;
 
   RtCopyPrep prep[EXEC_RT_COPY_BATCH_CAP];
   NSMutableArray *pool = [NSMutableArray arrayWithCapacity:(NSUInteger)count * 6u];
@@ -4902,9 +4667,9 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
                           ? lookupCompletedCompactSizeLocked(rt, srcVa, srcB, ended)
                           : 0ull;
     uint64_t wantAsSize = (knownC > 0ull) ? knownC : srcB->as_size;
-    totalExtra += rtEstAllocExtraLocked(rt, wantAsSize) +
-                  rtEstAllocExtraLocked(rt, (uint64_t)srcB->total_tris * 4ull) +
-                  (outOfLineVerts ? rtEstAllocExtraLocked(rt, (uint64_t)srcB->total_tris * 36ull) : 0ull);
+    totalExtra += execRtAlignAllocBytes(wantAsSize) +
+                  execRtAlignAllocBytes((uint64_t)srcB->total_tris * 4ull) +
+                  (outOfLineVerts ? execRtAlignAllocBytes((uint64_t)srcB->total_tris * 36ull) : 0ull);
   }
   if (elig < 2u) {
     pthread_mutex_unlock(&rt->mu);
@@ -4943,9 +4708,9 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
     g_rt_whole_did += mode != c->mode;
     uint64_t wantAsSize = (knownC > 0ull) ? knownC : srcB->as_size;
     BOOL dstIsCompacted = (knownC > 0ull || srcB->compacted ||
-                           (!rt->heapPoolEnabled && srcB->as_alloc_bytes <= 16384ull) ||
-                           wantAsSize < EXEC_RT_HEAP_SMALL_CUTOFF);
-    uint64_t estWantAlloc = rtEstAllocExtraLocked(rt, wantAsSize);
+                           (srcB->as_alloc_bytes <= 16384ull) ||
+                           wantAsSize < 16384ull);
+    uint64_t estWantAlloc = execRtAlignAllocBytes(wantAsSize);
 
     ExecRtBlasRec *dstB = rt->blasMap[@(dstVa)];
     BOOL dstWasNew = (dstB == nil);
@@ -4954,43 +4719,36 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
     uint32_t dstOldBirth = dstB ? dstB->as_birth_seq : 0u;
     uint32_t dstOldLu = dstB ? lastUseLocked(rt, dstB) : 0u;
     uint64_t dstCurFootprint = (dstB && dstB->as)
-        ? (dstB->as_lease.slab_id ? dstB->as_lease.size : dstB->as_alloc_bytes)
+        ? (dstB->as_alloc_bytes)
         : 0ull;
     BOOL dstOversized = (dstIsCompacted && !srcAllowUpd && dstB != nil && dstB->as != nil &&
                          dstCurFootprint > estWantAlloc * 2ull &&
                          dstCurFootprint - estWantAlloc >= 65536ull);
-    BOOL dstStagingEvict = (dstB != nil && dstB->as != nil &&
-                            dstB->as_lease.kind == EXEC_RT_HEAP_STAGING && (dstIsCompacted || srcAllowUpd));
     BOOL dstReusedInPlace = (dstB != nil && dstB->as != nil && dstB->as_size >= wantAsSize &&
-                             !dstOversized && !dstStagingEvict);
+                             !dstOversized);
     id<MTLAccelerationStructure> dAs = dstReusedInPlace ? dstB->as : nil;
-    XnRtHeapLease newAsLease = {0};
     uint64_t newAsStandaloneBytes = 0ull;
     BOOL newAsAlloc = NO;
     if (!dAs) {
-      BOOL willCompact = canScheduleCompactQueryLocked(rt, wantAsSize, srcAllowUpd, dstIsCompacted, curTkt, ended);
-      dAs = rtAllocBlasAsLocked(rt, ops, wantAsSize, srcAllowUpd, willCompact, dstIsCompacted,
-                                &newAsLease, &newAsStandaloneBytes);
+      dAs = rtAllocBlasAsLocked(rt, ops, wantAsSize, &newAsStandaloneBytes);
       if (!dAs) break;
       newAsAlloc = YES;
     }
     id<MTLBuffer> dPrimBuf = (dstB && dstB->primPtrs && dstB->primPtrs.length >= needPrimBytes) ? dstB->primPtrs : nil;
-    XnRtHeapLease newPrimLease = {0};
     uint64_t newPrimStandaloneBytes = 0ull;
     BOOL newPrimAlloc = NO;
     if (!dPrimBuf) {
       uint64_t allocPrim = (srcStatic || !srcAllowUpd) ? ((needPrimBytes + 255ull) & ~255ull)
                                                        : growBytes(needPrimBytes, 0ull, 4096ull);
-      dPrimBuf = rtAllocBlasBufLocked(rt, ops, allocPrim, &newPrimLease, &newPrimStandaloneBytes);
+      dPrimBuf = rtAllocBlasBufLocked(rt, ops, allocPrim, &newPrimStandaloneBytes);
       if (!dPrimBuf) {
-        if (newAsAlloc) rtAbortUnusedResourceLocked(rt, ops, dAs, newAsStandaloneBytes, newAsLease);
+        if (newAsAlloc) rtRetireAllocLocked(rt, ops, dAs, newAsStandaloneBytes);
         dAs = nil;
         break;
       }
       newPrimAlloc = YES;
     }
     id<MTLBuffer> dVertsBuf = nil;
-    XnRtHeapLease newVertsLease = {0};
     uint64_t newVertsStandaloneBytes = 0ull;
     BOOL newVertsAlloc = NO;
     if (outOfLineVerts) {
@@ -4998,10 +4756,10 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
       if (!dVertsBuf) {
         uint64_t allocVerts = (srcStatic || !srcAllowUpd) ? ((needVertsBytes + 255ull) & ~255ull)
                                                           : growBytes(needVertsBytes, 0ull, 4096ull);
-        dVertsBuf = rtAllocBlasBufLocked(rt, ops, allocVerts, &newVertsLease, &newVertsStandaloneBytes);
+        dVertsBuf = rtAllocBlasBufLocked(rt, ops, allocVerts, &newVertsStandaloneBytes);
         if (!dVertsBuf) {
-          if (newAsAlloc) rtAbortUnusedResourceLocked(rt, ops, dAs, newAsStandaloneBytes, newAsLease);
-          if (newPrimAlloc) rtAbortUnusedResourceLocked(rt, ops, dPrimBuf, newPrimStandaloneBytes, newPrimLease);
+          if (newAsAlloc) rtRetireAllocLocked(rt, ops, dAs, newAsStandaloneBytes);
+          if (newPrimAlloc) rtRetireAllocLocked(rt, ops, dPrimBuf, newPrimStandaloneBytes);
           dAs = nil; dPrimBuf = nil;
           break;
         }
@@ -5017,11 +4775,11 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
     if (newAsAlloc) {
       if (dstB->as) {
         retiredOldAs = YES;
-        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->as, dstB->as_alloc_bytes, dstB->as_lease);
+        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->as, dstB->as_alloc_bytes);
         subBytesSafe(&rt->totalBlasBytes, dstB->as_alloc_bytes);
       }
       dstB->as = dAs;
-      dstB->as_lease = newAsLease;
+
       dstB->as_size = wantAsSize;
       dstB->as_alloc_bytes = newAsStandaloneBytes;
       rt->totalBlasBytes += newAsStandaloneBytes;
@@ -5030,28 +4788,28 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
     execRtPartsBorn(rt->tlasSeq, !newAsAlloc || !newPrimAlloc || (outOfLineVerts && !newVertsAlloc), &dstB->as_birth_seq, &dstB->lu_floor);
     if (newPrimAlloc) {
       if (dstB->primPtrs) {
-        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->primPtrs, dstB->prim_bytes, dstB->prim_lease);
+        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->primPtrs, dstB->prim_bytes);
         subBytesSafe(&rt->totalBlasBytes, dstB->prim_bytes);
       }
       dstB->primPtrs = dPrimBuf;
-      dstB->prim_lease = newPrimLease;
+
       dstB->prim_bytes = newPrimStandaloneBytes;
       rt->totalBlasBytes += newPrimStandaloneBytes;
     }
     if (newVertsAlloc) {
       if (dstB->vertsBuf) {
-        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes, dstB->verts_lease);
+        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes);
         subBytesSafe(&rt->totalBlasBytes, dstB->verts_bytes);
       }
       dstB->vertsBuf = dVertsBuf;
-      dstB->verts_lease = newVertsLease;
+
       dstB->verts_bytes = newVertsStandaloneBytes;
       rt->totalBlasBytes += newVertsStandaloneBytes;
     } else if (!outOfLineVerts && dstB->vertsBuf) {
-      rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes, dstB->verts_lease);
+      rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, dstB->verts_bytes);
       dstB->vertsBuf = nil;
-      dstB->verts_lease = (XnRtHeapLease){0};
+
       dstB->verts_bytes = 0ull;
     }
 
@@ -5064,7 +4822,7 @@ uint32_t execRtCopyASBatch(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c
     dstB->allow_update = srcAllowUpd;
     dstB->is_static = srcStatic;
     dstB->is_bad = NO;
-    uint64_t finalDstFootprint = dstB->as_lease.slab_id ? dstB->as_lease.size : dstB->as_alloc_bytes;
+    uint64_t finalDstFootprint = dstB->as_alloc_bytes;
     dstB->compacted = dstIsCompacted && (!dstReusedInPlace || finalDstFootprint <= estWantAlloc);
     dstB->compact_pending = NO;
     dstB->compact_slot_p1 = 0u;
@@ -5187,8 +4945,7 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
   uint64_t ended = endedTicketLocked(rt, ops);
   ExecRtBlasRec *srcB = rt->blasMap[@(srcVa)];
   if (srcB && !srcB->is_bad) {
-    const BOOL outOfLineVerts =
-        execRtBlasVertsMode(rt->includeVertices ? 1 : 0, 0) == EXEC_RT_VERTS_OUT_OF_LINE;
+    const BOOL outOfLineVerts = rt->includeVertices;
     uint32_t ttris = srcB->total_tris;
     uint32_t srcOpq = srcB->opq_tris;
     uint32_t srcNonOpq = srcB->nonopq_tris;
@@ -5238,13 +4995,13 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
     // A clone preserves leaf offsets. Direct maps survive compaction as well.
     uint64_t wantAsSize = (knownC > 0ull) ? knownC : srcAsSize;
     BOOL dstIsCompacted = (knownC > 0ull || srcCompacted ||
-                           (!rt->heapPoolEnabled && srcAsAllocBytes <= 16384ull) ||
-                           wantAsSize < EXEC_RT_HEAP_SMALL_CUTOFF);
-    uint64_t estWantAlloc = rtEstAllocExtraLocked(rt, wantAsSize);
+                           (srcAsAllocBytes <= 16384ull) ||
+                           wantAsSize < 16384ull);
+    uint64_t estWantAlloc = execRtAlignAllocBytes(wantAsSize);
     uint64_t needPrimBytes = (uint64_t)ttris * 4ull;
     uint64_t needVertsBytes = outOfLineVerts ? (uint64_t)ttris * 36ull + (srcOffNan ? rtOffMarks(ttris) : 0ull) : 0ull;
-    uint64_t estExtraBytes = estWantAlloc + rtEstAllocExtraLocked(rt, needPrimBytes) +
-                             rtEstAllocExtraLocked(rt, needVertsBytes);
+    uint64_t estExtraBytes = estWantAlloc + execRtAlignAllocBytes(needPrimBytes) +
+                             execRtAlignAllocBytes(needVertsBytes);
     srcB->copying = YES;
     evictBlasIfNeededLocked(rt, ops, estExtraBytes);
     srcB->copying = NO;
@@ -5259,31 +5016,26 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
     if (!dstB) { dstB = [ExecRtBlasRec new]; dstB->guest_va = dstVa; rt->blasMap[@(dstVa)] = dstB; }
     BOOL retiredOldAs = NO;
     uint64_t dstCurFootprint = dstB->as
-        ? (dstB->as_lease.slab_id ? dstB->as_lease.size : dstB->as_alloc_bytes)
+        ? (dstB->as_alloc_bytes)
         : 0ull;
     BOOL dstOversized = (dstIsCompacted && !srcAllowUpd && dstB->as != nil &&
                          dstCurFootprint > estWantAlloc * 2ull &&
                          dstCurFootprint - estWantAlloc >= 65536ull);
-    BOOL dstStagingEvict = (dstB->as != nil && dstB->as_lease.kind == EXEC_RT_HEAP_STAGING &&
-                            (dstIsCompacted || srcAllowUpd));
-    BOOL dstReusedInPlace = (dstB->as != nil && dstB->as_size >= wantAsSize && !dstOversized && !dstStagingEvict);
+    BOOL dstReusedInPlace = (dstB->as != nil && dstB->as_size >= wantAsSize && !dstOversized);
     if (!dstReusedInPlace) {
       if (dstB->as) {
         retiredOldAs = YES;
-        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->as, dstB->as_alloc_bytes, dstB->as_lease);
+        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->as, dstB->as_alloc_bytes);
         subBytesSafe(&rt->totalBlasBytes, dstB->as_alloc_bytes);
         dstB->as = nil;
-        dstB->as_lease = (XnRtHeapLease){0};
+
         dstB->as_size = 0ull;
         dstB->as_alloc_bytes = 0ull;
       }
-      BOOL willCompact = canScheduleCompactQueryLocked(rt, wantAsSize, srcAllowUpd, dstIsCompacted, curTkt, ended);
-      XnRtHeapLease asLease = {0};
       uint64_t asStandaloneBytes = 0ull;
-      dstB->as = rtAllocBlasAsLocked(rt, ops, wantAsSize, srcAllowUpd, willCompact, dstIsCompacted,
-                                     &asLease, &asStandaloneBytes);
+      dstB->as = rtAllocBlasAsLocked(rt, ops, wantAsSize, &asStandaloneBytes);
       if (dstB->as) {
-        dstB->as_lease = asLease;
+
         dstB->as_size = wantAsSize;
         dstB->as_alloc_bytes = asStandaloneBytes;
         rt->totalBlasBytes += asStandaloneBytes;
@@ -5294,19 +5046,18 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
     const BOOL keepsCorners = outOfLineVerts && dstB->vertsBuf && dstB->vertsBuf.length >= needVertsBytes;
     if (!keepsMap) {
       if (dstB->primPtrs) {
-        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->primPtrs, dstB->prim_bytes, dstB->prim_lease);
+        rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->primPtrs, dstB->prim_bytes);
         subBytesSafe(&rt->totalBlasBytes, dstB->prim_bytes);
         dstB->primPtrs = nil;
-        dstB->prim_lease = (XnRtHeapLease){0};
+
         dstB->prim_bytes = 0ull;
       }
       uint64_t allocBytes = (srcStatic || !srcAllowUpd) ? ((needPrimBytes + 255ull) & ~255ull)
                                                         : growBytes(needPrimBytes, 0ull, 4096ull);
-      XnRtHeapLease primLease = {0};
       uint64_t primStandaloneBytes = 0ull;
-      dstB->primPtrs = rtAllocBlasBufLocked(rt, ops, allocBytes, &primLease, &primStandaloneBytes);
+      dstB->primPtrs = rtAllocBlasBufLocked(rt, ops, allocBytes, &primStandaloneBytes);
       if (dstB->primPtrs) {
-        dstB->prim_lease = primLease;
+
         dstB->prim_bytes = primStandaloneBytes;
         rt->totalBlasBytes += primStandaloneBytes;
       }
@@ -5314,28 +5065,27 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
     if (outOfLineVerts) {
       if (!keepsCorners) {
         if (dstB->vertsBuf) {
-          rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes, dstB->verts_lease);
+          rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes);
           subBytesSafe(&rt->totalBlasBytes, dstB->verts_bytes);
           dstB->vertsBuf = nil;
-          dstB->verts_lease = (XnRtHeapLease){0};
+
           dstB->verts_bytes = 0ull;
         }
         uint64_t allocBytes = (srcStatic || !srcAllowUpd) ? ((needVertsBytes + 255ull) & ~255ull)
                                                           : growBytes(needVertsBytes, 0ull, 4096ull);
-        XnRtHeapLease vertsLease = {0};
         uint64_t vertsStandaloneBytes = 0ull;
-        dstB->vertsBuf = rtAllocBlasBufLocked(rt, ops, allocBytes, &vertsLease, &vertsStandaloneBytes);
+        dstB->vertsBuf = rtAllocBlasBufLocked(rt, ops, allocBytes, &vertsStandaloneBytes);
         if (dstB->vertsBuf) {
-          dstB->verts_lease = vertsLease;
+
           dstB->verts_bytes = vertsStandaloneBytes;
           rt->totalBlasBytes += vertsStandaloneBytes;
         }
       }
     } else if (dstB->vertsBuf) {
-      rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes, dstB->verts_lease);
+      rtRetirePartLocked(rt, ops, dstOldBirth, dstOldLu, dstB->guest_va, dstB->vertsBuf, dstB->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, dstB->verts_bytes);
       dstB->vertsBuf = nil;
-      dstB->verts_lease = (XnRtHeapLease){0};
+
       dstB->verts_bytes = 0ull;
     }
     id<MTLAccelerationStructure> dAs = dstB->as;
@@ -5360,7 +5110,7 @@ void execRtCopyAS(ExecRt *rt, const ExecRtOps *ops, const ExecCopyAS *c) {
     dstB->allow_update = srcAllowUpd;
     dstB->is_static = srcStatic;
     dstB->is_bad = NO;
-    uint64_t finalDstFootprint = dstB->as_lease.slab_id ? dstB->as_lease.size : dstB->as_alloc_bytes;
+    uint64_t finalDstFootprint = dstB->as_alloc_bytes;
     dstB->compacted = dstIsCompacted && (!dstReusedInPlace || finalDstFootprint <= estWantAlloc);
     dstB->compact_pending = NO;
     dstB->compact_slot_p1 = 0u;
@@ -5599,21 +5349,21 @@ void execRtInvalidateRange(ExecRt *rt, const ExecRtOps *ops, uint64_t va, uint64
       uint64_t affMask = 0ull;
       invalTopoBumped += markTlasTopoForBlasLocked(rt, ops, oldBirth, oldLu, NO, &affMask, RSL_W_OBJ_FREED, k.unsignedLongLongValue);
       if (!rt->sceneHold) invalSlotMask |= affMask;
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes, rec->as_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->as, rec->as_alloc_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->as_alloc_bytes);
-      rec->as_lease = (XnRtHeapLease){0};
+
     } else if (!wasBad) {
       invalTopoBumped += markTlasTopoForBlasLocked(rt, ops, oldBirth, oldLu, NO, NULL, RSL_W_NONE, 0ull);
     }
     if (rec->primPtrs) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes, rec->prim_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->primPtrs, rec->prim_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->prim_bytes);
-      rec->prim_lease = (XnRtHeapLease){0};
+
     }
     if (rec->vertsBuf) {
-      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes, rec->verts_lease);
+      rtRetirePartLocked(rt, ops, oldBirth, oldLu, rec->guest_va, rec->vertsBuf, rec->verts_bytes);
       subBytesSafe(&rt->totalBlasBytes, rec->verts_bytes);
-      rec->verts_lease = (XnRtHeapLease){0};
+
     }
     rec->compact_pending = NO;
     rec->compact_slot_p1 = 0u;

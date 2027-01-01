@@ -1212,6 +1212,49 @@ static void test_movq_upper(void) {
     CK(mov_hi == 0, "FMOV Dd,Dn keeps the upper half under NEP: %016llx", (unsigned long long)mov_hi);
 }
 
+static void test_register_effects(void) {
+    cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = CPU_TSO_ELIDED, .no_abi = true }, NULL);
+    uint8_t *p = ARENA;
+    uint64_t base = (uint64_t)p;
+    const uint32_t pd[] = { 0, 11, 0x201 };
+    memcpy(p + 0x200, pd, sizeof pd);
+    memcpy(p, "\x50\x48\x8b\x04\x24\x58\xc3", 7);
+    memcpy(p + 16, "\x0f\xb1\xc8\xc3", 4);  /* cmpxchg eax, ecx */
+    memcpy(p + 32, "\x39\xc9\xc5\xf8\x28\xf1\xeb\x08", 8);  /* cmp ecx, ecx and clear the upper half of ymm6 before jumping to the thunk */
+    const uint8_t ops[] = { 0x50, 0x58, 0x9c, 0x9d, 0xc9 };
+    for (unsigned i = 0; i < sizeof ops; i++) {
+        uint8_t *q = p + 64 + 32 * i;
+        uint64_t sp = (uint64_t)DATA + (i == 4 ? 0x908 : i & 1 ? 0x7f8 : 0x808);
+        memcpy(q, "\x49\x89\xe3\x48\xbc", 5);  /* Save rsp in r11 and set a temporary stack. */
+        if (i == 4) q[4] = 0xbd;
+        memcpy(q + 5, &sp, 8);
+        q[13] = ops[i];
+        memcpy(q + 14, "\xc4\xe2\x58\xf7\xc1\x4c\x89\xdc\xc3", 9);  /* bextr eax, ecx, esp and restore rsp */
+        if (i == 4) q[16] = 0x50;  /* ebp */
+    }
+    cpu_aot_add_code(a, base, 256, base, pd, 1);
+    cpu_ctx *c = cpu_ctx_create(a);
+    uint64_t *g = cpu_ctx_gpr(c);
+    cpu_error e;
+    cpu_stats st;
+    CK(cpu_aot_compile(a, base, &e) == CPU_OK, "odd unwind address");
+    cpu_aot_stats(a, &st);
+    CK(st.mem_total && !st.mem_elided, "indirect unwind row used a private stack");
+    g[CPU_RSP] = STK(0); g[CPU_RCX] = 0xabcdef0112345678ull;
+    CK(cpu_call(c, base + 16, &e) == CPU_OK && g[CPU_RAX] == 0x12345678, "cmpxchg zero extension");
+    CK(cpu_aot_add_thunk2(a, base + 48, th_noop, NULL) == CPU_OK, "add no_abi thunk");
+    cpu_ymm y = { .u64 = { 0, 0, 1, 1 } };
+    cpu_ctx_set_ymm(c, 6, &y); cpu_ctx_set_flags(c, 0);
+    CK(cpu_call(c, base + 32, &e) == CPU_OK && (cpu_ctx_flags(c) & CPU_ZF), "flags at thunk");
+    cpu_ctx_get_ymm(c, 6, &y);
+    CK(!y.u64[2] && !y.u64[3], "ymm6 at thunk");
+    *(uint64_t *)(DATA + 0x908) = 0x800;
+    for (unsigned i = 0; i < sizeof ops; i++)
+        CK(cpu_call(c, base + 64 + 32 * i, &e) == CPU_OK && g[CPU_RAX] == 0x78, "bextr after %02x", ops[i]);
+    cpu_ctx_destroy(c);
+    cpu_aot_destroy(a);
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     arena_init();
@@ -1235,6 +1278,7 @@ int main(int argc, char **argv) {
     test_movq_upper();
     test_flags_and_riprel_and_offsets();
     test_review_fixes();
+    test_register_effects();
     test_pieces();
     run_benchmarks();
     printf("HOT_OPT: %d passed, %d failed\n", g_ok, g_fail);

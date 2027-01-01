@@ -34,7 +34,7 @@ static int again(uint64_t k, uint32_t n, int restart) {
 }
 int main(int c, char **v) {
   if (c > 2 && !strcmp(v[1], "--fault")) fault = atoi(v[2]);
-  const char *dir = getenv("TMPDIR"); snprintf(P, sizeof P, "%s/learn_test.%d.tsv", dir ? dir : "/tmp", (int)getpid());
+  snprintf(P, sizeof P, XN_TEST_TMP "/learn_test.%d.tsv", (int)getpid());
   // 1. the built-in list as if a game had written it
   FILE *a = fopen("src/gfx/slot_facts.tsv", "r"), *b = fopen(P, "w"); char l[8192], m[8192]; uint32_t lines = 0;
   if (!a || !b) { printf("run it from the repo\n"); return 2; }

@@ -1,10 +1,4 @@
-// The rules for keeping a render pass open between command lists (XNATIVE_RP_KEEP_OPEN, src/exec/exec_rp_keep.h). K1: which pass can be kept (store
-// actions, mode flags). K2: whether the next one has the same attachments (handles, level / slice / read-only, size, layers, Clear / DontCare loads,
-// a discarded open attachment, passes without attachments). K3: which requests allow it (none, a producer other than rendering, ResourceState,
-// render-only ones with and without stores, barriers on buffers against textures, aliased or unknown ranges, the rs_unk count across opens, clean
-// waits and unknown producers). K4: the reasons for closing and their counters. Also the shapes of the game's G-buffer chain, and random sequences of
-// events against a model that decides everything anew from the whole history. --neg: each run switches one check off (join, non-render producers,
-// stores, texture barriers, K1 stores), and the model must catch it. Exits 1 printing "NEG CONTROL DETECTED ALL 5/5".
+// Check whether a pass can stay open by replaying the full history of resource use.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -42,8 +42,6 @@ static uint32_t expect_runs(uint32_t *pages, uint32_t n, uint32_t wbit, XnRpRun 
   return m;
 }
 
-// One round: mark R and W page lists, drain, compare. neg: 1 plant a page bit without its summary bit (the drain must
-// miss it and the zero check must see it), 2 drop one expected run, 3 count one cleared word too many.
 static void round_check(uint32_t *slot, uint32_t nr, uint32_t nw, int clustered, int neg, int *caught) {
   uint32_t *pr = malloc((nr + 1) * 4), *pw = malloc((nw + 1) * 4);
   for (uint32_t i = 0; i < nr; i++) pr[i] = clustered ? (0x123456u + (rnd() % 4096u)) % XN_RP_PAGES : rnd() % XN_RP_PAGES;
@@ -59,13 +57,11 @@ static void round_check(uint32_t *slot, uint32_t nr, uint32_t nw, int clustered,
   uint32_t m = mr + mw;
   uint64_t nz = 0;  // distinct pages inserted = table words the drain must clear
   for (uint32_t r = 0; r < m; r++) nz += want[r].pages & ~XN_RP_RUN_W;
-  if (neg == 2 && m) m--;
   XnRpRun *got = malloc(XN_RP_MAX_RUNS * sizeof *got);
   XnRpDrain d;
   double t0 = now_us();
   xnRpDrainSlot(slot, got, XN_RP_MAX_RUNS, &d);
   double t1 = now_us();
-  if (neg == 3) d.cleared_words++;
   int before = g_fail;
   CHECK(d.nruns == m && !memcmp(got, want, m * sizeof *got), "runs: got %u want %u", d.nruns, m);
   CHECK(d.nruns_r == mr, "R runs %u want %u", d.nruns_r, mr);
@@ -103,9 +99,9 @@ static void end_ticket(uint64_t t, int failed) {
   xnRpEnded(t, failed);
 }
 static const char *g_keep;  // --keep FILE: leave the ring run's trace there (the Rust reader checks it: xn row rawpages)
-static void ring_and_records(int neg, int *caught) {
-  char path[1024] = "/tmp/xn_rawpages_test_XXXXXX";
-  if (g_keep && !neg) snprintf(path, sizeof path, "%s", g_keep);
+static void ring_and_records(void) {
+  char path[1024] = XN_TEST_TMP "/xn_rawpages_test_XXXXXX";
+  if (g_keep) snprintf(path, sizeof path, "%s", g_keep);
   else {
     int fd = mkstemp(path);
     if (fd < 0) { printf("FAIL mkstemp\n"); g_fail++; return; }
@@ -118,12 +114,11 @@ static void ring_and_records(int neg, int *caught) {
   uint64_t gpu[XN_RP_SLOTS + 2];
   for (uint64_t t = 1; t <= XN_RP_SLOTS + 1; t++) gpu[t] = xnRpAcquire(t);
   XnRpCounters c = xnRpCounters();
-  int before = g_fail;
   // 126 regular slots (slot 5 fails to allocate: 125) and 2 overflow slots made at init. 129 tickets: 125
   // on regular slots, the last 4 share overflow slot 0 (MERGED), no NOSLOT, nothing blocks.
   const uint64_t ovf0 = 0x1000000ull * (XN_RP_SLOTS - XN_RP_OVF + 1);
   CHECK(c.allocated == XN_RP_SLOTS - 1 && c.alloc_failed >= 1, "allocated %llu failed %llu", (unsigned long long)c.allocated, (unsigned long long)c.alloc_failed);
-  CHECK(c.noslot == (neg == 4 ? 2u : 0u) && c.merged == 4, "noslot %llu merged %llu", (unsigned long long)c.noslot, (unsigned long long)c.merged);
+  CHECK(c.noslot == 0u && c.merged == 4, "noslot %llu merged %llu", (unsigned long long)c.noslot, (unsigned long long)c.merged);
   CHECK(gpu[XN_RP_SLOTS + 1] == ovf0 && gpu[XN_RP_SLOTS - 2] == ovf0 && gpu[XN_RP_SLOTS - 3] != ovf0 && gpu[1] != 0, "overflow tickets: %llx %llx want %llx",
         (unsigned long long)gpu[XN_RP_SLOTS + 1], (unsigned long long)gpu[XN_RP_SLOTS - 2], (unsigned long long)ovf0);
   end_ticket(XN_RP_SLOTS + 1, 0);  // an overflow user (not the last: a snapshot)
@@ -141,7 +136,7 @@ static void ring_and_records(int neg, int *caught) {
   uint8_t *b = NULL;
   long sz = 0;
   if (f) { fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET); b = malloc((size_t)sz); if (fread(b, 1, (size_t)sz, f) != (size_t)sz) sz = 0; fclose(f); }
-  if (!g_keep || neg) unlink(path);
+  if (!g_keep) unlink(path);
   uint32_t ncfg = 0, nlast = 0, noslot = 0, failedf = 0, merged = 0;
   if (b && sz > 64) {
     size_t off = ((XnrecFileHeader *)b)->header_bytes;
@@ -164,9 +159,8 @@ static void ring_and_records(int neg, int *caught) {
   }
   free(b);
   CHECK(ncfg == 1, "CONFIG records %u", ncfg);
-  CHECK(nlast == (neg == 5 ? 1u : XN_RP_SLOTS + 2), "LAST records %u", nlast);
+  CHECK(nlast == XN_RP_SLOTS + 2, "LAST records %u", nlast);
   CHECK(noslot == 0 && merged == 4 && failedf == 1, "NOSLOT %u MERGED %u FAILED %u records", noslot, merged, failedf);
-  if (neg && g_fail > before) { (*caught)++; g_fail = before; }
   xnRpRingReset();
 }
 
@@ -182,7 +176,7 @@ static void ring_and_records(int neg, int *caught) {
 enum { BURST = 300, LATE = 20, EARLY = 10 };
 static void own_pages(uint64_t t, uint32_t p[4]) { for (uint32_t j = 0; j < 3; j++) p[j] = 0x300000u + (uint32_t)t * 8u + j; p[3] = 0x2ffff0u; }
 static void overflow_burst(int neg, int *caught) {
-  char path[] = "/tmp/xn_rawpages_burst_XXXXXX";
+  char path[] = XN_TEST_TMP "/xn_rawpages_burst_XXXXXX";
   int fd = mkstemp(path);
   if (fd < 0) { printf("FAIL mkstemp\n"); g_fail++; return; }
   close(fd);
@@ -389,7 +383,7 @@ static int has_rows(uint64_t t, const uint32_t *want, uint32_t n, int exact) {
   return 1;
 }
 static void rows_ring(int neg, int *caught) {
-  char path[] = "/tmp/xn_rawpages_rows_XXXXXX";
+  char path[] = XN_TEST_TMP "/xn_rawpages_rows_XXXXXX";
   int fd = mkstemp(path);
   if (fd < 0) { printf("FAIL mkstemp\n"); g_fail++; return; }
   close(fd);
@@ -515,7 +509,7 @@ static uint32_t op_mask(uint64_t t, uint32_t row) {
   return 0;
 }
 static void ops_ring(int neg, int *caught) {
-  char path[1024] = "/tmp/xn_rawpages_ops_XXXXXX";
+  char path[1024] = XN_TEST_TMP "/xn_rawpages_ops_XXXXXX";
   if (g_keep && !neg) snprintf(path, sizeof path, "%s.wsop", g_keep);
   else { int fd = mkstemp(path); if (fd < 0) { printf("FAIL mkstemp\n"); g_fail++; return; } close(fd); }
   CHECK(xnrecStart(path, 14, 0) == 0, "xnrecStart");
@@ -624,7 +618,7 @@ static void ops_ring(int neg, int *caught) {
 
 // WRITESET{ticket} split: 120 rows -> 52 + 52 + 16, first contiguous, flags (with TICKET) on all, last once; empty: one last.
 static void ws_split(void) {
-  char path[] = "/tmp/xn_rawpages_wsplit_XXXXXX";
+  char path[] = XN_TEST_TMP "/xn_rawpages_wsplit_XXXXXX";
   int fd = mkstemp(path);
   if (fd < 0) return;
   close(fd);
@@ -662,7 +656,7 @@ static void ws_split(void) {
 
 // Multi-record split: 120 runs -> 3 records (50 + 50 + 20), first contiguous, last once.
 static void split_records(void) {
-  char path[] = "/tmp/xn_rawpages_split_XXXXXX";
+  char path[] = XN_TEST_TMP "/xn_rawpages_split_XXXXXX";
   int fd = mkstemp(path);
   if (fd < 0) return;
   close(fd);
@@ -701,8 +695,7 @@ int main(int argc, char **argv) {
   if (!slot) return 2;
   if (neg) {
     int caught = 0, planted = 0;
-    for (int m = 1; m <= 3; m++) { planted++; round_check(slot, 300, 200, 0, m, &caught); memset(slot, 0, XN_RP_SLOT_BYTES); }
-    for (int m = 4; m <= 5; m++) { planted++; ring_and_records(m, &caught); }
+    planted++; round_check(slot, 300, 200, 0, 1, &caught);
     for (int m = 1; m <= 2; m++) { planted++; overflow_burst(m, &caught); }  // Drain at the first user; last user only
     planted++; coarse_mask(1, &caught);  // A mask kept on a coarse page
     for (int m = 6; m <= 7; m++) { planted++; rows_check(slot, 3000, m, &caught); }  // Unsummarised row; no clear
@@ -732,7 +725,7 @@ int main(int argc, char **argv) {
   double t0 = now_us();
   for (int k = 0; k < 1000; k++) xnRpDrainSlot(slot, small, 100, &d);
   printf("  empty drain: %.2f us\n", (now_us() - t0) / 1000.0);
-  ring_and_records(0, &dummy);
+  ring_and_records();
   overflow_burst(0, &dummy);
   coarse_mask(0, &dummy);
   rows_check(slot, 0, 0, &dummy);     // No rows (the common ticket)

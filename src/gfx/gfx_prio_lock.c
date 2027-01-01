@@ -5,7 +5,6 @@
 struct GfxPrioWaiter {
   GfxPrioWaiter *next;
   pthread_cond_t cv;
-  uint64_t ticket;
   int prio, granted, granted_prio;
   GfxPrioBoostFn boost;
   const void *ctx;
@@ -35,7 +34,7 @@ int gfxPrioLockAcquire(GfxPrioLock *l, int prio, GfxPrioBoostFn boost, const voi
     atomic_fetch_add_explicit(&l->acq[prio], 1, memory_order_relaxed);
     return prio;
   }
-  GfxPrioWaiter w = {.ticket = l->next_ticket++, .prio = prio, .boost = boost, .ctx = ctx};
+  GfxPrioWaiter w = {.prio = prio, .boost = boost, .ctx = ctx};
   pthread_cond_init(&w.cv, NULL);
   GfxPrioWaiter **tail = &l->head;
   while (*tail) tail = &(*tail)->next;
@@ -104,7 +103,7 @@ int gfxPrioLockGiveWay(GfxPrioLock *l, int prio, GfxPrioBoostFn boost, const voi
   w->granted_prio = best_p;
   atomic_fetch_sub_explicit(&l->nwait, 1, memory_order_relaxed);
   pthread_cond_signal(&w->cv);
-  GfxPrioWaiter me = {.ticket = l->next_ticket++, .prio = prio, .boost = boost, .ctx = ctx};
+  GfxPrioWaiter me = {.prio = prio, .boost = boost, .ctx = ctx};
   pthread_cond_init(&me.cv, NULL);
   // At the FRONT: the list is arrival order and a tie goes to the first in it, so the holder gets the lock back
   // before every waiter of its own class, and after every waiter of a higher one.

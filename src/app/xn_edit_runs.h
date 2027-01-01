@@ -2,11 +2,16 @@
 #pragma once
 #include <stdint.h>
 
+static inline uint32_t xnEditRunEnd(const uint64_t *vas, uint32_t n, uint64_t page, uint32_t i) {
+  while (++i < n && vas[i] == vas[i - 1] + page) {}
+  return i;
+}
+
 // The runs of adjacent pages in a list of page addresses. lo and hi have room for as many as there are.
 static inline uint32_t xnEditRuns(const uint64_t *vas, uint32_t n, uint64_t page, uint64_t *lo, uint64_t *hi) {
   uint32_t r = 0;
   for (uint32_t i = 0, j; i < n; i = j, r++) {
-    for (j = i + 1; j < n && vas[j] == vas[j - 1] + page; j++) {}
+    j = xnEditRunEnd(vas, n, page, i);
     lo[r] = vas[i];
     hi[r] = vas[j - 1] + page;
   }

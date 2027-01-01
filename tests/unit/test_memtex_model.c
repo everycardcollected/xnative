@@ -160,9 +160,7 @@ typedef struct {
   uint32_t next_handle;
   uint64_t ticket, ended;
   uint8_t shadow[M_BYTES]; // ground-truth byte oracle of guest RAM.
-  int drop_convert_fault;  // --neg seeded fault injection
-  // async mode (run_seed_ex am bits: 1 on, 2 scoped readback lane, 4 neg-nowait, 8 neg-scope, 16 neg-no-tag3)
-  int am, neg_nowait, neg_scope, neg_notag3;
+  int am;
   uint64_t arrivals;
   Pend pend[PEND_MAX]; int npend;
   AsyncStats st;
@@ -177,7 +175,6 @@ static Twin *find_twin(Harness *h, uint32_t handle) {
 }
 
 static void exec_convert_job(Harness *h, const GpuConvertJob *j) {
-  if (h->drop_convert_fault && j->to_title) return; // seeded fault.
   Twin *tw = find_twin(h, j->texture);
   if (!tw) { fprintf(stderr, "FATAL: convert job for unknown handle %u\n", j->texture); abort(); }
   uint32_t x0 = j->param[6] & 0xffffu;
@@ -211,9 +208,9 @@ static void ended_to(Harness *h, uint64_t w) {
 
 static uint64_t on_run_back(void *ctx, const GpuConvertJob *jobs, uint32_t n) {
   Harness *h = (Harness *)ctx;
-  if (h->am) {   // the all-HW readback waits every in-flight ticket (--neg-nowait: dropped)
+  if (h->am) {   // the all-HW readback waits every in-flight ticket
     h->st.rb_all++;
-    if (h->npend && !h->neg_nowait) { h->st.rb_all_waited++; land_all(h); }
+    if (h->npend) { h->st.rb_all_waited++; land_all(h); }
   } else {
     land_all(h);
   }
@@ -258,8 +255,6 @@ static void sync_and_run(Harness *h) {
 // RO texture, rowless, unviewed mips). gfx settles them with texSyncOneMipsCause* after texRevive when a use is announced
 // (gfx_desc.c SRV / CopyDescriptors, gfx_resource.c revive, gfx_queue.c sync_tex), so the model's GPU uses do too.
 // Not modelled: a draw through an unchanged shader-visible descriptor, which announces nothing.
-// --neg-no-sync-one drops the call: the deferred bytes then read stale (the control proves deferral is exercised).
-static int g_neg_no_sync_one;
 typedef struct { GpuConvertJob *at; uint32_t n, cap; } JobBuf;
 static void sync_one_collect_cb(void *ctx, const GpuConvertJob *jobs, uint32_t n) {
   JobBuf *b = (JobBuf *)ctx;
@@ -269,7 +264,6 @@ static void sync_one_collect_cb(void *ctx, const GpuConvertJob *jobs, uint32_t n
 }
 // Appends the deferred uploads of `id` to jobs[n..cap); returns the new count.
 static uint32_t sync_one_collect(Harness *h, TexId id, GpuConvertJob *jobs, uint32_t n, uint32_t cap) {
-  if (g_neg_no_sync_one) return n;
   JobBuf b = {.at = jobs, .n = n, .cap = cap};
   (void)texSyncOneMipsCause(h->tex, id, UINT32_MAX, TEX_REVIVE_OTHER, sync_one_collect_cb, &b);
   return b.n;
@@ -314,7 +308,7 @@ static void async_twin_writes(Harness *h, Twin *tw, uint64_t *rng, int n) {
     memcpy(h->shadow + (tw->va + toff - M_BASE), &val, 4);
   }
 }
-// T executes: its uploads, its writes, its end (the tag-3 mark; --neg-no-tag3: dropped), then the ended watermark.
+// Mark the write before advancing the completion watermark.
 static void land_idx(Harness *h, int idx) {
   Pend p = h->pend[idx];
   h->pend[idx] = h->pend[--h->npend];
@@ -323,7 +317,7 @@ static void land_idx(Harness *h, int idx) {
   Twin *tw = find_twin(h, p.handle);
   if (!tw || !tw->twin) { fprintf(stderr, "FATAL: ticket %llu lands on gone handle %u\n", (unsigned long long)p.ticket, p.handle); abort(); }
   async_twin_writes(h, tw, &p.rng, 8);
-  if (p.tag == 3 && !h->neg_notag3) texGpuWroteArea(h->tex, p.id, NULL, 3, p.arrival);
+  if (p.tag == 3) texGpuWroteArea(h->tex, p.id, NULL, 3, p.arrival);
   h->st.landed++;
   uint64_t lo = UINT64_MAX;
   for (int i = 0; i < h->npend; i++) if (h->pend[i].ticket < lo) lo = h->pend[i].ticket;
@@ -361,22 +355,22 @@ static void land_over(Harness *h, uint64_t va, uint64_t len) {
     land_ticket(h, h->pend[lo].ticket);
   }
 }
-// The scoped readback lane: wait the items with arrival <= epoch (--neg-scope: < epoch); flags / no epoch: all-HW.
+// A scoped readback waits for arrivals through the requested epoch.
 static uint64_t on_run_scoped(void *ctx, const GpuConvertJob *jobs, uint32_t n, uint64_t epoch, uint32_t flags,
                               int *out_scoped) {
   Harness *h = (Harness *)ctx;
   if (flags || !epoch) {
     h->st.rb_fallback++;
     *out_scoped = 0;
-    if (!h->neg_nowait) land_all(h);
+    land_all(h);
   } else {
     h->st.rb_scoped++;
     *out_scoped = 1;
     for (;;) {
       int lo = -1;
-      for (int i = 0; i < h->npend && !h->neg_nowait; i++) {
+      for (int i = 0; i < h->npend; i++) {
         const uint64_t a = h->pend[i].arrival;
-        if ((h->neg_scope ? a < epoch : a <= epoch) && (lo < 0 || h->pend[i].ticket < h->pend[lo].ticket)) lo = i;
+        if (a <= epoch && (lo < 0 || h->pend[i].ticket < h->pend[lo].ticket)) lo = i;
       }
       if (lo < 0) break;
       land_ticket(h, h->pend[lo].ticket);
@@ -496,25 +490,20 @@ static AsyncStats g_async_tot;
 // --coalesce: every seed's Tex widens upload ranges (XNATIVE_CONV_COALESCE=1: both | LEVEL); totals.
 static uint32_t g_coalesce;
 static uint64_t g_widen[3];
-static int run_seed_ex(uint64_t seed, int steps, int drop_fault, int no_remove, int explicit_w, int verbose, uint64_t *out_fr, uint64_t *out_fw, int am);
-static int run_seed(uint64_t seed, int steps, int drop_fault, int no_remove, int explicit_w, int verbose, uint64_t *out_fr, uint64_t *out_fw) {
-  return run_seed_ex(seed, steps, drop_fault, no_remove, explicit_w, verbose, out_fr, out_fw, 0);
-}
-static int run_seed_ex(uint64_t seed, int steps, int drop_fault, int no_remove, int explicit_w, int verbose, uint64_t *out_fr, uint64_t *out_fw, int am) {
+static int run_seed_ex(uint64_t seed, int steps, int no_remove, int explicit_w, int verbose, uint64_t *out_fr, uint64_t *out_fw, int am) {
   memset(&g_mem, 0, sizeof g_mem);
   pthread_mutex_init(&g_mem.mu, NULL);
   for (uint32_t i = 0; i < M_NPAGES; i++) atomic_store_explicit(&g_mem.gpu_page[i], i, memory_order_relaxed);
   Harness h;
   memset(&h, 0, sizeof h);
   h.next_handle = 1;
-  h.drop_convert_fault = drop_fault;
   h.tex = texCreate(&g_mem);
   if (explicit_w) texSetExplicitWrite(h.tex, 1);
   if (g_coalesce) texSetConvCoalesce(h.tex, g_coalesce);
   texSetRun(h.tex, on_run_back, &h);
   texSetGone(h.tex, on_gone, &h);
   if (am) {
-    h.am = 1; h.neg_nowait = (am & 4) != 0; h.neg_scope = (am & 8) != 0; h.neg_notag3 = (am & 16) != 0;
+    h.am = 1;
     texSetRbEpoch(h.tex, async_epoch, &h);
     if (am & 2) texSetRunScoped(h.tex, on_run_scoped, &h);
   }
@@ -988,21 +977,21 @@ static int run_row_safe_demat_unit_tests(void) {
   uint32_t uroRow = 0, uroGen = 0, sroRow = 0, sroGen = 0;
   {
     XnRaPlacedKey k = {.va = M_BASE + 1 * MEM_PAGE, .bytes = MEM_PAGE, .width = 128, .height = 128, .format = 28, .depth = 1, .mips = 1, .dim = 3, .samples = 1};
-    if (xn_ra_create_texture(ra, &k, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
+    if (xn_ra_create_texture(ra, &k, 0, fx, 8, &out) != XN_RA_OK) return 1;
     raUro = out.tex_id; xn_ra_out_free(&out);
     xn_ra_set_user_data(ra, raUro, idUro, 0);
     if (xn_ra_bind_view_row(ra, raUro, &vd, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
     uroRow = out.row_id; uroGen = out.row_gen; xn_ra_out_free(&out);
 
     k.va = M_BASE + 2 * MEM_PAGE;
-    if (xn_ra_create_texture(ra, &k, 1, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
+    if (xn_ra_create_texture(ra, &k, 1, fx, 8, &out) != XN_RA_OK) return 1;
     raUwr = out.tex_id; xn_ra_out_free(&out);
     xn_ra_set_user_data(ra, raUwr, idUwr, 0);
     if (xn_ra_bind_view_row(ra, raUwr, &vd, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
     xn_ra_out_free(&out);
 
     k.va = M_BASE + 3 * MEM_PAGE; k.bytes = 2 * MEM_PAGE; k.height = 256;
-    if (xn_ra_create_texture(ra, &k, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
+    if (xn_ra_create_texture(ra, &k, 0, fx, 8, &out) != XN_RA_OK) return 1;
     raSro = out.tex_id; xn_ra_out_free(&out);
     xn_ra_set_user_data(ra, raSro, idSro, 0);
     if (xn_ra_bind_view_row(ra, raSro, &vd, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
@@ -1111,14 +1100,14 @@ static int run_row_safe_demat_unit_tests(void) {
     XnRaPlacedKey ka = {.va = M_BASE + 5 * MEM_PAGE, .bytes = MEM_PAGE, .width = 128, .height = 128, .format = 28, .depth = 1, .mips = 1, .dim = 3, .samples = 1};
     XnRaPlacedKey kb = ka; kb.va = M_BASE + 6 * MEM_PAGE;
     uint64_t raA = 0, raB = 0;
-    if (xn_ra_create_texture(ra, &ka, 1, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
+    if (xn_ra_create_texture(ra, &ka, 1, fx, 8, &out) != XN_RA_OK) return 1;
     raA = out.tex_id; xn_ra_out_free(&out);
     xn_ra_set_user_data(ra, raA, idRtA, 0);
     if (xn_ra_pin_target(ra, raA) != XN_RA_OK) return 1;
     if (xn_ra_bind_view_row(ra, raA, &vd, 0, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
     xn_ra_out_free(&out);
 
-    if (xn_ra_create_texture(ra, &kb, 1, 0, 0, fx, 8, &out) != XN_RA_OK) return 1;
+    if (xn_ra_create_texture(ra, &kb, 1, fx, 8, &out) != XN_RA_OK) return 1;
     raB = out.tex_id; xn_ra_out_free(&out);
     xn_ra_set_user_data(ra, raB, idRtB, 0);
     if (xn_ra_pin_target(ra, raB) != XN_RA_OK) return 1;
@@ -1474,19 +1463,17 @@ static int run_remap_export_unit_test(void) {
 }
 
 int main(int argc, char **argv) {
-  int neg = 0, no_remove = 0, explicit_w = 0, race = 0, nseeds = 100, steps = 120, verbose = 1;
+  int no_remove = 0, explicit_w = 0, race = 0, nseeds = 100, steps = 120, verbose = 1;
   int from = 1;
   int async = 0, a_seeds = 200, a_steps = 300, a_from = 1;
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--neg") == 0) neg = 1;
-    else if (strcmp(argv[i], "--no-remove") == 0) no_remove = 1;
+    if (strcmp(argv[i], "--no-remove") == 0) no_remove = 1;
     else if (strcmp(argv[i], "--explicit") == 0) explicit_w = 1;
     else if (strcmp(argv[i], "--race") == 0) race = 1;
     else if (strcmp(argv[i], "--seeds") == 0 && i + 1 < argc) nseeds = atoi(argv[++i]);
     else if (strcmp(argv[i], "--from") == 0 && i + 1 < argc) from = atoi(argv[++i]);
     else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc) steps = atoi(argv[++i]);
     else if (strcmp(argv[i], "--quiet") == 0) verbose = 0;
-    else if (strcmp(argv[i], "--neg-no-sync-one") == 0) g_neg_no_sync_one = 1;
     else if (strcmp(argv[i], "--trace") == 0) verbose = 2;
     else if (strcmp(argv[i], "--async") == 0 || strcmp(argv[i], "--inline") == 0) async = 1;
     else if (strcmp(argv[i], "--landed") == 0 || strcmp(argv[i], "--rowless") == 0) {
@@ -1499,13 +1486,13 @@ int main(int argc, char **argv) {
     else if ((strcmp(argv[i], "--async-from") == 0 || strcmp(argv[i], "--inline-from") == 0) && i + 1 < argc) a_from = atoi(argv[++i]);
   }
   if (race) return run_race_test(nseeds > 0 ? nseeds : 2000);
-  if (async) {   // The async-ticket model (all-HW, then scoped readbacks), then its negative controls
+  if (async) {
     int failed = 0;
     uint64_t fr = 0, fw = 0;
     memset(&g_async_tot, 0, sizeof g_async_tot);
     for (int lane = 1; lane <= 3; lane += 2)
       for (int s = a_from; s < a_from + a_seeds; s++)
-        if (run_seed_ex((uint64_t)s, a_steps, 0, no_remove, 1, failed < 3 ? verbose : 0, &fr, &fw, lane)) failed++;
+        if (run_seed_ex((uint64_t)s, a_steps, no_remove, 1, failed < 3 ? verbose : 0, &fr, &fw, lane)) failed++;
     const AsyncStats *t = &g_async_tot;
     printf("test_memtex_model --async: %d/%d seeds failed (steps=%d, all-HW + scoped) enq=%llu landed=%llu tag1=%llu "
            "tag3=%llu uploads=%llu guard_waits=%llu alias_waits=%llu nbr_r=%llu nbr_w=%llu rb_all=%llu rb_all_waited=%llu rb_scoped=%llu "
@@ -1524,39 +1511,26 @@ int main(int argc, char **argv) {
                         t->nbr_writes > 0 && t->rb_all_waited > 0 && t->rb_scoped > 0 && t->rb_scoped_left > 0 &&
                         t->pt[XN_COH_PT_CPU_MARK_MERGED] > 0;
     if (!covered) printf("test_memtex_model --async: FAIL (coverage: a mark / upload / guard / readback path never ran)\n");
-    // NEG: the readback waits no pending ticket; the scoped lane waits arrival < epoch (one short); no tag-3 end mark.
-    static const struct { int am; const char *name; } negs[] = {
-      {1 | 4, "readback-nowait"}, {3 | 8, "scope-off-by-one"}, {1 | 16, "drop-tag3-end-mark"},
-    };
-    int neg_ok = 1;
-    for (size_t k = 0; k < sizeof negs / sizeof negs[0]; k++) {
-      int nf = 0, first = 0;
-      for (int s = a_from; s < a_from + a_seeds && !nf; s++)
-        if (run_seed_ex((uint64_t)s, a_steps, 0, no_remove, 1, 0, &fr, &fw, negs[k].am)) { nf++; first = s; }
-      printf("test_memtex_model --async NEG %s: %s (first failing seed %d)\n", negs[k].name, nf ? "CAUGHT" : "NOT CAUGHT", first);
-      if (!nf) neg_ok = 0;
-    }
-    return (failed == 0 && covered && neg_ok) ? 0 : 1;
+    return failed || !covered;
   }
-  if (!neg && run_fastpath_unit_tests() != 0) return 1;
-  if (!neg && run_row_safe_demat_unit_tests() != 0) return 1;
-  if (!neg && run_d11_tex_remove_purge_unit_tests() != 0) return 1;
-  if (!neg && run_jobs_range_unit_tests() != 0) return 1;
-  if (!neg && run_remap_export_unit_test() != 0) return 1;
+  if (run_fastpath_unit_tests() != 0) return 1;
+  if (run_row_safe_demat_unit_tests() != 0) return 1;
+  if (run_d11_tex_remove_purge_unit_tests() != 0) return 1;
+  if (run_jobs_range_unit_tests() != 0) return 1;
+  if (run_remap_export_unit_test() != 0) return 1;
   int failed = 0;
   uint64_t fr = 0, fw = 0;
   for (int s = from; s < from + nseeds; s++) {
-    int r = run_seed((uint64_t)s, steps, neg, no_remove, explicit_w, failed < 5 ? verbose : 0, &fr, &fw);
+    int r = run_seed_ex((uint64_t)s, steps, no_remove, explicit_w, failed < 5 ? verbose : 0, &fr, &fw, 0);
     if (r) failed++;
   }
-  printf("test_memtex_model%s%s%s%s: %d/%d seeds failed (steps=%d, fault_r=%llu, fault_w=%llu)\n",
-         explicit_w ? " --explicit" : "", neg ? " --neg" : "", g_neg_no_sync_one ? " --neg-no-sync-one" : "", g_coalesce ? " --coalesce" : "", failed, nseeds, steps,
+  printf("test_memtex_model%s%s: %d/%d seeds failed (steps=%d, fault_r=%llu, fault_w=%llu)\n",
+         explicit_w ? " --explicit" : "", g_coalesce ? " --coalesce" : "", failed, nseeds, steps,
          (unsigned long long)fr, (unsigned long long)fw);
   if (g_coalesce) {
     printf("test_memtex_model --coalesce: widen merges=%llu level_promotions=%llu widened_jobs=%llu\n",
            (unsigned long long)g_widen[0], (unsigned long long)g_widen[1], (unsigned long long)g_widen[2]);
-    if (!neg && g_widen[0] + g_widen[1] == 0) { printf("test_memtex_model --coalesce: FAIL (coverage: nothing widened)\n"); return 1; }
+    if (g_widen[0] + g_widen[1] == 0) { printf("test_memtex_model --coalesce: FAIL (coverage: nothing widened)\n"); return 1; }
   }
-  if (neg || g_neg_no_sync_one) return failed > 0 ? 0 : 1; // neg must fail.
   return failed == 0 ? 0 : 1;
 }

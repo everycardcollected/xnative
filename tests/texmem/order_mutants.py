@@ -126,7 +126,7 @@ MUTANTS = [
 ]
 
 def main():
-    work = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="texmem_mutants_"))
+    work = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="texmem_mutants_", dir=ROOT / "tests"))
     for d in ("src/core_rs/texmem", "tests/texmem"):
         shutil.copytree(ROOT / d, work / d, dirs_exist_ok=True)
     missed = 0

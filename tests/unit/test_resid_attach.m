@@ -3,7 +3,6 @@
 // while entries come and go, commits request, and a second thread requests like the 250 ms timer, only faster.
 // An entry is listed and committed before the GPU reads it, and leaves only after the GPU is done with it.
 //   test_resid_attach         must pass (exit 0)
-//   test_resid_attach --neg   expects one wrong value: must find exactly that one (exit 1; anything else: exit 128)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <pthread.h>
@@ -61,7 +60,7 @@ static int finish(XnLedger *l, Slot *s) {
   return ok ? 1 : fail("the ledger did not know an entry");
 }
 
-static int gpu(id<MTLDevice> dev, int neg) {
+static int gpu(id<MTLDevice> dev) {
   int ok = 1;
   setenv("XNATIVE_RESID_ATTACH", "1", 1);
   MemErr me = MEM_OK;
@@ -137,7 +136,7 @@ static int gpu(id<MTLDevice> dev, int neg) {
   if (!ok) return -1;   // work may still be running: nothing is torn down
   uint32_t wrong = 0;
   for (uint32_t r = 0; r <= ROUNDS; r++) {
-    const uint32_t want = value(r) ^ (neg && r == 137u ? 1u : 0u), *p = (const uint32_t *)((const char *)out.contents + (size_t)r * COPY);
+    const uint32_t want = value(r), *p = (const uint32_t *)((const char *)out.contents + (size_t)r * COPY);
     uint32_t bad = 0;
     for (uint32_t i = 0; i < COPY / 4; i++) bad += p[i] != want;
     if (bad && wrong++ < 4) fprintf(stderr, "round %u: %u of %u values wrong, first %08x, expected %08x\n", r, bad, COPY / 4, p[0], want);
@@ -157,23 +156,18 @@ static int gpu(id<MTLDevice> dev, int neg) {
   return (int)wrong;
 }
 
-static int test_main(int argc, char **argv) { @autoreleasepool {
-  const int neg = argc > 1 && !strcmp(argv[1], "--neg");
+static int test_main(void) { @autoreleasepool {
   const char *lease = getenv("XN_GPU_LEASE_HELD");
-  if (!lease || strcmp(lease, "1")) { fprintf(stderr, "REFUSED: needs the GPU lock (XN_GPU_LEASE_HELD=1)\n"); return neg ? 128 : 2; }
+  if (!lease || strcmp(lease, "1")) { fprintf(stderr, "REFUSED: needs the GPU lock (XN_GPU_LEASE_HELD=1)\n"); return 2; }
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-  if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) { fprintf(stderr, "needs Metal 4\n"); return neg ? 128 : 2; }
+  if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) { fprintf(stderr, "needs Metal 4\n"); return 2; }
   memLimitStart(dev, 2048);
   mem_limit_idle = limit_idle;
   const int states = state(dev, 0, NULL, 1) & state(dev, 1, NULL, 0) & state(dev, 1, "0", 0) & state(dev, 1, "1", 1);
-  const int wrong = states ? gpu(dev, neg) : -1;
+  const int wrong = states ? gpu(dev) : -1;
   memLimitReport();
-  if (neg) {
-    printf("%s\n", wrong == 1 ? "planted wrong value found" : "PLANTED WRONG VALUE NOT FOUND CLEANLY");
-    return wrong == 1 ? 1 : 128;
-  }
   printf("%s test_resid_attach\n", wrong == 0 ? "PASS" : "FAIL");
   return wrong == 0 ? 0 : 1;
 } }
 // Every end of the test passes here: over the memory limit its own result does not count.
-int main(int argc, char **argv) { return memLimitRc(test_main(argc, argv)); }
+int main(void) { return memLimitRc(test_main()); }

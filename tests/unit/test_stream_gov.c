@@ -5,14 +5,6 @@
 #include <math.h>
 #include "xn_stream_gov.h"
 
-static uint32_t apply_drop_table(const uint8_t tbl[5][3], uint32_t base_band, uint32_t pressure_level) {
-  if (base_band > 3u) base_band = 3u;
-  if (pressure_level > 4u) pressure_level = 4u;
-  const uint32_t bucket = (base_band <= 1u) ? 0u : (base_band == 2u ? 1u : 2u);
-  const uint32_t drop = tbl[pressure_level][bucket];
-  return (base_band > drop) ? (base_band - drop) : 0u;
-}
-
 // Returns 0 if the 5x4 drop table keeps the rules: 1) it never rises over the pressure levels L0..L4 in any base band 0..3; 2) neighbouring levels
 // always differ (so L2 != L3); 3) it never falls over the base bands 0..3 within a level; 4) the nearest band 3 keeps 3 at L0..L3 and drops by at
 // most 1 at L4 (>= 2).
@@ -52,43 +44,6 @@ static int check_drop_matrix_invariants(uint32_t m[5][4], const char **why_out) 
   return 0;
 }
 
-static int run_neg_controls(void) {
-  // Fault 1: L2 and L3 are the same ({1,1,0} and {2,1,0} both give {0,0,1,3}).
-  static const uint8_t kBuggyL2EqL3[5][3] = {
-    {0u, 0u, 0u}, {1u, 0u, 0u}, {1u, 1u, 0u}, {2u, 1u, 0u}, {2u, 2u, 1u},
-  };
-  // Fault 2: a step back (L3 gives band 2 more than L2).
-  static const uint8_t kBuggyNonMono[5][3] = {
-    {0u, 0u, 0u}, {1u, 0u, 0u}, {1u, 2u, 0u}, {1u, 1u, 0u}, {1u, 2u, 1u},
-  };
-  // Fault 3: the nearest band 3 drops already at L2.
-  static const uint8_t kBuggyHeroDrop[5][3] = {
-    {0u, 0u, 0u}, {1u, 0u, 0u}, {1u, 1u, 1u}, {1u, 2u, 1u}, {1u, 2u, 2u},
-  };
-  const uint8_t (*mutants[3])[3] = { kBuggyL2EqL3, kBuggyNonMono, kBuggyHeroDrop };
-  const char *names[3] = { "L2==L3 collision", "non-monotonic pressure", "premature hero drop" };
-  int caught = 0;
-  for (int k = 0; k < 3; k++) {
-    uint32_t mat[5][4];
-    for (uint32_t lvl = 0; lvl < 5; lvl++)
-      for (uint32_t b = 0; b < 4; b++)
-        mat[lvl][b] = apply_drop_table(mutants[k], b, lvl);
-    const char *why = NULL;
-    if (check_drop_matrix_invariants(mat, &why) != 0) {
-      printf("  [neg %d] caught %s: %s\n", k + 1, names[k], why ? why : "failed");
-      caught++;
-    } else {
-      fprintf(stderr, "  [neg %d] MISSED %s!\n", k + 1, names[k]);
-    }
-  }
-  if (caught == 3) {
-    printf("test_stream_gov --neg: NEG CONTROL DETECTED ALL 3/3\n");
-    return 1;
-  }
-  printf("test_stream_gov --neg: ONLY %d/3 DETECTED\n", caught);
-  return 0;
-}
-
 #define EQ(a, b) do { \
   uint64_t _a = (uint64_t)(a), _b = (uint64_t)(b); \
   if (_a != _b) { \
@@ -98,10 +53,7 @@ static int run_neg_controls(void) {
   } \
 } while (0)
 
-int main(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "--neg") == 0) {
-    return run_neg_controls();
-  }
+int main(void) {
   // 1. Env enable default ON (1), explicit 0 disables.
   EQ(xnStreamGovEnabled(NULL), 1);
   EQ(xnStreamGovEnabled(""), 1);

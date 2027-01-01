@@ -34,13 +34,9 @@ static const JmRow kJoinMany[] = {
    2, 11768, 67, 63, 45, 46, 47, 2, 0, 36, 48, 0x20, 98},
 };
 
-static uint32_t jmS1(uint32_t op, uint32_t d, uint32_t a) { return 0xbe800000u | d << 16 | op << 8 | a; }
-static uint32_t jmS2(uint32_t op, uint32_t d, uint32_t a, uint32_t b) { return 0x80000000u | op << 23 | d << 16 | b << 8 | a; }
 static uint32_t jmV(uint32_t d, uint32_t s) { return 0x7e000000u | d << 17 | 1u << 9 | s; }   // v_mov_b32
 enum { JM_MOV = 4, JM_AND = 15, JM_OR = 17, JM_EXECZ = 8, JM_ZERO = 128, JM_VGPR = 256, JM_PAD = 0xbf9f0000 };
 static int jmJump(uint32_t w) { const uint32_t op = w >> 16 & 0x7fu; return (w & 0xff800000u) == 0xbf800000u && (op == 2u || (op >= 4u && op <= 9u)); }
-static int jmNo(char why[160], const char *t, uint32_t at) { snprintf(why, 160, "%s, 0x%x", t, at * 4u); return 0; }
-
 static const JmRow *joinManyRow(const void *guest, size_t bytes) {
   unsigned char d[CC_SHA256_DIGEST_LENGTH]; int have = 0; uint64_t s = 0;
   for (unsigned i = 0; guest && i < sizeof kJoinMany / sizeof *kJoinMany; i++) {
@@ -68,45 +64,45 @@ static void jmCode(JmOut *o, const uint32_t *c, const uint8_t *len, uint32_t fro
 // 1: the program is joined, in place, and *words is its new length. 0: it is as before, why says what was missing. The program needs masks + 6 scalar registers then.
 static int joinMany(uint32_t *c, uint32_t *words, const JmRow *r, char why[160]) {
   const uint32_t n = *words; int ok = 0; why[0] = 0;
-  if (!r || n != r->words) return jmNo(why, "no row for this program", 0);
+  if (!r || n != r->words) return joinNo(why, "no row for this program", 0);
   JmOut o = {.out = malloc((size_t)n * 4u), .cap = n};
   uint8_t *len = calloc(n + 1u, 1u); uint32_t *at = malloc(((size_t)n + 1u) * 12u), last = n;   // at: three spaces: the program, the kept copy, the end
-  if (!o.out || !len || !at) { jmNo(why, "no memory", 0); goto out; }
+  if (!o.out || !len || !at) { joinNo(why, "no memory", 0); goto out; }
   memset(at, 0xff, ((size_t)n + 1u) * 12u);
   for (uint32_t w = 0; w < n;) {
-    Inst i; if (!instDecode(c + w, n - w, &i) || !i.words) { jmNo(why, "an instruction that is not known", w); goto out; }
+    Inst i; if (!instDecode(c + w, n - w, &i) || !i.words) { joinNo(why, "an instruction that is not known", w); goto out; }
     len[w] = (uint8_t)i.words; const int end = c[w] == 0xbf810000u; w += i.words; if (end) { last = w; break; }
   }
   uint32_t *const main_ = at, *const kept = at + n + 1u, *const tail = kept + n + 1u;
   const uint32_t ent = r->masks, set = ent + 2u, tmp = ent + 4u;
   uint32_t from = 0;
-  jmPut(&o, jmS1(JM_MOV, ent, JM_ZERO)); jmPut(&o, jmS1(JM_MOV, set, JM_ZERO));
+  jmPut(&o, joinS1(JM_MOV, ent, JM_ZERO)); jmPut(&o, joinS1(JM_MOV, set, JM_ZERO));
   for (unsigned k = 0; k < JM_COPIES; k++) {
     const JmCopy *q = &r->copy[k];
-    if (q->from < from || q->to <= q->from || q->to > r->end || !len[q->from] || !len[q->to]) { jmNo(why, "a copy is not where the row says", q->from); goto out; }
+    if (q->from < from || q->to <= q->from || q->to > r->end || !len[q->from] || !len[q->to]) { joinNo(why, "a copy is not where the row says", q->from); goto out; }
     jmCode(&o, c, len, from, q->from, 0, main_); main_[q->from] = o.n;
     if (q->how & JM_OFF) jmPut(&o, jmV(r->list, JM_ZERO));
     if (q->how & JM_OWN) jmPut(&o, jmV(r->list, JM_VGPR + r->own));
     if (q->how & JM_SWAP) { jmPut(&o, jmV(r->spare, JM_VGPR + r->a)); jmPut(&o, jmV(r->a, JM_VGPR + r->b)); jmPut(&o, jmV(r->b, JM_VGPR + r->spare)); }
-    jmPut(&o, jmS2(JM_AND, tmp, q->how & JM_SWAP ? r->second : r->first, JM_EXEC)); jmPut(&o, jmS2(JM_OR, set, set, tmp)); jmPut(&o, jmS2(JM_OR, ent, ent, JM_EXEC));
-    if (q->back) jmPut(&o, jmS1(JM_MOV, q->back - 1u, JM_EXEC));
+    jmPut(&o, joinS2(JM_AND, tmp, q->how & JM_SWAP ? r->second : r->first, JM_EXEC)); jmPut(&o, joinS2(JM_OR, set, set, tmp)); jmPut(&o, joinS2(JM_OR, ent, ent, JM_EXEC));
+    if (q->back) jmPut(&o, joinS1(JM_MOV, q->back - 1u, JM_EXEC));
     from = q->to;
   }
-  if (r->end >= last || !len[r->end]) { jmNo(why, "the end is not where the row says", r->end); goto out; }
+  if (r->end >= last || !len[r->end]) { joinNo(why, "the end is not where the row says", r->end); goto out; }
   jmCode(&o, c, len, from, r->end, 0, main_); main_[r->end] = o.n;
-  jmPut(&o, jmS1(JM_MOV, JM_EXEC, ent)); jmPut(&o, jmS1(JM_MOV, r->first, set)); jmGo(&o, 0xbf800000u | (uint32_t)JM_EXECZ << 16, 2, r->end);
+  jmPut(&o, joinS1(JM_MOV, JM_EXEC, ent)); jmPut(&o, joinS1(JM_MOV, r->first, set)); jmGo(&o, 0xbf800000u | (uint32_t)JM_EXECZ << 16, 2, r->end);
   jmPut(&o, 0xf4000000u | 2u << 18 | (uint32_t)r->table << 6 | r->base >> 1); jmPut(&o, 0xfa000000u | r->offset);   // s_load_dwordx4
   jmCode(&o, c, len, r->copy[r->keep].from, r->copy[r->keep].to, 1, kept); kept[r->copy[r->keep].to] = o.n;
   jmCode(&o, c, len, r->end, last, 2, tail);
   for (uint32_t k = 0; k < o.nfix; k++) {   // a way into the middle of a copy from outside, or out of the kept one past its end, has no place here
     const uint32_t t = o.fix[k].to, p = t <= n ? at[o.fix[k].space * (size_t)(n + 1u) + t] : UINT32_MAX;
     const int64_t d = (int64_t)p - o.fix[k].at - 1;
-    if (p == UINT32_MAX || d < -32768 || d > 32767) { jmNo(why, "a jump that has no place in the joined program", t); goto out; }
+    if (p == UINT32_MAX || d < -32768 || d > 32767) { joinNo(why, "a jump that has no place in the joined program", t); goto out; }
     o.out[o.fix[k].at] = (o.out[o.fix[k].at] & 0xffff0000u) | ((uint32_t)d & 0xffffu);
   }
   while (o.n % 64u && !o.full) jmPut(&o, JM_PAD);
   for (int k = 0; k < 16; k++) jmPut(&o, JM_PAD);
-  if (o.full) { jmNo(why, "no room", 0); goto out; }
+  if (o.full) { joinNo(why, "no room", 0); goto out; }
   memcpy(c, o.out, (size_t)o.n * 4u); for (uint32_t k = o.n; k < n; k++) c[k] = JM_PAD;
   *words = o.n; ok = 1;
 out:

@@ -1,13 +1,4 @@
-// The keys of the caches, CPU only: a metallib's (shaderMetallibKey, gpuc/compile/metal.c) is a hash of what `metal` gets, without XN_GPUC_BUILD_ID;
-// the pipeline archive's (cacheKeyOf, exec/cache.m) one of the library's bytes and the pipeline state. (no args): through
-// shaderCompileMetalWithFingerprint and its cache on disk, with this binary standing in for `metal` (GPU_METAL; its library's bytes hash the banner,
-// the options and the text), each step a process of its own: (a) same MSL, other XN_GPUC_BUILD_ID: hit, same archive key; (b) one byte of MSL, (c) an
-// option (preserve_inv, fast_math, SDKROOT), (d) another `metal --version`: miss; (e) another pipeline state: other archive key; (f) equal keys from
-// separate processes; (g) a library under a key with the build id is ignored and left as it was, and earlier entries are still served. --neg: every
-// expectation inverted; prints "ALL n/n wrong expectations failed" and exits 1. --corpus DIR OUT: every *.bin in DIR translated with the
-// precompiler's options, "name status key msl_sha256 fingerprint". --corpus-compare A B: two such files from builds with different build ids: keys
-// and MSL equal, fingerprints different on every shader. --metal-det DIR N OUT: the first N shaders of DIR (MSL < 256 KiB) with the real `metal`,
-// "name lib_sha256" (run twice with another XNATIVE_CACHE_DIR/TMPDIR: the bytes must be the same).
+// Check which changes to the shader, compiler and pipeline cause a cache miss.
 #include "cache.h"
 #include "gpu.h"
 #include "shader.h"
@@ -180,7 +171,7 @@ static int run_step(const char *banner, const char *msl, const char *bid, int fm
   snprintf(e_tmp, sizeof e_tmp, "TMPDIR=%s/tmp", g_root);
   const char *home = getenv("HOME");
   char e_home[PATH_MAX + 8];
-  snprintf(e_home, sizeof e_home, "HOME=%s", home ? home : "/tmp");
+  snprintf(e_home, sizeof e_home, "HOME=%s", home ? home : XN_TEST_TMP);
   char *envp[] = {e_metal, e_banner, e_log, e_cache, e_tmp, e_home, "PATH=/usr/bin:/bin", (char *)extra_env, NULL};
   char fm_s[4], inv_s[4];
   snprintf(fm_s, sizeof fm_s, "%d", fm);
@@ -256,14 +247,11 @@ static void legacy_v2_key(const XnShaderFingerprint *fp, const char *msl, size_t
   CC_SHA256_Final(out, &h);
 }
 
-static int g_neg = 0, g_checks = 0, g_fails = 0;
-// In --neg every expectation is inverted: a check "fails" when its inverted form holds, and all of them must.
+static int g_checks, g_fails;
 static void expect(int cond, const char *what) {
   g_checks++;
-  int pass = g_neg ? !cond : cond;
-  if (!pass) g_fails++;
-  if (g_neg) printf("%s inverted: %s\n", pass ? "NEG-UNCAUGHT" : "neg-caught", what);
-  else printf("%s %s\n", pass ? "PASS" : "FAIL", what);
+  if (!cond) g_fails++;
+  printf("%s %s\n", cond ? "PASS" : "FAIL", what);
 }
 static int eq(const char *a, const char *b) { return a[0] && b[0] && strcmp(a, b) == 0; }
 
@@ -287,9 +275,7 @@ static void remove_tree(void) {
   rmdir(g_root);
 }
 static int run_suite(void) {
-  char tmpl[PATH_MAX];
-  const char *td = getenv("TMPDIR");
-  snprintf(tmpl, sizeof tmpl, "%s/pso_msl_key.XXXXXX", td && *td ? td : "/tmp");
+  char tmpl[] = XN_TEST_TMP "/pso_msl_key.XXXXXX";
   if (!mkdtemp(tmpl)) { perror("mkdtemp"); return 2; }
   snprintf(g_root, sizeof g_root, "%s", tmpl);
   char p[PATH_MAX + 32];
@@ -371,14 +357,6 @@ static int run_suite(void) {
   expect(cacheKeyOf(0u, &none, &ck) == 0, "an archive key needs a library (no key for an empty stage)");
 
   remove_tree();
-  if (g_neg) {
-    if (g_fails == g_checks) {
-      printf("pso_msl_key --neg: ALL %d/%d wrong expectations failed\n", g_fails, g_checks);
-      return 1;
-    }
-    printf("pso_msl_key --neg: only %d/%d wrong expectations failed\n", g_fails, g_checks);
-    return 0;
-  }
   printf("pso_msl_key: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }
@@ -540,11 +518,10 @@ int main(int argc, char **argv) {
   if (argc >= 4 && !strcmp(argv[1], "--corpus")) return run_corpus(argv[2], argv[3]);
   if (argc >= 4 && !strcmp(argv[1], "--corpus-compare")) return run_corpus_compare(argv[2], argv[3]);
   if (argc >= 5 && !strcmp(argv[1], "--metal-det")) return run_metal_det(argv[2], (unsigned)atoi(argv[3]), argv[4]);
-  if (argc >= 2 && strcmp(argv[1], "--neg")) {
-    fprintf(stderr, "usage: %s [--neg] | --corpus DIR OUT | --corpus-compare A B | --metal-det DIR N OUT\n", argv[0]);
+  if (argc >= 2) {
+    fprintf(stderr, "usage: %s | --corpus DIR OUT | --corpus-compare A B | --metal-det DIR N OUT\n", argv[0]);
     return 2;
   }
-  g_neg = argc >= 2;
   if (!realpath(argv[0], g_self)) { perror("realpath"); return 2; }
   return run_suite();
 }

@@ -32,7 +32,7 @@ typedef struct {
 } MscMeshInfo; // IRVersionedMSInfo, reflection version 1.0
 
 enum {
-  MSC_GPU_APPLE9 = 1010,
+  MSC_GPU_APPLE10 = 1010,
   MSC_RS_VER_1_1 = 2,
   MSC_RS_FLAG_CBV_SRV_UAV_HEAP = (1u << 10),
   MSC_RS_FLAG_SAMPLER_HEAP     = (1u << 11),
@@ -190,7 +190,7 @@ int mscCompileDxil(const uint8_t *dxbc, size_t dxbc_len, const MscCompileOpts *o
 
   IRCompiler *comp = g_msc.IRCompilerCreate();
   if (!comp) { if (why) snprintf(why, 160, "msc: IRCompilerCreate failed"); return -3; }
-  g_msc.IRCompilerSetMinimumGPUFamily(comp, o.gpu_family ? (int)o.gpu_family : MSC_GPU_APPLE9);
+  g_msc.IRCompilerSetMinimumGPUFamily(comp, o.gpu_family ? (int)o.gpu_family : MSC_GPU_APPLE10);
   if (o.stage == DX_STAGE_MS || o.stage == DX_STAGE_VS)
     o.compat_flags |= (1u << 4); // IRCompatibilityFlagPositionInvariance
   g_msc.IRCompilerSetCompatibilityFlags(comp, (uint32_t)o.compat_flags);

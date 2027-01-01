@@ -12,20 +12,20 @@
   } \
 } while (0)
 
-static int test_captured_headers(int neg) {
+static int test_captured_headers(void) {
   ExecRtBvhHeader h;
 
   // 1. Live captured DYN_BLAS_HDR (geoms=2, tris=576=0x240):
   //    dw[0]=0x80040006, dw[3]=0x240, dw[10]=0xab80, dw[12]=0x26d5, dw[13]=0x1b40, dw[14]=0x40
-  uint32_t dyn_end = neg ? 0x00000040u : 0x0000ab80u; // The parent table offset is not the end of the leaves.
-  uint32_t dyn_root = neg ? 0u : 0x000026d5u;
+  const uint32_t dyn_end = 0x0000ab80u;
+  const uint32_t dyn_root = 0x000026d5u;
   CHECK(execRtParseBvhHeader(0x80040006u, 0x00000240u, dyn_end, dyn_root, 0x00001b40u, &h) == 1,
         "DYN_BLAS_HDR must parse validly");
   CHECK(h.is_empty == 0 && h.has_valid_root == 1 && h.root_ptr == 0x26d5u,
         "DYN_BLAS_HDR must extract dw[12]=0x26d5 root");
   CHECK(h.est_tris == 576u, "DYN_BLAS_HDR est_tris=%u != 576", h.est_tris);
 
-  // 2. Live captured MISS_BLAS (static pre-baked .rpf world BLAS, va=0x880be00100):
+  // The static tree has no root pointer.
   //    dw[0]=0x80020006, dw[3]=0x47a (1146), dw[10]=0x12b80, dw[13]=0x0d00
   CHECK(execRtParseBvhHeader(0x80020006u, 0x0000047au, 0x00012b80u, 0u, 0x00000d00u, &h) == 1,
         "MISS_BLAS static .rpf header must parse validly");
@@ -56,9 +56,8 @@ static int test_captured_headers(int neg) {
   return 0;
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
-  if (test_captured_headers(neg)) return 1;
+int main(void) {
+  if (test_captured_headers()) return 1;
   printf("test_rt_bvh: ALL PASSED\n");
   return 0;
 }

@@ -2,7 +2,7 @@
 // tests/unit/test_p2_sched.c.
 #ifndef XN_EXEC_P2_SCHED_H
 #define XN_EXEC_P2_SCHED_H
-#include <stdint.h>
+#include "exec_gpu_span.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,14 +18,9 @@ static inline void xn_tl_ring_push(XnTlRing *r, uint64_t ticket, double s, doubl
   if (r->n < XN_P2TL_RING) r->n++;
   if (s > r->max_s) r->max_s = s;
 }
-static inline int xn_tl_iv_cmp(const void *a, const void *b) {
-  const XnTlIv *x = (const XnTlIv *)a, *y = (const XnTlIv *)b;
-  return x->s < y->s ? -1 : x->s > y->s ? 1 : (x->ticket < y->ticket ? -1 : x->ticket > y->ticket);
-}
-// Seconds of [ps, pe] covered by the union of the ring's intervals (overlaps counted once); *t0 / *t1 = the smallest /
-// largest ticket with a positive overlap (0 / 0 when none).
+// Clip to this frame and keep the first and last overlapping tickets.
 static inline double xn_tl_overlap(const XnTlRing *r, double ps, double pe, uint64_t *t0, uint64_t *t1) {
-  XnTlIv c[XN_P2TL_RING];
+  GpuSpan c[XN_P2TL_RING];
   uint32_t m = 0;
   *t0 = 0u; *t1 = 0u;
   if (!(pe > ps)) return 0.0;
@@ -33,18 +28,13 @@ static inline double xn_tl_overlap(const XnTlRing *r, double ps, double pe, uint
     const XnTlIv *v = &r->iv[i];
     const double a = v->s > ps ? v->s : ps, b = v->e < pe ? v->e : pe;
     if (!(b > a)) continue;
-    c[m++] = (XnTlIv){v->ticket, a, b};
+    c[m++] = (GpuSpan){a, b};
     if (!*t0 || v->ticket < *t0) *t0 = v->ticket;
     if (v->ticket > *t1) *t1 = v->ticket;
   }
-  if (m > 1u) qsort(c, m, sizeof *c, xn_tl_iv_cmp);
-  double cov = 0.0, cs = 0.0, ce = 0.0;
-  for (uint32_t i = 0; i < m; i++) {
-    if (i == 0 || c[i].s > ce) { cov += ce - cs; cs = c[i].s; ce = c[i].e; }
-    else if (c[i].e > ce) ce = c[i].e;
-  }
-  if (m) cov += ce - cs;
-  return cov;
+  if (m > 1u) qsort(c, m, sizeof *c, pp_span_cmp);
+  double span;
+  return m ? gpu_span_union(c, m, &span) : 0.0;
 }
 
 // Running sample set: mean over every sample, median over the first XN_P2TL_STAT_CAP.

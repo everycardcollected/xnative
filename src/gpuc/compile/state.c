@@ -100,8 +100,7 @@ void wrMInGuard(C *c, unsigned r, const char *e) {
 }
 int isMask(const C *c, unsigned r) { return c->pass != PASS_REGS && r < R_SCC && c->kind[r] == KIND_M; }
 const char *rdScc(C *c) { use(c, R_SCC); return "scc"; }
-int sccLive(const C *c) { return liveAfter(c, R_SCC); }
-void wrScc(C *c, const char *e) { def(c, R_SCC); if (sccLive(c)) emit(c, "scc = %s;", e); }
+void wrScc(C *c, const char *e) { def(c, R_SCC); if (liveAfter(c, R_SCC)) emit(c, "scc = %s;", e); }
 const char *anyOf(C *c, const char *m) {
   c->anyMask = 1;
   if (c->trackSync) { if (c->askOps) c->askOps[c->now - c->op] |= ASK_ANY; else c->curHasSync = 1; }
@@ -110,13 +109,9 @@ const char *anyOf(C *c, const char *m) {
   if (c->wave64 && c->p->stage != GPU_COMPUTE && c->p->stage != GPU_MESH) { c->crossLane = 1; return tmp(c, "any(BALLOT64(%s) != 0u)", m); }
   return tmp(c, "ANY(%s)", m);
 }
-const char *execMask(C *c) { return rdM(c, R_EXEC); }
 
 int srcConst(C *c, unsigned k, uint32_t *v) {
-  static const uint32_t f[9] = {0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000, 0x40000000, 0xc0000000, 0x40800000, 0xc0800000, 0x3e22f983};
-  if (k >= 128 && k <= 192) return *v = k - 128, 1;
-  if (k >= 193 && k <= 208) return *v = 192 - k, 1;
-  if (k >= 240 && k <= 248) return *v = f[k - 240], 1;
+  if (inlineConstant(k, v)) return 1;
   if (k == 255) return *v = c->now->i.literal, 1;
   if (k == R_NULL) return *v = 0, 1;
   return 0;

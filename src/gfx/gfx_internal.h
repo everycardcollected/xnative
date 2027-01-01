@@ -76,9 +76,6 @@ typedef struct GfxSubmit {
 
 typedef struct GfxCell {
   struct GfxCell *next, *all; uint64_t v; ExecFence *fence; uint64_t hi; _Atomic int notifies;
-  // [GUEST_FENCE_POLL] (XNATIVE_GAP_DIAG only): the first GetCompletedValue that saw v < hi, its value, and
-  // how many polls followed before v moved.
-  _Atomic uint64_t poll_ns, poll_v, poll_n;
 } GfxCell;
 
 struct GfxDevice {
@@ -159,12 +156,7 @@ struct GfxDevice {
   uint64_t live_frame, live_spent_ns;
   unsigned live_cold, live_waiting;
   _Atomic uint64_t live_budget_skipped, live_budget_stipple_skipped, live_budget_fallback_skipped, live_budget_wait_ns;
-  // live_budget_ms: -1 = no wait; N only in tests
-  // (N >= 0: cap N ms, min(N, 14) once the frame has > 4 cold variants; 0: never wait). live_class_vodka:
-  // 1 only in tests (live class = depth-tested, DSV, >= 1 RT, no image store). live_wait_cnt / _ready /
-  // _max_ns: live waits run (cap > 0) / that ended with every variant ready / the longest; live_wait_skipped: batches
-  // whose wait was skipped (cap 0; the compiles stay queued at live priority). live_depthonly_skipped /
-  // live_nodepth_skipped: live draws omitted with no RT (depth-only) / no depth test (what live_class_vodka drops).
+  // Only tests set a wait limit or restrict skipping to depth-tested color draws.
   int live_budget_ms, live_class_vodka;
   // kept_draws (2; only tests set 0 = leave them out, 1 = without shadow maps): a draw into colour without a depth test is never left out while its
   // pipeline is still being built; submission waits. Such passes paint pictures that are kept (ground tiles, atlases): one
@@ -600,7 +592,7 @@ void gfxLock(GfxDevice *);
 void gfxUnlock(GfxDevice *);
 
 // gfx_desc.c
-HRESULT gfxCreateDescHeap(GfxDevice *, const D3D12_DESCRIPTOR_HEAP_DESC *, REFIID, void **);
+HRESULT gfxCreateDescHeap(void *, const D3D12_DESCRIPTOR_HEAP_DESC *, REFIID, void **);
 GfxDHeap *gfxHeapAt(GfxDevice *, uint64_t ptr, uint32_t *index);
 GfxSlot *gfxSlotAt(GfxDevice *, uint64_t ptr, GfxDHeap **heap, uint32_t *index);
 uint32_t gfxStride(uint32_t heap_type);

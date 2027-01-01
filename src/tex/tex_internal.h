@@ -18,6 +18,5 @@ TexBits texBits(uint32_t title_format);
 // Every conversion that touches bytes [lo, hi) of the layout. level, slice, param and the range are filled in; put it somewhere.
 typedef void (*TexPut)(void *ctx, TexJob *);
 void texJobs(const TexAll *, uint64_t va, uint64_t lo, uint64_t hi, int to_title, TexPut, void *ctx);
-uint32_t texEndedEmit(Tex *t, uint64_t ticket, void (*emit)(void *ctx, const GpuConvertJob *jobs, uint32_t n), void *ctx);
 
 #endif

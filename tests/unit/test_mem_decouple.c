@@ -237,7 +237,7 @@ static void test_bulk_split_reclaim_and_unmap(void) {
   Mem *m = memDecoupleTestCreate(64u, 256u);
   CHECK(m != NULL && memDecoupleEnabled(m) == 1, "decouple test Mem created");
 
-  // A large impl_Commit / VirtualAlloc(MEM_GRAPHICS) (1152 pages = 72 MiB) must stay on 64 MiB (1024p) slabs, which is EXT_DEFAULT, so that linear
+  // A large memCommit / VirtualAlloc(MEM_GRAPHICS) (1152 pages = 72 MiB) must stay on 64 MiB (1024p) slabs, which is EXT_DEFAULT, so that linear
   // readback textures never cross an extent (MEM_LIN_REJ_CROSS_EXTENT); the remaining 128p go into an 8 MiB slab.
   CHECK(memDecoupleTestCommitFresh(m, 0u, 1152u) == 1, "bulk 72 MiB commit");
   int first_64mb = 1, rem_8mb = 1;
@@ -247,11 +247,11 @@ static void test_bulk_split_reclaim_and_unmap(void) {
   for (uint32_t p = 1024u; p < 1152u; p++) {
     if (memDecoupleTestPageSlabCap(m, p) != 128u) { rem_8mb = 0; break; }
   }
-  CHECK(first_64mb && rem_8mb, "72 MiB impl_Commit -> 64 MiB (1024p) + 8 MiB (128p) slabs");
+  CHECK(first_64mb && rem_8mb, "72 MiB memCommit -> 64 MiB (1024p) + 8 MiB (128p) slabs");
   MemPageCensus pc = {0};
   memPageCensus(m, &pc);
   CHECK(pc.gpu_slabs_live == 2u && pc.gpu_slab_bytes == 1152ull * MEM_PAGE,
-        "72 MiB impl_Commit -> 2 live slabs (got %llu, %llu bytes)",
+        "72 MiB memCommit -> 2 live slabs (got %llu, %llu bytes)",
         (unsigned long long)pc.gpu_slabs_live, (unsigned long long)pc.gpu_slab_bytes);
 
   // A contiguous XMemMapPhysicalPages map of more than 16 MiB (512 pages = 32 MiB, promotePagesLocked) must be split into 8 slabs of 4 MiB (64p), so
@@ -428,7 +428,7 @@ static void test_cpm_ro_demote_subcounters_and_hw_gate(void) {
   memDecoupleTestDestroy(m);
 }
 
-// Test 7: 1 MiB (16-page) default streaming slabs, neighbor-live reclamation, & 64 MiB impl_Commit
+// Test 7: 1 MiB (16-page) default streaming slabs, neighbor-live reclamation, & 64 MiB memCommit
 static void test_1mib_default_slabs_and_reclamation(void) {
   // 1. Chunk-length policy for 1 MiB (16p) default + 16 MiB (256p) contig_max.
   CHECK(memSlabChunkLen(0u, 256u, 1024u, 1) == 16u, "default_pages=0 falls back to 16p (1 MiB)");
@@ -448,12 +448,12 @@ static void test_1mib_default_slabs_and_reclamation(void) {
   CHECK(pc.slab_default_mib == 1u && pc.slab_contig_max_mib == 16u,
         "census reports def=1MiB cmax=16MiB (got %u/%u)", pc.slab_default_mib, pc.slab_contig_max_mib);
 
-  // 3. impl_Commit / VirtualAlloc(MEM_GRAPHICS) (72 MiB = 1152p) must remain on 64 MiB + 8 MiB slabs (0 cross-extent).
-  CHECK(memDecoupleTestCommitFresh(m, 0u, 1152u) == 1, "72 MiB impl_Commit under 1 MiB default");
+  // 3. memCommit / VirtualAlloc(MEM_GRAPHICS) (72 MiB = 1152p) must remain on 64 MiB + 8 MiB slabs (0 cross-extent).
+  CHECK(memDecoupleTestCommitFresh(m, 0u, 1152u) == 1, "72 MiB memCommit under 1 MiB default");
   int c_64 = 1, c_8 = 1;
   for (uint32_t p = 0u; p < 1024u; p++) if (memDecoupleTestPageSlabCap(m, p) != 1024u) { c_64 = 0; break; }
   for (uint32_t p = 1024u; p < 1152u; p++) if (memDecoupleTestPageSlabCap(m, p) != 128u) { c_8 = 0; break; }
-  CHECK(c_64 && c_8, "impl_Commit keeps 64 MiB (1024p) + 8 MiB (128p) slabs");
+  CHECK(c_64 && c_8, "memCommit keeps 64 MiB (1024p) + 8 MiB (128p) slabs");
 
   // 4. Promote 32 scattered/streaming pages -> 2 x 1 MiB (16p) slabs.
   uint32_t stream32[32];
@@ -463,7 +463,7 @@ static void test_1mib_default_slabs_and_reclamation(void) {
   for (uint32_t i = 0u; i < 32u; i++) if (memDecoupleTestPageSlabCap(m, stream32[i]) != 16u) { all_1mb = 0; break; }
   CHECK(all_1mb, "all 32 streaming pages live in 1 MiB (16p) slabs");
   memPageCensus(m, &pc);
-  CHECK(pc.gpu_slabs_live == 4u, "2 impl_Commit + 2 x 1 MiB streaming slabs = 4 live (got %llu)",
+  CHECK(pc.gpu_slabs_live == 4u, "2 memCommit + 2 x 1 MiB streaming slabs = 4 live (got %llu)",
         (unsigned long long)pc.gpu_slabs_live);
 
   // 5. Only the first 16 read-only pages (slab A) move while the next 16 (slab B) stay: must give back the 1 MiB slab A and keep slab B.

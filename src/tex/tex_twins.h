@@ -24,7 +24,7 @@ uint32_t xn_coh_twin_infos(const struct XnRa *ra, XnCohTwinInfo *out, uint32_t c
 // Snapshot of every live twin of `tex` (a Tex *). Returns the count and a malloc'd array in *out
 // (caller frees with free()); returns 0 with *out = NULL when there are none or on allocation failure.
 uint32_t texCaptureTwins(void *tex, XnCohTwinInfo **out);
-// The snapshot of TexId `tid`'s live twin (the read-through port's XnRtTwinSrc). 1, or 0 (none).
+// Return the current twin for this texture ID if it exists.
 int xn_coh_twin_info(const struct XnRa *ra, uint32_t tid, XnCohTwinInfo *out);
 // The snapshot of the twin whose exec handle is `handle` (TexId `tid` is only the fast
 // path; a removed storage not yet told gone too), *flags (may be NULL): TEX_HS_* (tex.h). 1, or 0 (TEX_HS_GONE).

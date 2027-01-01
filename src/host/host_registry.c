@@ -2,7 +2,7 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include "host_int.h"
-struct HostRegistry { HostRt *rt; HostThunkEntry *e; uint32_t n, cap, census, mask; uint32_t *exact, *family; char (*low)[96]; const char **fam; };
+struct HostRegistry { HostThunkEntry *e; uint32_t n, cap, census, mask; uint32_t *exact, *family; char (*low)[96]; const char **fam; };
 
 // The API sets that ntdll/kernelbase/combase implement are one family: api-ms-win-core-synch-l1-1-0.dll and KERNEL32.dll are the same code.
 const char *hostFamily(const char *dll, char low[96]) {
@@ -51,8 +51,7 @@ static const char *dllOf(const char *fam) {
   return !strcmp(fam, "ucrt") ? "ucrtbase.dll" : !strcmp(fam, "kernel32") ? "KERNEL32.dll" : !strcmp(fam, "vcruntime") ? "VCRUNTIME140.dll" :
          !strcmp(fam, "msvcp") ? "MSVCP140.dll" : !strcmp(fam, "user32") ? "USER32.dll" : fam;
 }
-static void apply(HostRegistry *g, HostThunkEntry *e, const HostDef *d, int assume) {
-  (void)g;
+static void apply(HostThunkEntry *e, const HostDef *d, int assume) {
   e->flags |= d->flags;
   if (d->milestone) e->milestone = d->milestone;
   const int hook = !!(d->flags & HOST_F_HOOK), gated = (d->flags & HOST_F_ASSUMED_ABI) && !assume;
@@ -63,7 +62,7 @@ static HostRegistry *build(HostRt *rt) {
   HostRegistry *g = calloc(1, sizeof *g);
   uint32_t defs = 0;
   for (size_t t = 0; t < sizeof tables / sizeof *tables; t++) for (const HostDef *d = tables[t]; d->dll; d++) defs++;
-  g->rt = rt; g->cap = host_census_n + defs + 16;
+  g->cap = host_census_n + defs + 16;
   for (g->mask = 1; g->mask < 2 * g->cap; g->mask *= 2) {}
   g->e = calloc(g->cap, sizeof *g->e); g->low = calloc(g->cap, sizeof *g->low); g->fam = calloc(g->cap, sizeof *g->fam);
   g->exact = calloc(g->mask, 4); g->family = calloc(g->mask, 4); g->mask--;
@@ -75,11 +74,11 @@ static HostRegistry *build(HostRt *rt) {
     for (const HostDef *d = tables[t]; d->dll; d++) {
       int hit = 0;
       for (uint32_t i = 0; i < g->census; i++)
-        if (g->e[i].name && !strcmp(g->fam[i], d->dll) && !strcmp(g->e[i].name, d->name)) { apply(g, &g->e[i], d, rt->o.assume_abi); hit = 1; }
+        if (g->e[i].name && !strcmp(g->fam[i], d->dll) && !strcmp(g->e[i].name, d->name)) { apply(&g->e[i], d, rt->o.assume_abi); hit = 1; }
       if (!hit) {
         HostThunkEntry *e = add(g, dllOf(d->dll), d->name, 0, HOST_F_INTERNAL);
         if (!e) { fprintf(stderr, "host_rt: %s!%s is defined twice\n", d->dll, d->name); abort(); }
-        apply(g, e, d, rt->o.assume_abi);
+        apply(e, d, rt->o.assume_abi);
       }
     }
   return g;
@@ -119,7 +118,6 @@ const HostThunkEntry *hostCallEntry(const HostCall *c) { return c->e; }
 HostRegs *hostCallRegs(HostCall *c) { return c->r; }
 
 // Calls
-static _Atomic uint64_t generation;
 HostOutcome hostInvokeEntrySyncErr(HostRt *rt, const HostThunkEntry *e, HostRegs *r, uint32_t *io_last_error, int *err_changed) {
   if (!e) return HOST_NO_THUNK;
   HostThread *t = hostSelf(rt);
@@ -238,7 +236,6 @@ HostRt *hostCreate(const HostOptions *o, OsErr *why) {
   if (!rt->o.command_line) rt->o.command_line = "game";
   if (!rt->o.cpu_features) // PF_*: CMPXCHG8B MMX SSE RDTSC SSE2 SSE3 CMPXCHG16B XSAVE FASTFAIL SSSE3 SSE4.1 SSE4.2 AVX AVX2
     rt->o.cpu_features = 1ull << 2 | 1ull << 3 | 1ull << 6 | 1ull << 8 | 1ull << 10 | 1ull << 13 | 1ull << 14 | 1ull << 17 | 1ull << 23 | 31ull << 36;
-  atomic_fetch_add(&generation, 1);
   pthread_mutex_init(&rt->mu, NULL); pthread_mutex_init(&rt->heap_mu, NULL); pthread_mutex_init(&rt->region_mu, NULL);
   pthread_key_create(&rt->key, threadGone);
   rt->data_bytes = 4 * OS_MEM_PAGE;

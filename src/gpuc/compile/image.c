@@ -36,7 +36,7 @@ static const char *rowOf(C *c, unsigned r, unsigned sampler, int needCls, int *o
       }
     }
   }
-  const char *w = words(c, r, n), *e = execMask(c);
+  const char *w = words(c, r, n), *e = rdM(c, R_EXEC);
   for (k = 0; k < n; k++) if (c->version[r + k] > v) v = c->version[r + k]; // the latest write among them
   for (k = 0; k < c->nrow; k++) {
     if (c->row[k].reg == r && c->row[k].sampler == sampler && c->row[k].version == v) {
@@ -68,8 +68,8 @@ static const char *rowOf(C *c, unsigned r, unsigned sampler, int needCls, int *o
   c->row[slot].reg = r, c->row[slot].sampler = sampler, c->row[slot].version = v, c->row[slot].label = (int)slot, c->row[slot].uniform = (uint8_t)unif, c->row[slot].hasCls = (uint8_t)(!sampler && needCls);
   if (!sampler && needCls) c->usesKrMask |= 1ull << slot;
   if (outUnif) *outUnif = unif;
-  // Recompute hoist eligibility AFTER words()/execMask() (which may have closed the guard/island)
-  // and NEVER hoist shared overflow slots (62/63), which would overwrite earlier uses inside the guard.
+  // Reading the execution mask or the operands may have closed the guard, so check again before moving the load.
+  // Moving a load into shared slots 62 or 63 would overwrite earlier values inside the guard.
   int can_hoist = (c->pass == PASS_TEXT) && (slot != ov) && (c->dual ? c->inIsland : c->guarded);
   if (can_hoist) {
     for (unsigned j = 0; j < n; j++) {
@@ -190,11 +190,8 @@ static int point(C *c, const M *m, const char *n) {
   if (m->dim == 3) refuse(c, "a cube");
   c->shared = 1, c->sharedStore = 1, c->fencePending |= 4 | atomicPends(c, &c->now->i);
   if (k != 10 && m->dmask == 3u) {
-    // R86-20b-1 / R86-69 (Neon #4 Bug 3A): a non-CAS dmask-3 atomic is a 64-bit image atomic, {lo = v, hi = v+1},
-    // compared high-dword first. Metal has only void ulong atomic_max/min on texture2d<ulong, access::read_write>.
-    // For glc=1 returning ops, mirror gpuc2's read-then-atomic_max/min lowering when XNATIVE_ATOM64_GLC_APPROX != "0".
-    const char *a64_env = getenv("XNATIVE_ATOM64_GLC_APPROX");
-    const int a64_approx = !(a64_env && a64_env[0] == '0' && a64_env[1] == 0);
+    // A 64-bit texture atomic with a return value needs a separate read because Metal's min and max operations return void.
+    const int a64_approx = atom64GlcApprox();
     if (c->pass == PASS_TEXT && F_(13, 1) && !a64_approx) refuse(c, "img atomic64 return");
     if (c->pass == PASS_TEXT && (m->dim != 1 || (k != 4 && k != 6))) refuse(c, "img atomic64 %s dim %u", n + 13, m->dim);
     c->r.atomic64 = 1u;
@@ -460,9 +457,9 @@ int lowerImage(C *c) {
     const char *ox = fl(c, &m, b + 1), *oy = fl(c, &m, b + 2), *oz = fl(c, &m, b + 3);
     const char *dx = fl(c, &m, b + 4), *dy = fl(c, &m, b + 5), *dz = fl(c, &m, b + 6);
     const char *ix = fl(c, &m, b + 7), *iy = fl(c, &m, b + 8), *iz = fl(c, &m, b + 9);
-    // MC2-RAWPAGES (mode 1): the node g_bvh_intersect reads, 128 bytes at base + (ptr & ~7) << 3 (types 0..5)
+    // Mark the 128 bytes read for the traversal node.
     rpMark(c, 1, tmp(c, "(%s & 7ul) < 6ul", np), tmp(c, "(%s + ((%s & ~7ul) << 3))", base_e, np), "128u", 'r');
-    rxBvh(c, tmp(c, "(%s & 7ul) < 6ul", np), tmp(c, "(%s + ((%s & ~7ul) << 3))", base_e, np), "128u");  // MC2-RT-GPU: check only
+    rxBvh(c, tmp(c, "(%s & 7ul) < 6ul", np), tmp(c, "(%s + ((%s & ~7ul) << 3))", base_e, np), "128u");
     emitLane(c, "uint4 x%d_ = g_bvh_intersect(%s, %s, %s, %s, float3(%s, %s, %s), float3(%s, %s, %s), float3(%s, %s, %s), bvh_win_);",
              m.id, np, base_e, sort_e, tmax, ox, oy, oz, dx, dy, dz, ix, iy, iz);
     result(c, &m, "uint4", 1, "0u", 0);

@@ -268,7 +268,7 @@ int xnRedstoneEncode(void *handle, const XnRedstoneFrame *f) {
   const Move m = {.in = {(uint32_t)depth.width, (uint32_t)depth.height}, .out = {r->w, r->h}, .small = {r->sw, r->sh}, .reversed = f->depth_reversed != 0,
                   .mv_scale = {f->mv_x / (float)motion.width, f->mv_y / (float)motion.height}, .amount = 1, .sign = 1};
   p->move[0] = p->move[1] = p->move[2] = p->move[3] = m;
-  p->move[1].amount = 1; p->move[2].amount = .5f; p->move[2].sign = -1; p->move[3].amount = .5f;
+  p->move[2].amount = .5f; p->move[2].sign = -1; p->move[3].amount = .5f;
   p->fwd = fw;
   r->n++; r->have = 1;
 

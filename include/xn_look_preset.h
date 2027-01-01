@@ -28,7 +28,7 @@ enum {
   "\x56\x57\x48\x83\xec\x28\x48\x89\xd6\x48\x89\xcf\xe8\x4f\x41\x4c\xff\x83\xf8\x02\xb8\xbe\xba\xef\xbe\xba\xef\xbe\xad\xde\x48\x89\xf9\x49\x89\xf0" \
   "\x0f\x44\xd0\x89\x96\xf0\x06\x00\x00\x48\x83\xc4\x28\x5f\x5e\xe9\xf8\x98\x21\xfc"
 
-// The title's memory by RVA; write must reach code pages. Both return false on failure. (The same shape as XnXbsIo and the title patches' XnTpIo.)
+// Both callbacks use addresses relative to the image base and return false on failure.
 typedef struct {
   void *ctx;
   bool (*read)(void *ctx, uint32_t rva, void *dst, uint32_t n);

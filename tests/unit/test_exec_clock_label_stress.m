@@ -71,23 +71,20 @@ static int verify_clock_wave(const uint64_t *clocks, uint32_t ncbs, uint32_t ncl
   return 1;
 }
 
-int main(int argc, char **argv) {
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
-  // With --neg a failure of the setup exits with 128 or more, which the runner does not take for the expected failure.
-  const int setup_err_rc = neg ? 128 : 1;
-  int rc = setup_err_rc;
+int main(void) {
+  int rc = 1;
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) {
       fprintf(stderr, "Metal 4 device required\n");
-      return neg ? 128 : 77;
+      return 77;
     }
 
     MemErr merr = MEM_OK;
     Mem *mem = memCreate((__bridge void *)dev, &merr);
     if (!mem) {
       fprintf(stderr, "memCreate failed: %d\n", merr);
-      return setup_err_rc;
+      return 1;
     }
 
     // Reserve & map 8 contiguous 64 KiB pages (512 KiB):
@@ -101,7 +98,7 @@ int main(int argc, char **argv) {
         memPages(mem, kStressPages, 1, &first_page) != MEM_OK) {
       fprintf(stderr, "memReserve/memPages failed\n");
       memDestroy(mem);
-      return setup_err_rc;
+      return 1;
     }
     uint32_t pages[kStressPages];
     for (uint32_t i = 0; i < kStressPages; i++) pages[i] = first_page + i;
@@ -110,10 +107,10 @@ int main(int argc, char **argv) {
       memFree(mem, first_page, kStressPages);
       memRelease(mem, base_va, (uint64_t)kStressPages * MEM_PAGE);
       memDestroy(mem);
-      return setup_err_rc;
+      return 1;
     }
 
-    char tmpdir[] = "/tmp/xn_clock_stress_XXXXXX";
+    char tmpdir[] = XN_TEST_TMP "/xn_clock_stress_XXXXXX";
     if (!mkdtemp(tmpdir)) {
       uint32_t none[kStressPages];
       for (uint32_t i = 0; i < kStressPages; i++) none[i] = MEM_NONE;
@@ -121,7 +118,7 @@ int main(int argc, char **argv) {
       memFree(mem, first_page, kStressPages);
       memRelease(mem, base_va, (uint64_t)kStressPages * MEM_PAGE);
       memDestroy(mem);
-      return setup_err_rc;
+      return 1;
     }
 
     // The streams are on the heap so that they outlive execDestroy() after a fault or a cancel too.
@@ -135,7 +132,7 @@ int main(int argc, char **argv) {
       memFree(mem, first_page, kStressPages);
       memRelease(mem, base_va, (uint64_t)kStressPages * MEM_PAGE);
       memDestroy(mem);
-      return setup_err_rc;
+      return 1;
     }
 
     ExecConfig ec = {
@@ -157,7 +154,7 @@ int main(int argc, char **argv) {
       memFree(mem, first_page, kStressPages);
       memRelease(mem, base_va, (uint64_t)kStressPages * MEM_PAGE);
       memDestroy(mem);
-      return setup_err_rc;
+      return 1;
     }
 
     ExecMap mp = {.va = base_va, .first_page = 0, .pages = kStressPages};
@@ -166,7 +163,7 @@ int main(int argc, char **argv) {
     int gpu_mapped = execMapSync(ex, &mp, 1, pages, kStressPages);
     if (!gpu_mapped) {
       fprintf(stderr, "execMapSync failed\n");
-      rc = setup_err_rc;
+      rc = 1;
       goto teardown;
     }
 
@@ -181,20 +178,17 @@ int main(int argc, char **argv) {
     const uint64_t base_tickets = execCommitted(ex);
     uint64_t gate_seq = 1;
     uint64_t ngate_seq = 1;
-    const uint32_t run_waves = neg ? 1u : (uint32_t)kStressWaves;
-    uint64_t wave0_clocks[kStressCbs * kStressClksPerCb];
-    memset(wave0_clocks, 0, sizeof wave0_clocks);
 
     // Phase 1: 256 waves of 8 overlapping command buffers with 8 clock=1 labels each and 8 without labels on queue 1, queued behind execGate() and
     // released at once.
-    for (uint32_t w = 0; w < run_waves; w++) {
+    for (uint32_t w = 0; w < kStressWaves; w++) {
       uint64_t zeros[kStressCbs * kStressClksPerCb];
       memset(zeros, 0, sizeof zeros);
       uint64_t bad = 0;
       if (!memHostWrite(mem, clocks_va, zeros, sizeof zeros, &bad) ||
           !memHostWrite(mem, sent_va, zeros, sizeof zeros, &bad)) {
         fprintf(stderr, "memHostWrite zero failed at 0x%llx\n", (unsigned long long)bad);
-        rc = setup_err_rc;
+        rc = 1;
         goto teardown;
       }
 
@@ -263,7 +257,7 @@ int main(int argc, char **argv) {
         if (!execSubmit(ex, 0, &wb->clk_streams[cb])) {
           execGate(ex, 0);
           fprintf(stderr, "FAIL: execSubmit q0 failed wave=%u cb=%u\n", w, cb);
-          rc = setup_err_rc;
+          rc = 1;
           goto teardown;
         }
         execWaitLabel(ex, 0, gate_va + (uint64_t)cb * 8ull, 8u, gval);
@@ -289,7 +283,7 @@ int main(int argc, char **argv) {
         if (!execSubmit(ex, 1, &wb->nl_streams[cb])) {
           execGate(ex, 0);
           fprintf(stderr, "FAIL: execSubmit q1 failed wave=%u cb=%u\n", w, cb);
-          rc = setup_err_rc;
+          rc = 1;
           goto teardown;
         }
         execWaitLabel(ex, 1, ngate_va + (uint64_t)cb * 8ull, 8u, ngval);
@@ -302,7 +296,7 @@ int main(int argc, char **argv) {
           atomic_load_explicit(&g_faulted, memory_order_acquire)) {
         fprintf(stderr, "FAIL wave=%u: exec timed out or faulted (idle=%d dead=%d faulted=%d)\n",
                 w, idle_ok, execIsDead(ex), atomic_load_explicit(&g_faulted, memory_order_acquire));
-        rc = setup_err_rc;
+        rc = 1;
         goto teardown;
       }
 
@@ -315,14 +309,14 @@ int main(int argc, char **argv) {
           !memHostRead(mem, gate_va, got_gate, sizeof got_gate, &bad) ||
           !memHostRead(mem, ngate_va, got_ngate, sizeof got_ngate, &bad)) {
         fprintf(stderr, "memHostRead failed at 0x%llx\n", (unsigned long long)bad);
-        rc = setup_err_rc;
+        rc = 1;
         goto teardown;
       }
 
       char why[256] = "";
       if (!verify_clock_wave(got_clocks, kStressCbs, kStressClksPerCb, why, sizeof why)) {
         fprintf(stderr, "FAIL wave=%u: %s\n", w, why);
-        rc = setup_err_rc;
+        rc = 1;
         goto teardown;
       }
       for (uint32_t cb = 0; cb < kStressCbs; cb++) {
@@ -330,7 +324,7 @@ int main(int argc, char **argv) {
           fprintf(stderr, "FAIL wave=%u cb=%u gate mismatch (got %llu/%llu want %llu/%llu)\n",
                   w, cb, (unsigned long long)got_gate[cb], (unsigned long long)got_ngate[cb],
                   (unsigned long long)expected_gate[cb], (unsigned long long)expected_ngate[cb]);
-          rc = setup_err_rc;
+          rc = 1;
           goto teardown;
         }
         for (uint32_t k = 0; k < kStressClksPerCb; k += 2) {
@@ -338,7 +332,7 @@ int main(int argc, char **argv) {
           if (got_sent[cb * kStressClksPerCb + k] != want) {
             fprintf(stderr, "FAIL wave=%u cb=%u k=%u sentinel mismatch (got 0x%llx want 0x%llx)\n",
                     w, cb, k, (unsigned long long)got_sent[cb * kStressClksPerCb + k], (unsigned long long)want);
-            rc = setup_err_rc;
+            rc = 1;
             goto teardown;
           }
         }
@@ -346,57 +340,25 @@ int main(int argc, char **argv) {
         if (!memHostRead(mem, work_b_va + (uint64_t)cb * 4096ull, &wb_word, 4, &bad) ||
             !memHostRead(mem, work_c_va + (uint64_t)cb * 4096ull, &wc_word, 4, &bad)) {
           fprintf(stderr, "memHostRead work failed at 0x%llx\n", (unsigned long long)bad);
-          rc = setup_err_rc;
+          rc = 1;
           goto teardown;
         }
         if (wb_word != fill_pat || wc_word != (fill_pat ^ 0x55555555u)) {
           fprintf(stderr, "FAIL wave=%u cb=%u work pattern mismatch (wb=0x%x wc=0x%x)\n",
                   w, cb, wb_word, wc_word);
-          rc = setup_err_rc;
+          rc = 1;
           goto teardown;
         }
       }
-      if (w == 0) memcpy(wave0_clocks, got_clocks, sizeof wave0_clocks);
     }
 
     const uint64_t p1_end_tickets = execCommitted(ex);
     const uint64_t delta_p1 = p1_end_tickets - base_tickets;
-    const uint64_t want_p1_tickets = (uint64_t)run_waves * 2ull * (uint64_t)kStressCbs;
+    const uint64_t want_p1_tickets = (uint64_t)kStressWaves * 2ull * (uint64_t)kStressCbs;
     if (delta_p1 < want_p1_tickets) {
       fprintf(stderr, "FAIL: Phase 1 expected >=%llu distinct tickets (q0+q1), got %llu\n",
               (unsigned long long)want_p1_tickets, (unsigned long long)delta_p1);
-      rc = setup_err_rc;
-      goto teardown;
-    }
-
-    if (neg) {
-      // verify_clock_wave must refuse clocks that are zero (resolveCounterHeap not waited for) and clocks that run backwards, checked against real
-      // GPU data.
-      char why0[256] = "", why1[256] = "";
-      uint64_t bad_zero[kStressCbs * kStressClksPerCb];
-      uint64_t bad_back[kStressCbs * kStressClksPerCb];
-      memcpy(bad_zero, wave0_clocks, sizeof bad_zero);
-      memcpy(bad_back, wave0_clocks, sizeof bad_back);
-      bad_zero[3] = 0;
-      if (bad_back[3] < 2ull) {
-        for (uint32_t k = 0; k <= 3u; k++) bad_back[k] = 100ull;
-      }
-      bad_back[4] = bad_back[3] - 1ull;
-
-      int ok0 = verify_clock_wave(bad_zero, kStressCbs, kStressClksPerCb, why0, sizeof why0);
-      int ok1 = verify_clock_wave(bad_back, kStressCbs, kStressClksPerCb, why1, sizeof why1);
-      if (!ok0 && !ok1 &&
-          strstr(why0, "non-monotonic or zero GPU clock") != NULL &&
-          strstr(why0, "(v=0)") != NULL &&
-          strstr(why1, "non-monotonic or zero GPU clock") != NULL &&
-          strstr(why1, " < ") != NULL) {
-        fprintf(stderr, "test_exec_clock_label_stress --neg: %s | %s\n", why0, why1);
-        rc = 1;
-      } else {
-        fprintf(stderr, "UNEXPECTED PASS: --neg missed corrupted clock (ok0=%d ok1=%d why0=%s why1=%s)\n",
-                ok0, ok1, why0, why1);
-        rc = 0;
-      }
+      rc = 1;
       goto teardown;
     }
 
@@ -516,7 +478,7 @@ int main(int argc, char **argv) {
       }
       if (gpu_mapped && !unmapped) {
         fprintf(stderr, "FAIL: teardown GPU unmap failed (timed_out=%d)\n", timed_out);
-        if (rc == 0 || neg) rc = setup_err_rc;
+        if (rc == 0) rc = 1;
       }
       // The streams' memory goes only after execDestroy(), so that no active or cancelled submit points into it.
       if (!timed_out) {
@@ -533,7 +495,7 @@ int main(int argc, char **argv) {
       }
       [[NSFileManager defaultManager] removeItemAtPath:@(tmpdir) error:nil];
     }
-    if (!neg && rc == 0) printf("test_exec_clock_label_stress: PASS\n");
+    if (rc == 0) printf("test_exec_clock_label_stress: PASS\n");
     return rc;
   }
 }

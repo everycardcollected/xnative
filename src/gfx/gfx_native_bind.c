@@ -57,7 +57,6 @@ static NbSpecJob       g_spec_q[NB_SPEC_Q_CAP];
 static uint32_t        g_spec_head = 0u;
 static uint32_t        g_spec_tail = 0u;
 static int             g_spec_started = 0;
-static int             g_spec_stop = 0;
 static pthread_t       g_spec_thr;
 static GfxDevice      *g_spec_cur_dev = NULL;
 
@@ -125,12 +124,8 @@ static void *nbSpecWorker(void *arg) {
   gfxPsoCompileScope(GFX_PRIO_SPEC, NULL);   // optional specializations never delay a demand translation
   for (;;) {
     pthread_mutex_lock(&g_nb_mu);
-    while (!g_spec_stop && g_spec_head == g_spec_tail) {
+    while (g_spec_head == g_spec_tail) {
       pthread_cond_wait(&g_nb_cv, &g_nb_mu);
-    }
-    if (g_spec_stop && g_spec_head == g_spec_tail) {
-      pthread_mutex_unlock(&g_nb_mu);
-      break;
     }
     NbSpecJob job = g_spec_q[g_spec_head++ % NB_SPEC_Q_CAP];
     g_spec_cur_dev = job.dev;
@@ -159,7 +154,6 @@ static void *nbSpecWorker(void *arg) {
     pthread_cond_broadcast(&g_nb_cv);
     pthread_mutex_unlock(&g_nb_mu);
   }
-  return NULL;
 }
 
 // The registry is a weak reference. Unregister runs from the destructor
@@ -272,7 +266,7 @@ static void nbSpecReqCb(void *ud, ExecHandle bound_pipe, const void *proof_pair,
     GfxPso *p = NULL;
     int want_rect = 0;
     pthread_mutex_lock(&g_nb_mu);
-    if (!g_spec_stop && !atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
+    if (!atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
       NbRegEntry *e = regFindLocked(bound_pipe);
       if (e && e->dev == d && e->pso && !e->pso->dropped && nbTryPin(e->pso)) {
         p = e->pso;
@@ -297,7 +291,7 @@ static void nbSpecReqCb(void *ud, ExecHandle bound_pipe, const void *proof_pair,
   }
   const int replace = (stage_mask & NB_SPEC_F_ASYNC_REPLACE) != 0u;
   pthread_mutex_lock(&g_nb_mu);
-  if (g_spec_stop || atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
+  if (atomic_load_explicit(&d->pso_quiesced, memory_order_acquire)) {
     pthread_mutex_unlock(&g_nb_mu);
     return;
   }
@@ -401,19 +395,20 @@ uint32_t gfxNbPinPsos(GfxDevice *d, GfxPso ***out) {
 void gfxNbUnregisterPso(GfxDevice *d, GfxPso *p) {
   if (!p) return;
   ExecHandle rel[12];
-  uint32_t nrel = 0u;
-  pthread_mutex_lock(&g_nb_mu);
-  for (uint32_t i = 0; i < g_reg_len; i++) {
-    if (g_reg[i].in_use && g_reg[i].pso == p) {
-      if (g_reg[i].fallback_pipe && nrel < 12u) rel[nrel++] = g_reg[i].fallback_pipe;
-      if (g_reg[i].spec_pipe && nrel < 12u) rel[nrel++] = g_reg[i].spec_pipe;
-      if (g_reg[i].text_pipe && nrel < 12u) rel[nrel++] = g_reg[i].text_pipe;
+  for (uint32_t i = 0, nrel; ; ) {   // twelve at a time: the lock is not held while they are released
+    nrel = 0u;
+    pthread_mutex_lock(&g_nb_mu);
+    for (; i < g_reg_len && nrel + 3u <= 12u; i++) {
+      if (!g_reg[i].in_use || g_reg[i].pso != p) continue;
+      if (g_reg[i].fallback_pipe) rel[nrel++] = g_reg[i].fallback_pipe;
+      if (g_reg[i].spec_pipe) rel[nrel++] = g_reg[i].spec_pipe;
+      if (g_reg[i].text_pipe) rel[nrel++] = g_reg[i].text_pipe;
       g_reg[i].in_use = 0;
     }
-  }
-  pthread_mutex_unlock(&g_nb_mu);
-  if (d && d->exec) {
-    for (uint32_t i = 0; i < nrel; i++) execReleaseAfterQueued(d->exec, rel[i]);
+    const int more = i < g_reg_len;
+    pthread_mutex_unlock(&g_nb_mu);
+    for (uint32_t k = 0; d && d->exec && k < nrel; k++) execReleaseAfterQueued(d->exec, rel[k]);
+    if (!more) break;
   }
 }
 

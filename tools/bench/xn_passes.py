@@ -194,7 +194,7 @@ def lineup(a, b, na, nb, top):
 
 
 def gfx_hash(data):
-    """gfxHash of src/gfx/gfx_device.c: our name for a guest shader."""
+    """Use the same shader hash as the renderer."""
     h, m, whole = 0xCBF29CE484222325, (1 << 64) - 1, len(data) & ~7
     for i in range(0, whole, 8):
         h = (h ^ int.from_bytes(data[i:i + 8], "little")) * 0x100000001B3 & m

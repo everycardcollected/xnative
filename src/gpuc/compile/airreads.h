@@ -1,6 +1,4 @@
-// A pixel shader that marks a picture writes device memory. Apple's compiler then reads the tables again at every pixel.
-// Cast at each plain read so it can read them once per draw. In 60 alternating runs, 110 ground draws went from 2.921 ms to 2.204.
-// The caller checked the game's instructions. Check the whole library too, including the functions left out of line.
+// Check all functions for writes before treating fixed table reads as constant across the draw.
 #pragma once
 #include "airconst.h"
 

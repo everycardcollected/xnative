@@ -69,6 +69,10 @@ static void bm_encode(__unsafe_unretained ExecMetal *d) {   // before the row: t
   }
   [e barrierAfterEncoderStages:all beforeEncoderStages:all visibilityOptions:VIS];
 }
+static void bm_put(uint32_t kind, uint32_t a, uint32_t b, uint64_t va, uint64_t bytes, const void *data) {
+  const uint32_t h[4] = {kind, a, b, (uint32_t)bytes};
+  fwrite(h, 1, sizeof h, g_bm.f); fwrite(&va, 1, 8, g_bm.f); fwrite(data, 1, (size_t)bytes, g_bm.f);
+}
 static void bm_miss(ExecMetal *d, uint64_t ticket, uint32_t em, uint32_t list, uint32_t one, uint32_t mode) {   // a counting row differed; its ticket has ended
   BmSlot *s = g_bm.s ? &g_bm.s[ticket % BM_SLOTS] : NULL;
   if (!s || s->ticket != ticket) { fprintf(stderr, "[BOOM_MISS] ticket %llu is gone\n", (unsigned long long)ticket); return; }
@@ -80,7 +84,6 @@ static void bm_miss(ExecMetal *d, uint64_t ticket, uint32_t em, uint32_t list, u
     snprintf(path, sizeof path, "%.*s/boom_miss.bin", (int)(sl - c), c);
     if (!(g_bm.f = fopen(path, "wb"))) return;
   }
-  FILE *keep = g_bj.f; g_bj.f = g_bm.f;
   static uint32_t id; uint32_t n = 0;
   const uint8_t *g = (const uint8_t *)g_bm.gpu.contents + (ticket % BM_SLOTS) * (uint64_t)BM_BYTES;
   for (uint32_t k = 0; k < s->jobs; k++) {
@@ -88,18 +91,18 @@ static void bm_miss(ExecMetal *d, uint64_t ticket, uint32_t em, uint32_t list, u
     if (!j->counts || j->em != em) continue;
     uint32_t w[26] = {0}; w[6] = em; w[7] = j->rec; w[16] = j->g; w[17] = w[18] = 1u; memcpy(w + 20, &ticket, 8); w[22] = list; w[23] = one; w[24] = mode;
     const uint32_t a = id++; n++;
-    bj_put(d->mem, 1u, 0xf378d3d0u, a, 0u, sizeof w, w);
+    bm_put(1u, 0xf378d3d0u, a, 0u, sizeof w, w);
     static const uint32_t kind[5] = {5u, 4u, 3u, 10u, 11u};
-    for (uint32_t i = 0; i < 5u; i++) if (j->in[i]) bj_put(d->mem, kind[i], a, 0u, s->e[j->in[i] - 1u].va, s->e[j->in[i] - 1u].n, g + s->e[j->in[i] - 1u].at);
+    for (uint32_t i = 0; i < 5u; i++) if (j->in[i]) bm_put(kind[i], a, 0u, s->e[j->in[i] - 1u].va, s->e[j->in[i] - 1u].n, g + s->e[j->in[i] - 1u].at);
     for (uint32_t i = 0; i < 2u; i++) {
       const uint64_t va = i ? j->vb : j->ib; const uint32_t z = i ? j->vbn : j->ibn; const uint32_t none[4] = {0};
       uint8_t *b = malloc(z ? z : 1u);
-      bj_put(d->mem, 8u, a, i, va, sizeof none, none);
-      if (b && ml_read(d->mem, va, b, z)) bj_put(d->mem, 6u + i, a, 0u, va, z, b);
+      bm_put(8u, a, i, va, sizeof none, none);
+      if (b && ml_read(d->mem, va, b, z)) bm_put(6u + i, a, 0u, va, z, b);
       free(b);
     }
-    bj_put(d->mem, 16u, a, (uint32_t)j->near, ticket, j->near > 0 ? (uint64_t)j->near * 2u : 0u, s->run + j->run);
+    bm_put(16u, a, (uint32_t)j->near, ticket, j->near > 0 ? (uint64_t)j->near * 2u : 0u, s->run + j->run);
   }
-  fflush(g_bm.f); g_bj.f = keep;
+  fflush(g_bm.f);
   fprintf(stderr, "[BOOM_MISS] mode %u ticket %llu emitter %u: %u from the list, %u one by one; %u jobs saved\n", mode, (unsigned long long)ticket, em, list, one, n);
 }

@@ -77,11 +77,11 @@ enum { XN_HUD_KINDS = 10 };   // of xn_observer.h, in its order
 static const char *const kXnHudKind[XN_HUD_KINDS] = {"drawing", "clears", "compute", "jobs", "copies", "clamps", "ray structures", "upscaler", "present", "other"};
 // Everything beside the pictures. Zero or empty: not known, and then the line is left out.
 typedef struct {
-  char version[96], picture[96], log[1024];
+  char version[96], picture[96];
   float kind_ms[XN_HUD_KINDS];             // GPU time by kind of pass, a picture, from the last timed ones; all 0: not timed
   uint64_t free_mb, phys_mb;
   int pressure, streaming, heat;           // kern.memorystatus_vm_pressure_level: 1, 2, 4; 0 to 3; NSProcessInfoThermalState: 0 to 3
-  bool low_power, fg;
+  bool low_power;
   uint64_t loading, compiling, compiled;   // shaders
   uint64_t left_out;                       // draws and jobs left out since the start
   uint64_t faults, failed_ticket;

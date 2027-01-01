@@ -8,10 +8,6 @@ static void vmPut(uint64_t m[4], unsigned v) { m[v >> 6 & 3u] |= 1ull << (v & 63
 static int vmHas(const uint64_t m[4], unsigned v) { return v < 256u && m[v >> 6] >> (v & 63u) & 1u; }
 
 typedef struct { uint8_t known, half; int16_t reg, pair; uint32_t of[32]; } Sum;   // half 1: the high half, with the carries of pair's low half; reg -1: nothing yet, all lanes 0
-static int constOf(const Inst *i, unsigned code, uint32_t *v) {
-  if (code >= 128u && code <= 192u) *v = code - 128u; else if (code >= 193u && code <= 208u) *v = 192u - code; else if (code == 255u) *v = i->literal; else return 0;
-  return 1;
-}
 // a + b, or 0 when some lane's number would be in it twice.
 static int added(Sum *r, const Sum *a, const Sum *b) {
   if (!a->known || !b->known) return 0;
@@ -81,13 +77,13 @@ int waveSumPlan(const C *c, int block, uint32_t at, WaveSum *p) {
     unsigned from[32];
     if (dpp && !lanesOf(i, from)) break;
     Sum a = {0}, y = {0}, r = {0};
-    if (s0 >= 256u) a = v[s0 - 256u]; else { uint32_t z; if (constOf(i, s0, &z) && !z) a = (Sum){.known = 1, .reg = -1, .pair = -1}; }
-    if (s1 >= 256u) y = v[s1 - 256u]; else { uint32_t z; if (constOf(i, s1, &z) && !z) y = (Sum){.known = 1, .reg = -1, .pair = -1}; }
+    if (s0 >= 256u) a = v[s0 - 256u]; else { uint32_t z; if (laneConstant(i, s0, &z) && !z) a = (Sum){.known = 1, .reg = -1, .pair = -1}; }
+    if (s1 >= 256u) y = v[s1 - 256u]; else { uint32_t z; if (laneConstant(i, s1, &z) && !z) y = (Sum){.known = 1, .reg = -1, .pair = -1}; }
     if (dpp && a.known) moved(&a, &a, from);
     if (!strcmp(n, "v_readlane_b32")) {
       uint32_t lane;
       const unsigned to = d;
-      if (s0 < 256u || !constOf(i, s1, &lane) || to >= R_VCC || to == M) { ok = p->n > 0; break; }
+      if (s0 < 256u || !laneConstant(i, s1, &lane) || to >= R_VCC || to == M) { ok = p->n > 0; break; }
       const Sum *s = &v[s0 - 256u];
       if (!s->known || s->reg < 0 || s->of[lane & 31u] != ~0u) { ok = 0; break; }
       if (!s->half ? lo >= 0 && lo != s->reg : (hi >= 0 && hi != s->reg) || (lo >= 0 && lo != s->pair) || s->pair < 0) { ok = 0; break; }
@@ -126,7 +122,7 @@ int waveSumPlan(const C *c, int block, uint32_t at, WaveSum *p) {
       masks[out] = 1; carry = -1;
     } else if (!strcmp(n, "v_permlane16_b32") || !strcmp(n, "v_permlanex16_b32")) {
       uint32_t lowSel, highSel;
-      if (s0 < 256u || !constOf(i, s1, &lowSel) || !constOf(i, instField(i, 50, 9), &highSel) || instField(i, 8, 3) || !a.known) { ok = 0; break; }
+      if (s0 < 256u || !laneConstant(i, s1, &lowSel) || !laneConstant(i, instField(i, 50, 9), &highSel) || instField(i, 8, 3) || !a.known) { ok = 0; break; }
       for (unsigned l = 0; l < 32; l++) from[l] = ((l & 16u) ^ (n[10] == 'x' ? 16u : 0u)) | ((l & 8u ? highSel : lowSel) >> (4u * (l & 7u)) & 15u);
       moved(&r, &a, from);
     } else break;
@@ -153,7 +149,7 @@ static int constBefore(const C *c, int block, uint32_t at, int v, uint32_t *x) {
     memset(use, 0, sizeof use); memset(def, 0, sizeof def);
     if (!rtVgprs(&o->i, use, def)) return 0;
     if (!vmHas(def, (unsigned)v)) continue;
-    return o->i.form == FORM_PLAIN && o->i.row->enc == E_VOP1 && !strcmp(o->i.row->name, "v_mov_b32") && constOf(&o->i, instField(&o->i, 0, 9), x);
+    return o->i.form == FORM_PLAIN && o->i.row->enc == E_VOP1 && !strcmp(o->i.row->name, "v_mov_b32") && laneConstant(&o->i, instField(&o->i, 0, 9), x);
   }
   return 0;
 }

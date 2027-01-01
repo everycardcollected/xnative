@@ -21,7 +21,7 @@ static size_t g_nbuckets;   // power of two, or 0 before the first intern
 static uint64_t g_unique, g_unique_bytes, g_logical, g_logical_bytes;
 static _Atomic int64_t g_live_psos;
 
-static uint64_t blobHash(const void *p, size_t n) {   // the gfxHash function (FNV-1a over 8-byte words)
+uint64_t gfxHash(const void *p, size_t n) {
   const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull, w;
   for (; n >= 8; b += 8, n -= 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x100000001b3ull; h ^= h >> 29; }
   for (; n; b++, n--) h = (h ^ *b) * 0x100000001b3ull;
@@ -78,7 +78,7 @@ const void *gfxBlobInternHashed(const void *data, size_t len, uint64_t hash) {
 
 const void *gfxBlobIntern(const void *data, size_t len) {
   if (!data || !len) return NULL;
-  return gfxBlobInternHashed(data, len, blobHash(data, len));
+  return gfxBlobInternHashed(data, len, gfxHash(data, len));
 }
 
 const void *gfxBlobRetain(const void *blob) {

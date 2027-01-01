@@ -291,7 +291,7 @@ static void *threadMain(void *p) {
   hostThreadDetach(rt); // the title block is given back before anyone can see the thread as ended
   pthread_mutex_lock(&rt->wait_mu);
   for (uint32_t i = 0; i < rt->nobj; i++) { HostObj *m = rt->obj[i]; if (m && m->kind == OBJ_MUTEX && m->owner == o->tid) m->owner = 0, m->rec = 0, m->max = 1; }
-  o->code = (uint32_t)code; o->signaled = 1; pthread_cond_broadcast(&rt->wait_cv);
+  o->signaled = 1; pthread_cond_broadcast(&rt->wait_cv);
   pthread_mutex_unlock(&rt->wait_mu);
   hostObjPut(o);
   return NULL;

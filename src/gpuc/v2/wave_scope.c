@@ -1,18 +1,7 @@
-// wave_scope.c: Rank 2 Wave64-on-SIMD32 exchange clustering & barrier reduction.
-// Runs after optTg64ExchangeMin on tg64 shaders to pack independent cross-half exchanges
-// (BALLOT64 / ANY / READFIRSTLANE / READLANE) adjacent in each basic block so emit2's
-// mixed tg64 batcher collapses them into ONE threadgroup_barrier.
+// Group independent exchanges between wave halves so they can share a single barrier.
 #include "v2.h"
 #include <stdlib.h>
 #include <string.h>
-
-static int wsIsTg64Exch(const V2Inst *in) {
-  if (in->flags & V2_F_DEAD) return 0;
-  if (in->kind == V2_OP_BALLOT && in->type == V2_T_U64) return 1;
-  if (in->kind == V2_OP_READFIRSTLANE || in->kind == V2_OP_READLANE) return 1;
-  if (in->kind == V2_OP_ANY && in->aux0 == 0u) return 1;
-  return 0;
-}
 
 static int wsIsPureMoveable(const V2Func *fn, const V2Inst *in) {
   if (in->flags & V2_F_SIDE_FX) return 0;
@@ -62,7 +51,7 @@ void gpuc2WaveScopeCluster(V2Func *fn) {
       int changed = 0;
       for (uint32_t k = 0; k < bk->ninst; k++) {
         const V2Inst *ik = &fn->insts[bk->insts[k]];
-        if (!wsIsTg64Exch(ik)) continue;
+        if (!v2IsTg64Exch(ik)) continue;
 
         uint32_t nbef = 0u, nexc = 0u, naft = 0u, ndep = 0u;
         exc[nexc++] = bk->insts[k];
@@ -82,7 +71,7 @@ void gpuc2WaveScopeCluster(V2Func *fn) {
             V2Val av = fn->args[ij->arg_off + a];
             if (av < fn->nval && dep_val[av]) { reads_dep = 1; break; }
           }
-          if (wsIsTg64Exch(ij)) {
+          if (v2IsTg64Exch(ij)) {
             if (reads_dep) break;
             exc[nexc++] = jid;
             if (ij->dst < fn->nval && ndep < WS_MAX_DEP) { dep_val[ij->dst] = 1u; dep_list[ndep++] = ij->dst; }

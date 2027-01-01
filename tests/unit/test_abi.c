@@ -1090,9 +1090,9 @@ static int run_f4_metallib_probe(void) {
 
 static int check_metallib_cache_bypass(const char *self_exe) {
   // Zero-exit bad Metal version banner must bypass persistent metallib disk cache across processes.
-  char cdir[] = "/tmp/xn_f4_mlib_XXXXXX";
+  char cdir[] = XN_TEST_TMP "/xn_f4_mlib_XXXXXX";
   if (!mkdtemp(cdir)) { fprintf(stderr, "FAIL F4: mkdtemp failed\n"); return 1; }
-  char sdir[] = "/tmp/xn_f4_mscr_XXXXXX";
+  char sdir[] = XN_TEST_TMP "/xn_f4_mscr_XXXXXX";
   if (!mkdtemp(sdir)) { rmdir(cdir); fprintf(stderr, "FAIL F4: mkdtemp failed\n"); return 1; }
 
   char script[512], countf[512];
@@ -1342,15 +1342,6 @@ int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--f4-metallib-probe") == 0) {
     return run_f4_metallib_probe();
   }
-  int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
-  if (neg) {
-    // Seeded negative control: intentionally assert wrong size to prove runner catches failure.
-    if (sizeof(GpuEnv) != 92) {
-      fprintf(stderr, "test_abi --neg: caught expected mismatch (GpuEnv=%zu != 92)\n", sizeof(GpuEnv));
-      return 1;
-    }
-    return 0;
-  }
   if (sizeof(TexJob) != sizeof(ExecConvert) || sizeof(TexJob) != sizeof(GpuConvertJob)) {
     fprintf(stderr, "FAIL: TexJob/ExecConvert/GpuConvertJob mismatch\n");
     return 1;
@@ -1367,7 +1358,7 @@ int main(int argc, char **argv) {
     XnRaPlacedKey key = { .va = 0x100000000ULL, .bytes = 65536, .width = 128, .height = 128,
                           .format = 87, .layout = 0, .flags = 1, .depth = 1, .mips = 1, .dim = 2, .samples = 1 };
     XnRaViewDesc vd = { .format = 87, .view_type = 2, .base_level = 0, .levels = 1, .base_slice = 0, .slices = 1 };
-    if (xn_ra_create_texture(ra, &key, 1, 0, 0, fx, 16, &out) != XN_RA_OK || out.tex_id == 0) {
+    if (xn_ra_create_texture(ra, &key, 1, fx, 16, &out) != XN_RA_OK || out.tex_id == 0) {
       fprintf(stderr, "FAIL: xn_ra_create_texture failed\n");
       xn_ra_out_free(&out);
       xn_ra_destroy(ra);

@@ -5,7 +5,7 @@ levels its rows keep (level_run), one at a time; test_way4_gpu must fail with ea
 ONLY=text: just the faults whose name contains it."""
 import os, shlex, subprocess, sys
 METAL, PLACES = "src/exec/exec_metal.m", "src/exec/xn_places.m"
-RETIRE = "execDeferAfterQueued(d->e, retire_demat_cb, ctx);\n      }\n    }\n  }\n  flush_staged_view_patches(d, settle);\n}\nstatic void flush_pending_tex_upgrades("
+RETIRE = "execDeferAfterQueued(d->e, retire_demat_cb, ctx);\n      }\n    }\n  }\n  flush_staged_view_patches(d, settle);\n}"
 FAULTS = [   # (what, [(file, text, replacement)], what the test must say)
     ("the copy is missing", [(METAL, "} else [enc copyFromTexture:oldTex toTexture:newTex];", "} else (void)enc;")], "moved"),
     ("the old place is given out again while work reads it", [(METAL, RETIRE, RETIRE.replace("execDeferAfterQueued(d->e, retire_demat_cb, ctx)", "retire_demat_cb(ctx)")),

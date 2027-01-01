@@ -1,6 +1,4 @@
-// aircut.h: what cut.h does to a compute library's text, done to the bitcode itself (airlib.h), for a Mac without Apple's Metal tools: large plain parts of the main function become functions
-// of their own, marked noinline. The same rule, the same parts, the same order of what goes in and comes out; cut.h says why. The names of values inside functions are left out: nobody reads them.
-// Whatever is not understood: the library stays uncut. No Metal, no files: tests/unit/test_aircut.c; compared with cut.h by runs/pack-free/wide/notools/cutb/cmp.py.
+// Apply the same rules as cut.h directly to bitcode and leave the library intact if the layout is unfamiliar.
 #pragma once
 #include "airlib.h"
 enum { ACUT_MIN = 400, ACUT_ARGS = 40, ACUT_BLOCKS = 41, ACUT_OUTS = 256, ACUT_NONE = 0xffffffffu };
@@ -18,7 +16,6 @@ typedef struct {
   ACutBlock *b; uint32_t nb, nins; int bad;
   ACutFn *fn; uint32_t nfn, fnroom;
 } ACut;
-static AirItem *aCutIn(AirItem *me, uint32_t id) { for (uint32_t i = 0; i < me->nin; i++) if (me->in[i].kind == AIR_BLOCK && me->in[i].id == id) return &me->in[i]; return NULL; }
 static void *aCutGrow(ACut *c, void *p, uint32_t *room, uint32_t n, size_t each) {
   if (n < *room) return p;
   const uint32_t r = *room ? *room * 2u : 16u; void *q = airGet(c->a, r * each); if (!q) { c->bad = 1; return NULL; }
@@ -54,7 +51,6 @@ static int aCutPlainIn(const ACut *c, uint32_t t, uint32_t deep) {   // the type
   if (r->id == 18u) { for (uint32_t i = 1; i < r->n; i++) if (aCutTy(c, (uint32_t)r->op[i])->id == 18u) return 0; return !r->op[0]; }
   return r->id == 3u || r->id == 4u || r->id == 7u || r->id == 10u || r->id == 12u || r->id == 20u || r->id == 6u;
 }
-static int aCutPlain(const ACut *c, uint32_t t) { return aCutPlainIn(c, t, 0); }
 // Reading
 typedef struct { const uint64_t *op; uint32_t n, at, cur; ACutTok *t; uint32_t nt; } ACutRd;
 static void aCutLit(ACut *c, ACutRd *r) { if (r->at >= r->n) c->bad = 1; else r->t[r->nt++] = (ACutTok){r->op[r->at++], ACT_LIT}; }
@@ -126,7 +122,7 @@ static ACutIns *aCutRead(ACut *c, const AirItem *r, uint32_t cur, uint32_t *type
   }
   while (d.at < d.n && !c->bad) aCutLit(c, &d);
   if (c->bad) return NULL;
-  *type = (uint32_t)t; *ok = good && (r->id == 43u ? t != ACUT_NONE : aCutPlain(c, (uint32_t)t));
+  *type = (uint32_t)t; *ok = good && (r->id == 43u ? t != ACUT_NONE : aCutPlainIn(c, (uint32_t)t, 0));
   *q = (ACutIns){.code = r->id, .ab = r->ab, .def = ACUT_NONE, .nt = d.nt, .t = d.t, .nwas = r->n};
   return q;
 }
@@ -209,7 +205,7 @@ static int aCutLoad(ACut *c) {
     if (!l) return 0;
     for (uint32_t i = 0; i < l->n; i++) for (uint32_t j = 0; j < pg->nin; j++) if (pg->in[j].kind == AIR_REC && pg->in[j].n > 1u && pg->in[j].op[0] == l->op[i] && pg->in[j].op[1] == 0xffffffffu) return 0;
   }
-  for (uint32_t i = 2; i < ft->n; i++) { const uint32_t v = aCutVal(c, (uint32_t)ft->op[i]); if (c->bad) return 0; c->v[v].ok = (uint8_t)aCutPlain(c, (uint32_t)ft->op[i]); }
+  for (uint32_t i = 2; i < ft->n; i++) { const uint32_t v = aCutVal(c, (uint32_t)ft->op[i]); if (c->bad) return 0; c->v[v].ok = (uint8_t)aCutPlainIn(c, (uint32_t)ft->op[i], 0); }
   c->nargs = c->nv - c->base;
   uint32_t at = 0; const AirItem *f = c->body;
   for (uint32_t i = 0; i < f->nin; i++) {

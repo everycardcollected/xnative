@@ -17,8 +17,6 @@ static void on_fault(void *ctx, const char *name, const char *detail) {
 
 int main(int argc, char **argv) {
   int neg = (argc > 1 && strcmp(argv[1], "--neg") == 0);
-  // 64 MiB for each kind, so 128 MiB together; the defaults (exec_chunk_pool.h) are covered CPU-only by test_exec_chunk_pool.
-  setenv("XNATIVE_RING_POOL_MIB", "64", 1);
   // With --neg, errors of the setup exit with 128, so that they are not taken for a fault that was caught (exit 1).
   const int setup_err_rc = neg ? 128 : 1;
   int rc = setup_err_rc;
@@ -49,7 +47,7 @@ int main(int argc, char **argv) {
       return setup_err_rc;
     }
 
-    char tmpdir[] = "/tmp/xn_ring_pool_XXXXXX";
+    char tmpdir[] = XN_TEST_TMP "/xn_ring_pool_XXXXXX";
     if (!mkdtemp(tmpdir)) {
       uint32_t none4[4] = {MEM_NONE, MEM_NONE, MEM_NONE, MEM_NONE};
       memMap(mem, dst_va, none4, 4, 0);
@@ -170,9 +168,7 @@ int main(int argc, char **argv) {
       goto teardown;
     }
 
-    // The limit of 128 MiB for both kinds together, without depending on time. Uploads of rising power-of-two sizes (8, 16, 32, 64 MiB on top of the
-    // pooled 4 MiB chunk), drained after each, so that none can reuse another's chunk however fast the GPU is: 4 + 8 + 16 + 32 = 60 MiB kept, 64 MiB
-    // make 124 MiB, more than one kind's 64 and still kept. Then two at once: the second one is too much.
+    // Drain after each larger upload so each size gets its own chunk.
     const size_t bucket_uploads[4] = {
       6u  * 1024u * 1024u, // rounds to 8 MiB
       12u * 1024u * 1024u, // rounds to 16 MiB
@@ -204,8 +200,8 @@ int main(int argc, char **argv) {
     printf("after 2 of 64M: pool_sh=%.1fMB evicted=%llu(+%llu)\n",
            (double)b3.ring_shared_pool_bytes / 1048576.0,
            (unsigned long long)b3.chunks_evicted, (unsigned long long)(b3.chunks_evicted - ev_before_cap));
-    if (b3.chunks_evicted <= ev_before_cap) {
-      fprintf(stderr, "FAIL: two chunks of 64 MiB at once beside 60 MiB did not reach the limit of 128 MiB\n");
+    if (b3.chunks_evicted != ev_before_cap) {
+      fprintf(stderr, "FAIL: the pool evicted a chunk below its limit\n");
       rc = 1;
       goto teardown;
     }

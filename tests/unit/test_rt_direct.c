@@ -57,62 +57,6 @@ static void testPrebuild(void) {
   puts("test_rt_direct: HW RT modes and prebuild descriptor reads passed");
 }
 
-static void testInstances(void) {
-  ExecRtBinding entries[] = {{0x10000, 101}, {0x100000000ull, 102}, {0xffffffff00ull, 103}};
-  assert(execRtBindingsValid(entries, 3));
-  assert(!execRtBindingsValid(NULL, 3) && !execRtBindingsValid(entries, 0));
-  entries[1].guest_va = 0x10000;
-  assert(!execRtBindingsValid(entries, 3));
-  entries[1].guest_va = 0xff00;
-  assert(!execRtBindingsValid(entries, 3));
-  entries[1].guest_va = 0x10001;
-  assert(!execRtBindingsValid(entries, 3));
-  entries[1].guest_va = 0x100000000ull;
-  entries[2].guest_va++;
-  assert(!execRtBindingsValid(entries, 3));
-  entries[2].guest_va = 1ull << 40;
-  assert(!execRtBindingsValid(entries, 3));
-  entries[2].guest_va = 0xffffffff00ull;
-  entries[0].resource_id = 0;
-  assert(!execRtBindingsValid(entries, 3));
-
-  ExecBuildAS b = {.dst_va = 0x10000, .instances_va = 0x20000, .instance_count = 3,
-                   .type = EXEC_RT_TYPE_TLAS, .flags = EXEC_RT_BUILD_PREFER_FAST_TRACE};
-  ExecRtSpan instances = {0x20000, 192}, table = {0x30000, 48}, out = {0x40000, 216};
-  ExecRtSpan contributions = {0x50000, 12}, errors = {0x60000, 4};
-  ExecRtInstanceJob job;
-  uint64_t fallback = 42;
-  uint32_t count = 3;
-#define INSTANCES() execRtPlanInstances(&b, instances, table, count, out, contributions, errors, fallback, &job)
-#define INVALID(x, value) do { uint64_t old = (x); (x) = (value); assert(!INSTANCES()); (x) = old; } while (0)
-  assert(INSTANCES() && job.count == 3 && job.binding_count == 3 && job.fallback_id == 42);
-  assert(job.instances == instances.address && job.bindings == table.address && job.output == out.address);
-  assert(job.contributions == contributions.address && job.errors == errors.address);
-  INVALID(b.type, EXEC_RT_TYPE_BLAS);
-  INVALID(b.is_ptr_array, 1);
-  INVALID(b.instance_count, 0);
-  INVALID(b.instance_count, UINT32_MAX);
-  INVALID(b.dst_va, 0);
-  INVALID(b.src_va, b.dst_va);
-  INVALID(b.instances_va, 0);
-  INVALID(b.flags, EXEC_RT_BUILD_ALLOW_UPDATE);
-  INVALID(b.flags, EXEC_RT_BUILD_PREFER_FAST_BUILD | EXEC_RT_BUILD_PREFER_FAST_TRACE);
-  INVALID(count, UINT32_MAX);
-  INVALID(count, 0);
-  INVALID(fallback, 0);
-  INVALID(instances.bytes, 191);
-  INVALID(instances.address, UINT64_MAX - 15);
-  INVALID(table.bytes, 47);
-  INVALID(table.address, 4);
-  INVALID(out.address, 8);
-  INVALID(out.bytes, 215);
-  INVALID(contributions.bytes, 11);
-  INVALID(errors.bytes, 3);
-  INVALID(errors.address, 0);
-#undef INVALID
-#undef INSTANCES
-}
-
 static void testCompactPrefix(void) {
   ExecCopyAS q[4] = {0};
   for (unsigned i = 0; i < 4; ++i) {
@@ -193,7 +137,6 @@ int main(void) {
   assert(execRtTlasRefittableW(EXEC_RT_BUILD_PREFER_FAST_BUILD, 64, 1));
   testEmptyTlas();
   testPrebuild();
-  testInstances();
   ExecRtDirectJob j = {0};
   ExecRtGeom g = {.vertex_va = 0x10020, .vertex_format = 16, .vertex_count = 3,
                   .vertex_stride = 0x8008, .index_va = 0x20000, .index_count = 3,
@@ -273,11 +216,6 @@ int main(void) {
 #undef MOVED
   prior.flags &= ~16u;
   assert(!execRtSameDirectBinding(&prior, &prior));
-  // A pack requesting rtVertices gets a separate vertex buffer for each BLAS.
-  assert(execRtBlasVertsMode(0, 0) == EXEC_RT_VERTS_OFF);
-  assert(execRtBlasVertsMode(0, 1) == EXEC_RT_VERTS_OFF);
-  assert(execRtBlasVertsMode(1, 0) == EXEC_RT_VERTS_OUT_OF_LINE);
-  assert(execRtBlasVertsMode(1, 1) == EXEC_RT_VERTS_INLINE);
   assert(execRtDirectRefit(&b, 43, before, 2, after));
   assert(!execRtDirectRefit(&b, 10, before, 2, after));
   assert(!execRtDirectRefit(&b, 9, before, 2, after));

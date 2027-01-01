@@ -40,7 +40,6 @@ typedef struct {
   uint8_t n, consts, apart;   // apart: some facts say XN_FF_APART
   XnFormFact f[XN_FORM_FACTS];
   _Atomic uint64_t held, why[XN_FF_WHYS], ran, made, ready, second;   // checks that held; those that did not, by reason; dispatches a fast form really had; second forms: pipelines made, beside a general one, dispatches they had
-  _Atomic uint32_t said;
 } XnFormRow;
 
 // "a403e76ec4754f54 t5+0:fmt=20|21|22,x,stride=4,plain t5:read=464 .." ; '#' starts a comment. A line that reads anything as constant memory must say "allwrites": it lists every buffer the shader writes.

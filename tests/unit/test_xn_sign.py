@@ -4,7 +4,7 @@ import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 sys.dont_write_bytecode = True
-T = tempfile.TemporaryDirectory(); R = Path(T.name)
+T = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent); R = Path(T.name)
 os.environ.update(XN_SIGN_ROOT=str(R), XN_QUEUE_DIR=str(R / "queue"), XN_LOCK_DIR=str(R / "lock"), XN_QUEUE_BENCH=str(R / "runs/bench"))
 HERE = Path(__file__).resolve().parents[2]; sys.path[:0] = [str(HERE / "tools/sign"), str(HERE / "tools/bench")]
 import xn_sign as S

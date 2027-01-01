@@ -4,13 +4,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "gfx.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 enum {
-  FSSM_MAX_USER_WORDS     = 128u,
+  FSSM_MAX_USER_WORDS     = GFX_MAX_USER,
   FSSM_MAX_PARAMS         = 64u,
   FSSM_MAX_STATIC_SAMPLERS = 64u,
   FSSM_MAX_UNCOMPRESSED   = 16u * 1024u * 1024u
@@ -89,30 +90,6 @@ typedef struct {
   FssmStaticSampler static_samplers[FSSM_MAX_STATIC_SAMPLERS];
 } FssmReflect;
 
-// Binary-identical to include/gfx.h (GFX_SRC_*, GfxBindWord, GfxBindMap).
-enum {
-  FSSM_GFX_SRC_ZERO       = 0,
-  FSSM_GFX_SRC_CONST      = 1,
-  FSSM_GFX_SRC_VA_LO      = 2,
-  FSSM_GFX_SRC_VA_HI      = 3,
-  FSSM_GFX_SRC_TABLE      = 4,
-  FSSM_GFX_SRC_VIEW_HI    = 5, // console RDNA2 rt=5 expects the LOW 32 bits of the view heap VA
-  FSSM_GFX_SRC_SAMPLER_HI = 6, // console RDNA2 rt=6 expects the LOW 32 bits of the sampler heap VA
-  FSSM_GFX_SRC_VB_LO      = 7,
-  FSSM_GFX_SRC_VB_HI      = 8
-};
-
-typedef struct {
-  uint8_t  src;
-  uint8_t  param;
-  uint16_t index;
-} FssmBindWord;
-
-typedef struct {
-  uint32_t     n;
-  FssmBindWord w[FSSM_MAX_USER_WORDS];
-} FssmBindMap;
-
 // Parse a console DXBC/XBCH/FSSM shader container into `out`.
 // `why` is optional (may be NULL); on error, filled with a short diagnostic string.
 FssmErr fssm_reflect_parse(const void *container, size_t bytes, FssmReflect *out, char why[160]);
@@ -121,7 +98,7 @@ FssmErr fssm_reflect_parse(const void *container, size_t bytes, FssmReflect *out
 // If `expected_words` == 0, uses `r->user_words` (full user-data layout, including spilled ud >= 16).
 // If `expected_words` > 0, validates `expected_words <= FSSM_MAX_USER_WORDS` and that all mapped words fit
 // (returning FSSM_ERR_SPILLED_ROOT if `r->is_spilled_root` and `expected_words < r->user_words`).
-FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, FssmBindMap *map);
+FssmErr fssm_build_bind_map(const FssmReflect *r, uint32_t expected_words, GfxBindMap *map);
 
 // Human-readable names for diagnostics.
 const char *fssm_err_name(FssmErr err);

@@ -15,19 +15,15 @@ pub enum DematKind {
 
 impl Coherence {
     #[inline]
+    fn demat_candidate(st: &Stor) -> bool {
+        !st.removed && !st.gpu_lost && st.handle != 0 && st.stencil == 0
+            && st.layout.bytes >= 4096 && st.n_gpu == 0 && st.n_both == 0
+    }
+
+    #[inline]
     pub(super) fn classify_demat_kind(st: &Stor) -> Option<DematKind> {
-        if st.removed
-            || st.gpu_lost
-            // The texture of a SharedLinear storage is guest memory, so there is nothing to drop; a flipped one keeps
-            // its texture until the host has swapped in the private one (`sl_detach_done`).
-            || st.rep == super::coherence::Representation::SharedLinear
-            || st.sl_detach_pending
-            || st.handle == 0
-            || st.stencil != 0
-            || st.layout.bytes < 4096
-            || st.n_gpu != 0
-            || st.n_both != 0
-        {
+        // A shared texture must stay until the host has replaced it with a private copy.
+        if !Self::demat_candidate(st) || st.rep == super::coherence::Representation::SharedLinear || st.sl_detach_pending {
             return None;
         }
         if st.mapped_slots == 0 {
@@ -164,10 +160,7 @@ impl Coherence {
 
     pub(super) fn maybe_queue_unmap_demat(&mut self, sid: StorId, demat_cands: &mut Vec<StorId>) {
         if let Some(st) = self.stor_mut(sid) {
-            if st.mapped_slots == 0 && !st.removed && !st.gpu_lost
-                && st.handle != 0 && st.stencil == 0 && st.layout.bytes >= 4096
-                && st.n_gpu == 0 && st.n_both == 0 && !st.demat_queued
-            {
+            if st.mapped_slots == 0 && !st.demat_queued && Self::demat_candidate(st) {
                 st.demat_queued = true;
                 demat_cands.push(sid);
             }
@@ -187,10 +180,7 @@ impl Coherence {
         if cleared { self.sync_demat_membership(sid); }
     }
 
-    pub(super) fn revive_gpu_lost(&mut self, sid: StorId) {
-        let Some((nslots, n_both)) = self.stor(sid).filter(|s| s.gpu_lost).map(|s| (s.slots.len(), s.n_both)) else {
-            return;
-        };
+    fn mark_both_stale(&mut self, sid: StorId, nslots: usize, n_both: u32) {
         if n_both > 0 {
             for i in 0..nslots {
                 for p in 0..4usize {
@@ -200,6 +190,13 @@ impl Coherence {
                 }
             }
         }
+    }
+
+    pub(super) fn revive_gpu_lost(&mut self, sid: StorId) {
+        let Some((nslots, n_both)) = self.stor(sid).filter(|s| s.gpu_lost).map(|s| (s.slots.len(), s.n_both)) else {
+            return;
+        };
+        self.mark_both_stale(sid, nslots, n_both);
         if let Some(st) = self.stor_mut(sid) {
             st.gpu_lost = false;
             st.idle_since_sweep = 0;
@@ -218,14 +215,6 @@ impl Coherence {
             _ => return,
         };
         self.demat_cands.remove(&sid);
-        if n_both > 0 {
-            for i in 0..nslots {
-                for p in 0..4usize {
-                    if self.stor(sid).unwrap().slots[i].state[p] == PartState::Both {
-                        self.set_part_state(sid, i, p, PartState::Stale);
-                    }
-                }
-            }
-        }
+        self.mark_both_stale(sid, nslots, n_both);
     }
 }

@@ -20,7 +20,6 @@ typedef struct GfxPrioLock {
   int held;
   int fifo;                       // 1: pure arrival order (tests' negative control)
   GfxPrioWaiter *head;            // waiters, arrival order
-  uint64_t next_ticket;
   _Atomic uint32_t nwait;
   _Atomic uint64_t acq[GFX_PRIO_N], contended[GFX_PRIO_N], wait_ns[GFX_PRIO_N], max_wait_ns[GFX_PRIO_N], boosted;
   _Atomic uint64_t gave_way, gave_ns;   // gfxPrioLockGiveWay: times the holder let a higher class in, and its time away

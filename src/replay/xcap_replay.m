@@ -76,7 +76,7 @@ static NSString *fm_flags(uint32_t fm) {
   return s;
 }
 static NSData *compile_msl(NSData *text, NSString *flags, const char *tag) {
-  NSString *tool = metal_tool(); if (!tool) die(3, "no Metal compiler found (set GPU_METAL)");
+  NSString *tool = metal_tool(); if (!tool) die(3, "no Metal compiler found");
   NSString *dir = NSTemporaryDirectory();
   NSString *in = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"xcap_%s_%d.metal", tag, (int)getpid()]];
   NSString *out = [in stringByAppendingString:@".metallib"];

@@ -40,8 +40,8 @@ static inline int xnCacheGuard(const char *tool) {
     return 0;
   }
   const char *t = getenv("TMPDIR");
-  snprintf(g_xn_cache_tmp, sizeof g_xn_cache_tmp, "%s/xn-cache-%s.XXXXXX", t && *t ? t : "/tmp", tool);
-  for (char *s = strrchr(g_xn_cache_tmp, '/') + 1; *s; s++) if (*s == '/') *s = '_';
+  const char *name = strrchr(tool, '/');
+  snprintf(g_xn_cache_tmp, sizeof g_xn_cache_tmp, "%s/xn-cache-%s.XXXXXX", t && *t ? t : "/tmp", name ? name + 1 : tool);
   if (!mkdtemp(g_xn_cache_tmp)) { fprintf(stderr, "%s: mkdtemp %s failed\n", tool, g_xn_cache_tmp); g_xn_cache_tmp[0] = 0; return 1; }
   if (xnCacheIsProd(g_xn_cache_tmp) || setenv("XNATIVE_CACHE_DIR", g_xn_cache_tmp, 1) != 0) {
     fprintf(stderr, "%s: cannot isolate the shader cache (%s)\n", tool, g_xn_cache_tmp);

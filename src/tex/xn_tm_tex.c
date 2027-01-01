@@ -10,8 +10,8 @@ uint32_t xn_tm_tex_jobs(const XnCohTexAll *, uint64_t va, uint32_t handle, uint3
                         uint32_t to_title, XnCohConvertJob *out, uint32_t cap);
 _Static_assert(sizeof(XnCohTexAll) == sizeof(TexAll) && sizeof(XnCohConvertJob) == sizeof(GpuConvertJob), "one ABI");
 
-enum { WRITABLE = 1 | 2 | 4, PART = 16384, GRANULE = 65536 }; // render target, depth, storage; the core's units
-struct XnTmTex { TexAll all; uint32_t format, width, height, two; }; // two: the stencil has a Metal texture of its own
+enum { WRITABLE = 1 | 2 | 4, PART = 16384 }; // render target, depth, storage; the core's units
+struct XnTmTex { TexAll all; uint32_t format, two; }; // two: the stencil has a Metal texture of its own
 
 static uint32_t up(uint32_t v, uint32_t log2) { return (v + (1u << log2) - 1) >> log2; }
 static uint32_t least(uint32_t a, uint32_t b) { return a < b ? a : b; }
@@ -45,7 +45,7 @@ XnTmTex *xnTmTexMake(const TexDesc *d, char why[96]) {
     free(t);
     return NULL;
   }
-  t->format = d->format, t->width = d->width, t->height = d->height;
+  t->format = d->format;
   t->two = t->all.planes > 1 && f.metal_stencil;
   return t;
 }

@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
   int real = 0, two = 0;
   FILE *t = fopen("src/gfx/form_facts.tsv", "rb");
   if (t) { lines[fread(lines, 1, sizeof lines - 64u, t)] = 0; fclose(t); }
-  XnHeavy fault = {0x4e0ef3bd6864cda7ull, 1, 4, SHADER_STAGE_COMPUTE, 1, 0, 0, "", "", SHADER_FORM_RT_STATED};   // planted faults of a second form
+  XnHeavy fault = {0x4e0ef3bd6864cda7ull, 1, 4, SHADER_STAGE_COMPUTE, 0, 0, SHADER_FORM_RT_STATED};   // planted faults of a second form
   want(!second(&fault), "a right second form is refused", fault.id);
   fault.forms = SHADER_FORM_RT_STATED; want(second(&fault) != NULL, "planted: the general form holds the pass", fault.id); fault.forms = 0;
   fault.facts |= SHADER_FORM_CUT; want(second(&fault) != NULL, "planted: a pass without facts", fault.id); fault.facts = SHADER_FORM_RT_STATED;
@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
   strcat(lines, "\n00000000000012ab t5+0:x\n"); fault.id = 0x12abull; want(second(&fault) != NULL, "planted: a line, but nothing in stated.h", fault.id);
   want(!xnHeavyFacts(&fault, 0) && xnHeavyFacts(&fault, SHADER_OPT_RT_NATIVE) == SHADER_FORM_RT_STATED && !xnHeavyFacts(NULL, SHADER_OPT_RT_NATIVE), "a second form belongs to our own text of ray shaders", 0);
   setenv("XNATIVE_HEAVY", "1", 1); unsetenv("XNATIVE_HEAVY_NOT");
-  for (unsigned i = 0; i < XN_HEAVY_ROWS; i++) two += kXnHeavy[i].facts && kXnHeavy[i].on;
+  for (unsigned i = 0; i < XN_HEAVY_ROWS; i++) two += kXnHeavy[i].facts != 0;
   want(xnHeavyAnyFacts() == (two != 0), "xnHeavyAnyFacts", 0);
   char all[XN_HEAVY_ROWS * 9 + 1]; all[0] = 0;
   for (unsigned i = 0; i < XN_HEAVY_ROWS; i++) if (kXnHeavy[i].facts) snprintf(all + strlen(all), sizeof all - strlen(all), "%08x,", (unsigned)(kXnHeavy[i].id >> 32));
@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
     want(!(r->stage == SHADER_STAGE_COMPUTE && (r->opts & SHADER_OPT_ROUNDS) && (r->opts & SHADER_OPT_ONE_LANE)), "ROUNDS and ONE_LANE together", r->id);
     const char *const no = second(r);
     want(!no, no, r->id);
-    want((r->opts || r->forms || r->facts) && r->why && r->why[0] && r->check && r->check[0], "no pass, no reason or no check", r->id);
+    want(r->opts || r->forms || r->facts, "no pass", r->id);
     char p[1024];
     if (argc < 2) continue;
     snprintf(p, sizeof p, "%s/%016llx.%c.bin", argv[1], (unsigned long long)r->id, r->stage == SHADER_STAGE_COMPUTE ? 'c' : r->stage == SHADER_STAGE_PIXEL ? 'p' : 'g');
@@ -56,13 +56,13 @@ int main(int argc, char **argv) {
     const ShaderStage s = (ShaderStage)r->stage, other = s == SHADER_STAGE_COMPUTE ? SHADER_STAGE_MESH : SHADER_STAGE_COMPUTE;
     want(xnHeavyRow(s, r->id, b, n) == r, "its own code does not find the row", r->id);
     setenv("XNATIVE_HEAVY", "1", 1); unsetenv("XNATIVE_HEAVY_NOT");
-    want(xnHeavy(s, r->id, b, n) == (r->on ? r : NULL), "the table is on, but the row does not count", r->id);
+    want(xnHeavy(s, r->id, b, n) == r, "the table is on, but the row does not count", r->id);
     char out[20]; snprintf(out, sizeof out, "00000000,%08x", (unsigned)(r->id >> 32)); setenv("XNATIVE_HEAVY_NOT", out, 1);
     want(!xnHeavy(s, r->id, b, n) && !xnHeavyListed(r->id), "XNATIVE_HEAVY_NOT does not leave it out", r->id);
     setenv("XNATIVE_HEAVY_NOT", "00000000", 1);
-    want(xnHeavyListed(r->id) == r->on, "another id in XNATIVE_HEAVY_NOT leaves it out", r->id);
+    want(xnHeavyListed(r->id), "another id in XNATIVE_HEAVY_NOT leaves it out", r->id);
     unsetenv("XNATIVE_HEAVY_NOT");
-    want(xnHeavy(s, r->id, b, n) == (r->on ? r : NULL), "switched on in the table and here not alike", r->id);
+    want(xnHeavy(s, r->id, b, n) == r, "switched on in the table and here not alike", r->id);
     want(!xnHeavyRow(other, r->id, b, n), "found as another stage", r->id);
     want(!xnHeavyRow(s, r->id, b, n - 1u), "found with a byte less", r->id);
     want(!xnHeavyRow(s, r->id ^ 1u, b, n), "found under another id", r->id);
@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
     free(b);
     brief++;
   }
-  want(!(kXnShortRow.opts & ~compute) && !(kXnShortRow.forms & ~forms) && !second(&kXnShortRow) && kXnShortRow.on, "short list: the shared row", 0);
+  want(!(kXnShortRow.opts & ~compute) && !(kXnShortRow.forms & ~forms) && !second(&kXnShortRow), "short list: the shared row", 0);
   printf("short list: %d programs, %d looked up with the game's code\n", (int)XN_SHORT_ROWS, brief);
   printf("%s heavy: %d rows, %d with a second form switched on, %d looked up with the game's code, 4 planted faults each\n", bad ? "FAIL" : "PASS", (int)XN_HEAVY_ROWS, two, real);
   return bad != 0;

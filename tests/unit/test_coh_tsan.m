@@ -212,7 +212,7 @@ static void *worker_ra(void *arg) {
       (void)xn_ra_placed_unpin(c->ra, pid);
     } else {
       XnRaOut out = {0};
-      if (xn_ra_create_texture(c->ra, &key, (uint8_t)(key.flags != 0), 1, 0, fx, 16, &out) == XN_RA_OK) {
+      if (xn_ra_create_texture(c->ra, &key, (uint8_t)(key.flags != 0), fx, 16, &out) == XN_RA_OK) {
         uint64_t tid = out.tex_id;
         xn_ra_out_free(&out);
         xn_ra_set_user_data(c->ra, tid, (uint32_t)(pg + 1), 0);

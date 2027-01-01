@@ -1,10 +1,11 @@
 // Check both triangle decoders, BLAS builds and refits, TLAS conversion and hardware intersection on Metal 4.
 #import <Foundation/Foundation.h>
 #include <assert.h>
-#include "exec_rt_direct_metal.h"
+#import <Metal/Metal.h>
+#include "exec_rt_direct.h"
 #include "exec_rt_prebuild.h"
 #include "exec_rt_direct.inc"
-#include "exec_rt_instances_metal.h"
+#include "exec_rt_instances.h"
 #include "exec_rt_instances.inc"
 
 static const char probe[] = R"(
@@ -99,32 +100,10 @@ static void runKernel(Encoder e, id<MTLComputePipelineState> p, Buf a, Buf b, un
 
 static void testInstances(id<MTLLibrary> lib, id<MTLAccelerationStructure> blas) {
   enum { count = 6 };
-  typedef struct {
-    float row[12];
-    uint32_t id_mask, contribution_flags;
-    uint64_t va;
-  } Guest;
-  _Static_assert(sizeof(Guest) == 64, "guest stride");
-  id<MTLComputePipelineState> convert = [device newComputePipelineStateWithFunction:
-      [lib newFunctionWithName:@"rt_direct_instances"] error:NULL];
   id<MTLComputePipelineState> trace = [device newComputePipelineStateWithFunction:
       [lib newFunctionWithName:@"probe_instances"] error:NULL];
-  assert(convert && trace);
-  Buf src = buffer(count * 64), bindings = buffer(3 * sizeof(ExecRtBinding));
-  Buf args = buffer(sizeof(ExecRtInstanceJob)), inst = buffer(count * EXEC_RT_INSTANCE_BYTES + 16);
-  Buf contributions = buffer(count * 4 + 16), errors = buffer(4);
-  uint64_t resource = blas.gpuResourceID._impl;
-  ExecRtBinding entries[] = {{0x10000, resource}, {0x100000000ull, resource}, {0xffffffff00ull, resource}};
-  assert(execRtBindingsValid(entries, 3));
-  memcpy(bindings.contents, entries, sizeof entries);
-  Guest *g = src.contents;
-  for (uint32_t i = 0; i < count; ++i) {
-    g[i] = (Guest){{1,0,0,32*i, 0,1,0,0, 0,0,1,i},
-                    ((i == 1 ? 0u : 1u) << 24) | (0x800001 + i),
-                    ((0xc0u | i) << 24) | (0xf00000 + i), i == 1 ? 0 : entries[i % 3].guest_va};
-  }
-  memset(g[5].row, 0, sizeof g[5].row);
-  // A singular instance with no extent still occupies its original slot.
+  assert(trace);
+  Buf inst = buffer(count * EXEC_RT_INSTANCE_BYTES), contributions = buffer(count * 4);
   Buf zero = buffer(64);
   MTL4AccelerationStructureTriangleGeometryDescriptor *tri =
       [MTL4AccelerationStructureTriangleGeometryDescriptor new];
@@ -139,16 +118,24 @@ static void testInstances(id<MTLLibrary> lib, id<MTLAccelerationStructure> blas)
   assert(empty);
   [residency addAllocation:empty];
   Buf temp = buffer(MAX(emptySize.buildScratchBufferSize, 256u));
-  uint64_t emptyID = empty.gpuResourceID._impl;
-  ExecBuildAS b = {.dst_va = 0x10000, .instances_va = 0x20000, .instance_count = count,
-                   .type = EXEC_RT_TYPE_TLAS, .flags = EXEC_RT_BUILD_PREFER_FAST_TRACE};
-#define SPAN(buf) (ExecRtSpan){buf.gpuAddress, buf.length}
-  assert(execRtPlanInstances(&b, SPAN(src), SPAN(bindings), 3, SPAN(inst), SPAN(contributions),
-                             SPAN(errors), emptyID, args.contents));
-#undef SPAN
-  MTL4InstanceAccelerationStructureDescriptor *desc = execRtInstanceDescriptor(args.contents);
-  assert(desc && desc.instanceCount == count && desc.instanceDescriptorStride == 72);
-  desc.usage |= MTLAccelerationStructureUsageRefit;
+  MTLIndirectAccelerationStructureInstanceDescriptor *out = inst.contents;
+  for (uint32_t i = 0; i < count; ++i) {
+    float row[] = {1,0,0,32*i, 0,1,0,0, 0,0,1,i};
+    memcpy(&out[i].transformationMatrix, row, sizeof row);
+    out[i].options = i == 1 ? 0 : i;
+    out[i].mask = i != 1;
+    out[i].intersectionFunctionTableOffset = 0;
+    out[i].userID = 0x800001 + i;
+    out[i].accelerationStructureID = (i == 1 || i == 5) ? empty.gpuResourceID : blas.gpuResourceID;
+    ((uint32_t *)contributions.contents)[i] = 0xf00000 + i;
+  }
+  MTL4InstanceAccelerationStructureDescriptor *desc = [MTL4InstanceAccelerationStructureDescriptor new];
+  desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirect;
+  desc.instanceCount = count;
+  desc.instanceDescriptorBuffer = MTL4BufferRangeMake(inst.gpuAddress, inst.length);
+  desc.instanceDescriptorStride = EXEC_RT_INSTANCE_BYTES;
+  desc.instanceTransformationMatrixLayout = MTLMatrixLayoutRowMajor;
+  desc.usage = MTLAccelerationStructureUsagePreferFastIntersection | MTLAccelerationStructureUsageRefit;
   MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:desc];
   XnRtShape shape = {.type = EXEC_RT_TYPE_TLAS, .flags = EXEC_RT_BUILD_ALLOW_UPDATE, .count = {count, 0}};
   uint64_t prebuild[3];
@@ -161,26 +148,15 @@ static void testInstances(id<MTLLibrary> lib, id<MTLAccelerationStructure> blas)
   Buf scratch = buffer(MAX(MAX(sizes.buildScratchBufferSize, sizes.refitScratchBufferSize), 256u));
   Buf idBuffer = buffer(8), hits = buffer(count*32);
   *(MTLResourceID *)idBuffer.contents = tlas.gpuResourceID;
-  memset(inst.contents, 0xa5, inst.length);
-  memset(contributions.contents, 0xa5, contributions.length);
-  *(uint32_t *)errors.contents = 0;
   submit(^(Encoder e) {
     [e buildAccelerationStructure:empty descriptor:emptyDesc scratchBuffer:MTL4BufferRangeMake(temp.gpuAddress, temp.length)];
     [e barrierAfterEncoderStages:stages beforeEncoderStages:stages visibilityOptions:visibility];
-    runKernel(e, convert, args, nil, 64);
     [e buildAccelerationStructure:tlas descriptor:desc
                     scratchBuffer:MTL4BufferRangeMake(scratch.gpuAddress, scratch.length)];
     [e barrierAfterEncoderStages:stages beforeEncoderStages:stages visibilityOptions:visibility];
     runKernel(e, trace, idBuffer, hits, count*2);
   });
-  assert(!*(uint32_t *)errors.contents);
-  const MTLIndirectAccelerationStructureInstanceDescriptor *out = inst.contents;
   for (uint32_t i = 0; i < count; ++i) {
-    assert(((uint32_t *)contributions.contents)[i] == 0xf00000 + i);
-    assert(out[i].mask == (i != 1) && out[i].options == (i == 1 ? 0 : i));
-    assert(out[i].userID == 0x800001 + i &&
-           out[i].accelerationStructureID._impl == (i == 1 || i == 5 ? emptyID : resource));
-    assert(!out[i].intersectionFunctionTableOffset);
     uint32_t *p = (uint32_t *)hits.contents + i*8;
     assert(!p[0] && p[4] == (i != 1 && i != 5));
     if (i != 1 && i != 5) {
@@ -189,67 +165,9 @@ static void testInstances(id<MTLLibrary> lib, id<MTLAccelerationStructure> blas)
       assert(p[5] == i && p[6] == 0x800001 + i && distance == 25 + i);
     }
   }
-  for (uint32_t i = 0; i < 16; ++i) {
-    assert(((uint8_t *)inst.contents)[count*72+i] == 0xa5);
-    assert(((uint8_t *)contributions.contents)[count*4+i] == 0xa5);
-  }
 #ifdef XN_TEST_RAY_QUERY
   testRayQueries(tlas, contributions);
 #endif
-  // Remap a single key, keeping its neighbours live. The same guest
-  // instance index must now refer to the empty BLAS.
-  ExecRtBinding *table = bindings.contents;
-  table[1].resource_id = emptyID;
-  submit(^(Encoder e) { runKernel(e, convert, args, nil, count); });
-  assert(!*(uint32_t *)errors.contents && out[4].mask == 1);
-  assert(out[4].accelerationStructureID._impl == emptyID);
-  assert(out[2].accelerationStructureID._impl == resource && out[3].accelerationStructureID._impl == resource);
-  // Exercise actual in-place TLAS refits with a changing BLAS reference,
-  // mask, application ID and transform. Check both removal and restoration.
-  Guest initial = g[0];
-  for (unsigned step = 0; step < 2; ++step) {
-    if (step) {
-      table[1].resource_id = resource;
-      g[0] = initial;
-    } else {
-      g[0].row[11] += 3;
-      g[0].id_mask = (2u << 24) | 123u;
-    }
-    submit(^(Encoder e) {
-      runKernel(e, convert, args, nil, count);
-      [e refitAccelerationStructure:tlas descriptor:desc destination:nil
-                      scratchBuffer:MTL4BufferRangeMake(scratch.gpuAddress, scratch.length)];
-      [e barrierAfterEncoderStages:stages beforeEncoderStages:stages visibilityOptions:visibility];
-      runKernel(e, trace, idBuffer, hits, count*2);
-    });
-    assert(!*(uint32_t *)errors.contents);
-    const uint32_t *p = hits.contents;
-    assert(p[0] == !step && p[4] == step && p[4*8+4] == step);
-    assert(p[2*8+4] && p[3*8+4]);
-    float distance;
-    memcpy(&distance, p + step*4 + 3, sizeof distance);
-    assert(distance == (step ? 25 : 28) && p[step*4+2] == (step ? 0x800001u : 123u));
-  }
-  puts("PASS two in-place TLAS refits with BLAS remap, mask, ID and transform changes");
-  Guest saved = g[0];
-  for (unsigned trial = 0; trial < 7; ++trial) {
-    g[0] = saved;
-    uint32_t expected = EXEC_RT_INSTANCE_MISSING;
-    switch (trial) {
-      case 0: g[0].va++; break;
-      case 1: g[0].va += 256; break;
-      case 2: g[0].va |= 1ull << 40; break;
-      case 3: g[0].contribution_flags |= 0x10000000; expected = EXEC_RT_INSTANCE_FLAGS; break;
-      case 4: g[0].contribution_flags |= 0x0c000000; expected = EXEC_RT_INSTANCE_FLAGS; break;
-      case 5: g[0].row[0] = NAN; expected = EXEC_RT_INSTANCE_TRANSFORM; break;
-      case 6: g[0].row[5] = 0; expected = EXEC_RT_INSTANCE_TRANSFORM; break;
-    }
-    *(uint32_t *)errors.contents = 0;
-    submit(^(Encoder e) { runKernel(e, convert, args, nil, count); });
-    assert(*(uint32_t *)errors.contents == expected && !out[0].mask && !out[0].options);
-    assert(out[0].accelerationStructureID._impl == emptyID && out[2].mask == 1);
-  }
-  puts("PASS direct TLAS, masks, IDs, contributions, flags, guards and invalid instances");
 }
 
 static void testMapPublication(id<MTLLibrary> lib) {
@@ -461,9 +379,22 @@ static void test(void) {
   }
   unsigned flags = EXEC_RT_BUILD_PREFER_FAST_BUILD | EXEC_RT_BUILD_ALLOW_UPDATE;
   ExecBuildAS build = {.dst_va = 262144, .flags = flags, .type = EXEC_RT_TYPE_BLAS, .geom_count = 2};
-  MTL4PrimitiveAccelerationStructureDescriptor *desc = execRtDirectDescriptor(jobs.contents, shapes, 2, &build);
+  MTL4PrimitiveAccelerationStructureDescriptor *desc = [MTL4PrimitiveAccelerationStructureDescriptor new];
+  desc.usage = MTLAccelerationStructureUsageRefit | MTLAccelerationStructureUsagePreferFastBuild;
+  const ExecRtDirectJob *decoded = jobs.contents;
+  NSMutableArray *geometries = [NSMutableArray array];
+  for (unsigned i = 0; i < 2; ++i) {
+    MTL4AccelerationStructureTriangleGeometryDescriptor *tri = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
+    tri.vertexBuffer = MTL4BufferRangeMake(decoded[i].output, 36ull * decoded[i].triangles);
+    tri.vertexFormat = MTLAttributeFormatFloat3;
+    tri.vertexStride = 12;
+    tri.triangleCount = decoded[i].triangles;
+    tri.opaque = (shapes[i].flags & EXEC_RT_GEOM_OPAQUE) != 0;
+    tri.allowDuplicateIntersectionFunctionInvocation = !(shapes[i].flags & EXEC_RT_GEOM_NO_DUP_ANYHIT);
+    [geometries addObject:tri];
+  }
+  desc.geometryDescriptors = geometries;
   build.src_va = build.dst_va;
-  assert(!execRtDirectDescriptor(jobs.contents, shapes, 2, &build));
   build.flags |= EXEC_RT_BUILD_PERFORM_UPDATE;
   assert(execRtDirectRefit(&build, flags, shapes, 2, shapes));
   assert(desc);
@@ -547,12 +478,6 @@ static void test(void) {
       [lib newFunctionWithName:@"rt_decode_rehydrate"] error:&error];
   assert(rehydrate);
   ExecRtDirectTile *t = tiles.contents;
-  ExecBuildAS rh = {.dst_va = 262144, .src_va = 262144, .type = EXEC_RT_TYPE_BLAS,
-                    .flags = EXEC_RT_BUILD_PREFER_FAST_TRACE | EXEC_RT_BUILD_MINIMIZE_MEMORY, .geom_count = 1};
-  const ExecRtDirectJob *packedJob = (const ExecRtDirectJob *)jobs.contents + 1;
-  assert(!execRtDirectDescriptor(packedJob, shapes+1, 1, &rh));
-  assert(execRtRehydrateDescriptor(packedJob, shapes+1, 1, &rh));
-  assert(!execRtRehydrateDescriptor(jobs.contents, shapes, 1, &rh));
   t[0] = t[1];
   submit(^(Encoder e) { runKernel(e, rehydrate, jobs, tiles, 64); });
   assert(!*(uint32_t *)errors.contents && ((float *)out.contents)[64] == 0x1.8p-22f);

@@ -34,7 +34,7 @@ slab *slab_new(cpu_aot *a) {
     void *m = code_map(len);
     if (!m) { free(s); return NULL; }
     s->base = m; s->len = len;
-    size_t slow = len / 8 & ~(size_t)15;   /* a session repairs about 43000 places, up to 80 bytes each */
+    size_t slow = len / 8 & ~(size_t)15;
     size_t ven = a->cfg.cache_size > a->cfg.slab_size ? len / 16 & ~(size_t)15 : 0; /* a lone slab never needs veneers */
     s->slow_end = s->base + len / 4; s->slow_lo = s->slow_cur = s->slow_end - slow / 4;
     s->ven_end = (uint32_t *)((uintptr_t)s->slow_lo & ~(uintptr_t)15); s->ven_lo = s->ven_cur = s->ven_end - ven / 4;

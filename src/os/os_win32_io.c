@@ -50,19 +50,7 @@ static OS_DWORD errno_to_win32(int e) {
   }
 }
 
-// FILETIME / POSIX timespec conversion
-// Windows FILETIME epoch: Jan 1, 1601; Unix epoch: Jan 1, 1970 (11644473600 seconds difference).
 #define OS_FILETIME_UNIX_DIFF_100NS 116444736000000000ull
-
-static OsFileTime timespec_to_filetime(struct timespec ts) {
-  uint64_t ticks = OS_FILETIME_UNIX_DIFF_100NS +
-                   (uint64_t)ts.tv_sec * 10000000ull +
-                   (uint64_t)(ts.tv_nsec / 100);
-  OsFileTime ft;
-  ft.dwLowDateTime = (OS_DWORD)(ticks & 0xFFFFFFFFu);
-  ft.dwHighDateTime = (OS_DWORD)(ticks >> 32);
-  return ft;
-}
 
 static struct timespec filetime_to_timespec(const OsFileTime *ft) {
   uint64_t ticks = ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
@@ -204,6 +192,10 @@ static const char *vfs_drive_root(const OsWin32Runtime *rt, char letter) {
   }
 }
 
+static int path_in_root(const char *path, const char *root, size_t len) {
+  return !strncmp(path, root, len) && (path[len] == '\0' || path[len] == '/');
+}
+
 int osVfsResolveA(OsWin32Runtime *rt, const char *utf8_path, int must_exist,
                   char *host_out, size_t host_cap) {
   if (!rt || !utf8_path || !host_out || host_cap < 4) {
@@ -267,7 +259,8 @@ int osVfsResolveA(OsWin32Runtime *rt, const char *utf8_path, int must_exist,
 
   // Walk component by component from `root` with case-insensitive fallback on host FS.
   char cur[OS_WIN32_PATH_MAX];
-  if (strlen(root) >= sizeof(cur)) {
+  size_t rlen = strlen(root);
+  if (rlen >= sizeof(cur)) {
     osSetLastError(OS_ERROR_INVALID_NAME);
     return 0;
   }
@@ -286,7 +279,7 @@ int osVfsResolveA(OsWin32Runtime *rt, const char *utf8_path, int must_exist,
       // Security check: if symlink, ensure realpath stays inside sandbox `root`.
       if (S_ISLNK(st.st_mode)) {
         char rp[PATH_MAX];
-        if (!realpath(candidate, rp) || strncmp(rp, root, strlen(root)) != 0) {
+        if (!realpath(candidate, rp) || !path_in_root(rp, root, rlen)) {
           osSetLastError(OS_ERROR_ACCESS_DENIED);
           return 0;
         }
@@ -306,7 +299,7 @@ int osVfsResolveA(OsWin32Runtime *rt, const char *utf8_path, int must_exist,
           if (n > 0 && (size_t)n < sizeof(candidate)) {
             if (lstat(candidate, &st) == 0 && S_ISLNK(st.st_mode)) {
               char rp[PATH_MAX];
-              if (!realpath(candidate, rp) || strncmp(rp, root, strlen(root)) != 0) {
+              if (!realpath(candidate, rp) || !path_in_root(rp, root, rlen)) {
                 closedir(dir);
                 osSetLastError(OS_ERROR_ACCESS_DENIED);
                 return 0;
@@ -342,8 +335,7 @@ int osVfsResolveA(OsWin32Runtime *rt, const char *utf8_path, int must_exist,
   }
 
   // Final sandbox prefix check.
-  size_t rlen = strlen(root);
-  if (strncmp(cur, root, rlen) != 0 || (cur[rlen] != '\0' && cur[rlen] != '/')) {
+  if (!path_in_root(cur, root, rlen)) {
     osSetLastError(OS_ERROR_ACCESS_DENIED);
     return 0;
   }
@@ -480,7 +472,6 @@ struct OsAsyncIoReq {
   uint64_t offset;
   OsOverlapped *ov;
   OS_HANDLE event_handle;
-  int cancelled;
   struct OsAsyncIoReq *next;
 };
 
@@ -542,13 +533,7 @@ static void *aio_worker_main(void *arg) {
       pthread_mutex_unlock(&rt->aio_lock);
       break;
     }
-    int is_cancelled = req->cancelled;
     pthread_mutex_unlock(&rt->aio_lock);
-
-    if (is_cancelled) {
-      aio_complete(rt, req, OS_STATUS_CANCELLED, 0);
-      continue;
-    }
 
     ssize_t n = 0;
     if (req->is_write) {
@@ -640,7 +625,6 @@ OsWin32Runtime *osWin32Create(const OsWin32Config *cfg) {
   pthread_cond_init(&rt->timer_cond, NULL);
   pthread_mutex_init(&rt->thread_list_lock, NULL);
   pthread_cond_init(&rt->live_threads_cv, NULL);
-  rt->next_tid = 1000u;
 
   aio_init(rt, cfg ? cfg->io_workers : 2u);
   osWin32ThreadSubsystemInit(rt);
@@ -752,7 +736,6 @@ static OS_HANDLE create_file_common(OsWin32Runtime *rt, const char *utf8_path, O
   f->io_signaled = 1;
   pthread_mutex_init(&f->io_lock, NULL);
   snprintf(f->host_path, sizeof(f->host_path), "%s", host_path);
-  snprintf(f->win_path, sizeof(f->win_path), "%s", utf8_path);
 
   OS_HANDLE h = osHandleAlloc(rt, &f->base);
   if (h == OS_INVALID_HANDLE_VALUE) {

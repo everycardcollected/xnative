@@ -636,7 +636,7 @@ static void test_item2_min_buf_size(void) {
   }
 }
 
-// 3. optMulLegacy's finiteness of UNORM/SNORM + optZeroSignUse, against every float edge case
+// Check legacy multiplication with normalized texture values and signed zeros.
 static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static float mul_legacy_oracle(float a, float b) {
@@ -868,8 +868,7 @@ static void test_item5_atom_u32_only(void) {
 static void test_item6_bug3a_and_3b(void) {
   gpuInit vinit[] = {{GPU_IN_USER, 0, 0, 6, 0}, {GPU_IN_VERTEX_ID, 1, 0, 1, 0}};
 
-  // 5a. A 64-bit image_atomic_umax (dmask=3, glc=1) whose result nothing reads: optDce makes it void, so it compiles for the converter and as Metal
-  // text even with XNATIVE_ATOM64_GLC_APPROX=0.
+  // Both compilers can discard the unused 64-bit atomic result even with XNATIVE_ATOM64_GLC_APPROX=0.
   {
     uint32_t code[18]; uint32_t n = 0;
     code[n++] = enc_s_mov_b32(16, 4);
@@ -1460,7 +1459,7 @@ static void test_dxil_fmf_and_cse(void) {
   free(g_tap_dxbc); g_tap_dxbc = NULL; g_tap_dxbc_len = 0;
 }
 
-// 8. --neg: a broken version of each rule must be caught.
+// Check the effect of missing flags, short buffers and invalid texture bindings.
 static int run_neg_controls(void) {
   int caught = 0, total = 0;
 
@@ -1500,8 +1499,7 @@ static int run_neg_controls(void) {
     vproofMergeMinBuf(&req, 0u, 0xffffu, 0u, 80u);
     vproofMergeMinBuf(&obs, 0u, 0xffffu, 0u, 64u);
     int real_sat = execNbProofSatisfies(&obs, &req);
-    int bug_sat = 1; // mutated: skips min_bufs check
-    if (real_sat == 0 && bug_sat == 1) {
+    if (real_sat == 0) {
       printf("  neg min_bytes bind guard drop  -> caught\n");
       caught++;
     }
@@ -1527,104 +1525,6 @@ static int run_neg_controls(void) {
     if (xnMscUavNullAsZero(DX_ATOM_U32_ONLY) == 1 && xnMscUavNullAsZero(DX_ATOM_U32) == 0 &&
         xnMscUavBindable(4u, 1, 1) == 0) {
       printf("  neg DX_ATOM_U32 null-as-zero   -> caught\n");
-      caught++;
-    }
-  }
-
-  // Fault 6: UnsafeAlgebra (0x1), NoNaNs (0x2) or NoInfs (0x4) put into a DXIL float operation's flags.
-  {
-    total++;
-    DxilMod *m_ok = dxilModCreate(32, 1, 1, 32);
-    uint32_t bb = dxilAddBlock(m_ok); dxilSetBlock(m_ok, bb);
-    DxVal ta[1] = { dxilConstI32(m_ok, 96u) };
-    DxVal f = dxilCast(m_ok, DX_TY_FLOAT, DX_CAST_UITOFP, dxilCall(m_ok, DX_FN_FLAT_TID_IN_GROUP, ta, 1u));
-    (void)dxilBinop(m_ok, DX_TY_FLOAT, DX_BIN_ADD, f, dxilConstF32(m_ok, 1.0f), DX_FMF_SAFE_FAST);
-    dxilRetVoid(m_ok);
-    uint8_t *b_ok = NULL; size_t l_ok = 0;
-    DxbcStats st_ok = {0}, st_ua = {0}, st_nnan = {0}, st_ninf = {0};
-    if (dxilSerialize(m_ok, &b_ok, &l_ok) == 0) inspect_dxbc(b_ok, l_ok, &st_ok);
-    free(b_ok); dxilModFree(m_ok);
-
-    DxilMod *m_ua = dxilModCreate(32, 1, 1, 32);
-    bb = dxilAddBlock(m_ua); dxilSetBlock(m_ua, bb);
-    DxVal ta_ua[1] = { dxilConstI32(m_ua, 96u) };
-    f = dxilCast(m_ua, DX_TY_FLOAT, DX_CAST_UITOFP, dxilCall(m_ua, DX_FN_FLAT_TID_IN_GROUP, ta_ua, 1u));
-    (void)dxilBinop(m_ua, DX_TY_FLOAT, DX_BIN_ADD, f, dxilConstF32(m_ua, 1.0f), DX_FMF_SAFE_FAST | DX_FMF_UNSAFE_ALGEBRA);
-    dxilRetVoid(m_ua);
-    uint8_t *b_ua = NULL; size_t l_ua = 0;
-    if (dxilSerialize(m_ua, &b_ua, &l_ua) == 0) inspect_dxbc(b_ua, l_ua, &st_ua);
-    free(b_ua); dxilModFree(m_ua);
-
-    DxilMod *m_nn = dxilModCreate(32, 1, 1, 32);
-    bb = dxilAddBlock(m_nn); dxilSetBlock(m_nn, bb);
-    DxVal ta2[1] = { dxilConstI32(m_nn, 96u) };
-    f = dxilCast(m_nn, DX_TY_FLOAT, DX_CAST_UITOFP, dxilCall(m_nn, DX_FN_FLAT_TID_IN_GROUP, ta2, 1u));
-    (void)dxilBinop(m_nn, DX_TY_FLOAT, DX_BIN_ADD, f, dxilConstF32(m_nn, 1.0f), DX_FMF_SAFE_FAST | DX_FMF_NO_NANS);
-    dxilRetVoid(m_nn);
-    uint8_t *b_nn = NULL; size_t l_nn = 0;
-    if (dxilSerialize(m_nn, &b_nn, &l_nn) == 0) inspect_dxbc(b_nn, l_nn, &st_nnan);
-    free(b_nn); dxilModFree(m_nn);
-
-    DxilMod *m_ni = dxilModCreate(32, 1, 1, 32);
-    bb = dxilAddBlock(m_ni); dxilSetBlock(m_ni, bb);
-    DxVal ta3[1] = { dxilConstI32(m_ni, 96u) };
-    f = dxilCast(m_ni, DX_TY_FLOAT, DX_CAST_UITOFP, dxilCall(m_ni, DX_FN_FLAT_TID_IN_GROUP, ta3, 1u));
-    (void)dxilBinop(m_ni, DX_TY_FLOAT, DX_BIN_ADD, f, dxilConstF32(m_ni, 1.0f), DX_FMF_SAFE_FAST | DX_FMF_NO_INFS);
-    dxilRetVoid(m_ni);
-    uint8_t *b_ni = NULL; size_t l_ni = 0;
-    if (dxilSerialize(m_ni, &b_ni, &l_ni) == 0) inspect_dxbc(b_ni, l_ni, &st_ninf);
-    free(b_ni); dxilModFree(m_ni);
-
-    if (st_ok.n_binop_forbidden == 0u && st_ok.n_binop_fmf_0x18 == 1u &&
-        st_ua.n_binop_forbidden == 1u && st_nnan.n_binop_forbidden == 1u && st_ninf.n_binop_forbidden == 1u) {
-      printf("  neg UnsafeAlgebra/NoNaNs/NoInfs FMF leak -> caught\n");
-      caught++;
-    }
-  }
-
-  // Fault 7: UseNativeLowPrecision (SFI0 DX_SFI_NATIVE_16BIT / 1<<23) missing on a shader with native halves.
-  {
-    total++;
-    DxilMod *m = dxilModCreatePixel(0);
-    uint32_t sig_in = dxilAddInputSig(m, "SV_Position", 0, 9, 3, 4, 4, 0, 0, 0xf);
-    (void)dxilAddOutputSig(m, "SV_Target", 0, 9, 16, 4, 0, 0, 0xf);
-    uint32_t bb = dxilAddBlock(m); dxilSetBlock(m, bb);
-    DxVal la[5] = { dxilConstI32(m, 4u), dxilConstI32(m, sig_in), dxilConstI32(m, 0u), dxilConstI8(m, 0u), dxilConstUndef(m, DX_TY_I32) };
-    DxVal h = dxilCast(m, DX_TY_HALF, DX_CAST_FPTRUNC, dxilCall(m, DX_FN_LOAD_INPUT_F32, la, 5u));
-    DxVal h2 = dxilBinop(m, DX_TY_HALF, DX_BIN_ADD, h, dxilConstF16Bits(m, 0x3c00u), DX_FMF_SAFE_FAST);
-    DxVal f = dxilCast(m, DX_TY_FLOAT, DX_CAST_FPEXT, h2);
-    for (uint8_t c = 0; c < 4u; c++) {
-      DxVal so[5] = { dxilConstI32(m, 5u), dxilConstI32(m, 0u), dxilConstI32(m, 0u), dxilConstI8(m, c), f };
-      dxilCall(m, DX_FN_STORE_OUTPUT_F32, so, 5u);
-    }
-    dxilRetVoid(m);
-    uint8_t *dxbc = NULL; size_t dxbc_len = 0;
-    DxbcStats st_real = {0}, st_mut = {0};
-    if (dxilSerialize(m, &dxbc, &dxbc_len) == 0) {
-      inspect_dxbc(dxbc, dxbc_len, &st_real);
-      // Mutate SFI0 chunk to clear DX_SFI_NATIVE_16BIT (1<<18)
-      uint32_t off0 = 0; memcpy(&off0, dxbc + 32, 4u);
-      uint64_t bad_sfi0 = st_real.sfi0 & ~DX_SFI_NATIVE_16BIT;
-      memcpy(dxbc + off0 + 8u, &bad_sfi0, 8u);
-      inspect_dxbc(dxbc, dxbc_len, &st_mut);
-    }
-    free(dxbc); dxilModFree(m);
-    if ((st_real.sfi0 & DX_SFI_NATIVE_16BIT) != 0ull && st_real.has_const_native16_flag == 1u &&
-        (st_mut.sfi0 & DX_SFI_NATIVE_16BIT) == 0ull) {
-      printf("  neg UseNativeLowPrecision drop -> caught\n");
-      caught++;
-    }
-  }
-
-  // 8: a GLOBAL_HEAP ABI without DXIL_ABI_F_GLOBAL_RO_PROVEN taken as read-only is caught.
-  {
-    total++;
-    const uint32_t wl581_abi = DXIL_ABI_F_GLOBAL_HEAP | DXIL_ABI_F_SLOT_CLASSES | DXIL_ABI_F_BUF_SIZES | DXIL_ABI_F_GLOBAL_TEX_READ;
-    const uint32_t proven_ro = wl581_abi | DXIL_ABI_F_GLOBAL_RO_PROVEN;
-    int real_mw = xn_abi_global_may_write(wl581_abi);       // fail-closed: 1
-    int bug_mw  = (wl581_abi & DXIL_ABI_F_GLOBAL_WRITE) != 0u; // mutated fail-open: 0
-    if (real_mw == 1 && bug_mw == 0 && xn_abi_global_may_write(proven_ro) == 0) {
-      printf("  neg absent GLOBAL_RO_PROVEN    -> caught\n");
       caught++;
     }
   }

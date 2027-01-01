@@ -394,14 +394,11 @@ struct XnRuntime {
   GfxXsDevice *xs_dev;
   GfxFssmAdapterCtx fssm_ctx;
   uint64_t guest_d3d_dev_va;
-  uint32_t frame_interval_us;
-  _Atomic uint64_t frame_token;
   _Atomic uint64_t present_count;
   _Atomic uint64_t last_ended_ticket;
   OsSpace space;
   M30Glue *glue;
   cpu_aot *aot;
-  uint64_t bridge_va;
 
   // Dynamic console/extra thunk table (d3d12_xs, xapu, chad, xgameruntime, GameInput#1, catch-all traps)
   pthread_mutex_t dyn_mu;
@@ -442,7 +439,6 @@ struct XnRuntime {
   // Scripted --keys "frame:TOKEN:dur,..." gamepad schedule + live window input state
   XnKeyEvent key_events[128];
   uint32_t nkey_events;
-  _Atomic uint32_t live_buttons;
   _Atomic uint32_t last_pushed_buttons;
   _Atomic int last_pushed_analog;
   XnLiveInput live_input;
@@ -1040,7 +1036,7 @@ static XnInputFresh g_input_fresh;       // win_mu, but for the time of the newe
 static void rt_keys_now(XnRuntime *rt, GameInputGamepadState *gs, bool taps) {
   XnLiveInput *in = &rt->live_input;
   const uint32_t keys = atomic_load_explicit(&in->buttons, memory_order_relaxed);
-  gs->buttons = atomic_load_explicit(&rt->live_buttons, memory_order_relaxed) | (taps ? xnTapRead(&in->taps, keys, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) : keys);
+  gs->buttons = taps ? xnTapRead(&in->taps, keys, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) : keys;
   gs->leftThumbstickX = atomic_load_explicit(&in->left_x, memory_order_relaxed);
   gs->leftThumbstickY = atomic_load_explicit(&in->left_y, memory_order_relaxed);
   gs->rightThumbstickX = atomic_load_explicit(&in->right_x, memory_order_relaxed);
@@ -1092,8 +1088,7 @@ static void rt_tick_input(XnRuntime *rt, uint64_t fno) {
     xnativeGameInputPushGamepad(rt->host_gameinput, 0, &tape, 0);
     return;
   }
-  uint32_t mask = atomic_load_explicit(&rt->live_buttons, memory_order_relaxed) |
-                  atomic_load_explicit(&rt->live_input.buttons, memory_order_relaxed);
+  uint32_t mask = atomic_load_explicit(&rt->live_input.buttons, memory_order_relaxed);
   float lx = atomic_load_explicit(&rt->live_input.left_x, memory_order_relaxed);
   float ly = atomic_load_explicit(&rt->live_input.left_y, memory_order_relaxed);
   float rx = atomic_load_explicit(&rt->live_input.right_x, memory_order_relaxed);
@@ -2157,58 +2152,6 @@ static void rt_pacer_follow_frame_gen(XnRuntime *rt) {
   if (xnFgTurned(&decoupled, fg)) gfxFramePacerSetDecoupleHandoff(&rt->pacer, fg);
 }
 
-static void rt_present_sink(void *ctx, void *mtl_tex, uint64_t frame_no,
-                            void (*release_fn)(void *), void *release_ctx) {
-  XnRuntime *rt = (XnRuntime *)ctx;
-  if (!rt || !mtl_tex) {
-    if (release_fn) release_fn(release_ctx);
-    return;
-  }
-  XnThumbCtx *thumb = atomic_load_explicit(&rt->thumb, memory_order_acquire);
-  GfxThumbFrameMeta meta;
-  if (thumb) {
-    memset(&meta, 0, sizeof meta);
-    meta.frame_id = frame_no;
-    rt_snapshot_window_stats(rt, NULL, &meta.displayed_frame_id, NULL, NULL);
-    // Atomic keyed lookup of exact per-frame ticket, draws, flags, and tripwire snapshot
-    // recorded in PresentX BEFORE execPresentPlanesEx(). On ring-miss, has_tw=0 preserves baseline.
-    meta.has_tw = (uint32_t)rt_read_present_meta(rt, frame_no, &meta.ticket, &meta.draws, &meta.flags, &meta.tw);
-    rt_collect_always_on_summary(rt, &meta.summary);
-  }
-  int handed_win = 0;
-  int handed_thumb = 0;
-  XnPresentRef *ref = NULL;
-  rt_pacer_follow_frame_gen(rt);
-  pthread_mutex_lock(&rt->win_mu);
-  XnWindow *win = rt->win;
-  if (win && thumb) {
-    ref = (XnPresentRef *)malloc(sizeof *ref);
-    if (!ref) {
-      xnWindowPresentSink(win, mtl_tex, frame_no, release_fn, release_ctx);
-      handed_win = 1;
-    } else {
-      atomic_init(&ref->refs, 2);
-      ref->orig_fn = release_fn;
-      ref->orig_ctx = release_ctx;
-      xnWindowPresentSink(win, mtl_tex, frame_no, rt_present_ref_drop, ref);
-      handed_win = 1;
-      handed_thumb = 1;
-    }
-  } else if (win) {
-    xnWindowPresentSink(win, mtl_tex, frame_no, release_fn, release_ctx);
-    handed_win = 1;
-  }
-  pthread_mutex_unlock(&rt->win_mu);
-  if (handed_win) {
-    gfxFramePacerMarkPresented(&rt->pacer, frame_no);
-    if (handed_thumb) xnThumbSubmitAsync(thumb, mtl_tex, &meta, rt_present_ref_drop, ref);
-  } else if (thumb) {
-    xnThumbSubmitAsync(thumb, mtl_tex, &meta, release_fn, release_ctx);
-  } else {
-    if (release_fn) release_fn(release_ctx);
-  }
-}
-
 static void rt_present_pair_sink(void *ctx, void *interp_mtl_tex, void *real_mtl_tex,
                                  uint64_t frame_no, uint64_t real_frame_ns,
                                  void (*release_fn)(void *), void *release_ctx) {
@@ -2258,6 +2201,11 @@ static void rt_present_pair_sink(void *ctx, void *interp_mtl_tex, void *real_mtl
   } else {
     if (release_fn) release_fn(release_ctx);
   }
+}
+
+static void rt_present_sink(void *ctx, void *mtl_tex, uint64_t frame_no,
+                            void (*release_fn)(void *), void *release_ctx) {
+  rt_present_pair_sink(ctx, NULL, mtl_tex, frame_no, 0, release_fn, release_ctx);
 }
 
 static XnConfig g_xn_config;   // tentative: defined (initialized) below, with the env read
@@ -2617,10 +2565,7 @@ static int rt_kid_start(XnRuntime *rt) {
   return 0;
 }
 
-// Opt-in Series X upscaler picker override (strictly OFF by default; armed only on Series X when
-// opt-in scaling or --frame-gen is active). Redirects kind 6 (the game's TAA2) -> kind 7 (FSR) so
-// the title routes through ffxCreateContext/ffxDispatch -> MetalFX Temporal + Metal 4 FG
-// while retaining all Series X (.xbx) visual quality settings, lighting, RT, and LODs.
+// When enabled, the Series X upscaler uses FSR so the game can request frame generation.
 static void dyn_upscaler_picker_fsr(cpu_ctx *ctx, void *user) {
   XnRuntime *rt = (XnRuntime *)user;
   HostRt *hrt = m30GlueHostRt(rt->glue);
@@ -3023,7 +2968,6 @@ static void rt_texmem_frame(XnRuntime *rt, uint64_t f3d) {
   if (rt->exec) execLeftBoundSay(rt->exec, 0);
   gone_line(rt->exec, rt->tm, f3d);
   if (rt->exec) execNoStorageSay(rt->exec, 0);
-  xnTmGameBehindSay(rt->tm, 0);
   if (big.gaps)   // XNATIVE_MEMGATE=1. open_frames: so far, of those that still wait
     fprintf(stderr, "[TM_WAY4_GAP] f3d=%llu finer_levels_held_back=%llu frames=%llu max_frames=%llu open=%llu open_frames=%llu\n", (unsigned long long)f3d, (unsigned long long)big.gaps, (unsigned long long)big.gap_frames,
             (unsigned long long)big.gap_max_frames, (unsigned long long)big.gap_open, (unsigned long long)(big.gap_open * (f3d + 1) - big.gap_open_since));
@@ -3107,7 +3051,6 @@ static void rt_texmem_report(XnRuntime *rt) {
   rt_log("[TEXMEM] exit, fills left out as they should be, their memory had gone in the game's own order: %llu put behind the unmap, %llu when the page had gone, %llu made by an edit; in part: %llu %llu %llu | pages unmapped=%llu, kept in %llu KiB",
          U(o.left[1]), U(o.left[2]), U(o.left[3]), U(o.half[1]), U(o.half[2]), U(o.half[3]), U(o.taken), U(o.table_bytes >> 10));
   if (rt->exec) execNoStorageSay(rt->exec, 64);
-  xnTmGameBehindSay(rt->tm, 64);
   rt_log("[TEXMEM] exit: taken=%llu shared=%llu refused=%llu jobs=%llu job_bytes=%llu early=%llu conservative=%llu exports=%llu copied_into=%llu held_writes=%llu mark_late=%llu mark_late_maybe=%llu "
          "reported_again=%llu given_back=%llu freed_bytes=%llu kept=%llu ended=%llu waiting=%llu ended_use=%llu sync_ms=%.1f sync_max_ms=%.2f joined=%llu joined_bytes=%llu",
          U(g.taken), U(g.shared), U(g.refused), U(g.jobs), U(g.job_bytes), U(g.early), U(g.conservative), U(g.exports), U(g.copied), U(g.held_writes), U(g.late), U(g.late_maybe),
@@ -3385,7 +3328,7 @@ static void dyn_reg_open(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
 
 // The game reads ConsoleMode as 0x60 for Series S or 0x64 for Series X and can hit a breakpoint for other values.
 static XnConfig g_xn_config = {0x60u, 0, XN_HUD_COMPACT, 0,
-                               0, 0, 0, {0}, 0, 0.0, 0, 400u, 350u, 3, 1, 0, 0, 0};
+                               0, 0, 0, {0}, 0, 0.0, 0, 400u, 350u, 1, 0, 0, 0};
 #define g_console_mode (g_xn_config.console_mode) // 0x60 = Lockhart / Series S (not Series X)
 
 // Returns -1 on an invalid value (err filled), 1 when the env var set a mode, 0 when unset.
@@ -3394,10 +3337,8 @@ static int rt_console_mode_from_env(char *err, size_t cap) {
   return g_xn_config.console_mode_explicit;
 }
 
-// The device name follows the console mode only when it was set explicitly.
-static int rt_console_mode_explicit(void) { return g_xn_config.console_mode_explicit; }
 static const char *rt_console_form_name(void) {
-  return rt_console_mode_explicit() && g_console_mode == 0x60u ? "Xbox Series S" : "Xbox Series X";
+  return g_console_mode == 0x60u ? "Xbox Series S" : "Xbox Series X";
 }
 
 static void dyn_reg_query(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
@@ -3413,7 +3354,7 @@ static void dyn_reg_query(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
   rt_log("Registry RegQueryValueExW(hkey=0x%llx, val='%s')", (unsigned long long)g[CPU_RCX], val);
   if (strcasecmp(val, "ConsoleMode") == 0) {
     uint32_t ty = 4 /* REG_DWORD */, v = g_console_mode, sz = 4;
-    if (rt_console_mode_explicit()) rt_log("Registry ConsoleMode -> 0x%x (%s)", v, v == 0x64u ? "Anaconda/Series X" : "Lockhart/Series S");
+    if (g_xn_config.console_mode_explicit) rt_log("Registry ConsoleMode -> 0x%x (%s)", v, v == 0x64u ? "Anaconda/Series X" : "Lockhart/Series S");
     if (type_va) hostWrite(m30GlueHostRt(rt->glue), type_va, &ty, 4);
     if (data_va) hostWrite(m30GlueHostRt(rt->glue), data_va, &v, 4);
     if (cb_va)   hostWrite(m30GlueHostRt(rt->glue), cb_va, &sz, 4);
@@ -3762,6 +3703,13 @@ static void dyn_ws2_call(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
 
 static uint64_t wasapi_create_enumerator(XnRuntime *rt);
 
+static void fmt_guid_le(const uint8_t b[16], char out[40]) {
+  uint32_t d1 = 0; uint16_t d2 = 0, d3 = 0;
+  memcpy(&d1, b, 4); memcpy(&d2, b + 4, 2); memcpy(&d3, b + 6, 2);
+  snprintf(out, 40, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
 static void dyn_com_core(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
                          const char *dll, const char *name, uint32_t ord) {
   (void)caller; (void)dll; (void)ord;
@@ -3776,13 +3724,8 @@ static void dyn_com_core(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
     if (g[CPU_RCX]) hostRead(m30GlueHostRt(rt->glue), g[CPU_RCX], clsid, 16);
     if (g[CPU_R9])  hostRead(m30GlueHostRt(rt->glue), g[CPU_R9], iid, 16);
     char cs[40], is[40];
-    uint32_t d1 = 0; uint16_t d2 = 0, d3 = 0;
-    memcpy(&d1, clsid, 4); memcpy(&d2, clsid + 4, 2); memcpy(&d3, clsid + 6, 2);
-    snprintf(cs, sizeof cs, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             d1, d2, d3, clsid[8], clsid[9], clsid[10], clsid[11], clsid[12], clsid[13], clsid[14], clsid[15]);
-    memcpy(&d1, iid, 4); memcpy(&d2, iid + 4, 2); memcpy(&d3, iid + 6, 2);
-    snprintf(is, sizeof is, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             d1, d2, d3, iid[8], iid[9], iid[10], iid[11], iid[12], iid[13], iid[14], iid[15]);
+    fmt_guid_le(clsid, cs);
+    fmt_guid_le(iid, is);
     if (strcmp(cs, "bcde0395-e52f-467c-8e3d-c4579291692e") == 0) {
       if (!ppv_va) { g[CPU_RAX] = (uint64_t)(uint32_t)E_POINTER; return; }
       // CLSID_MMDeviceEnumerator -> WASAPI COM proxy backed by XnAudioRing + CoreAudio
@@ -3884,13 +3827,6 @@ static void dyn_env_and_fmt(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
     g[CPU_RAX] = 0; return;
   }
   g[CPU_RAX] = 0;
-}
-
-static void fmt_guid_le(const uint8_t b[16], char out[40]) {
-  uint32_t d1 = 0; uint16_t d2 = 0, d3 = 0;
-  memcpy(&d1, b, 4); memcpy(&d2, b + 4, 2); memcpy(&d3, b + 6, 2);
-  snprintf(out, 40, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-           d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
 }
 
 #include "xnative_xgr.inc"
@@ -4028,10 +3964,8 @@ static void xgr_slot_trampoline(cpu_ctx *ctx, void *user) {
     }
     if (slot == 4) { // XSystemGetDeviceType: 6 Lockhart, 7 Anaconda; follows ConsoleMode
       uint64_t dt = g_console_mode == 0x64u ? 7u : 6u;
-      if (rt_console_mode_explicit())
-        rt_log("XGR IXSystemImpl::GetDeviceType -> %s (%llu)", dt == 7u ? "XboxScarlettAnaconda" : "XboxScarlettLockhart",
-               (unsigned long long)dt);
-      else rt_log("XGR IXSystemImpl::GetDeviceType -> XboxScarlettAnaconda (6)");
+      rt_log("XGR IXSystemImpl::GetDeviceType -> %s (%llu)", dt == 7u ? "XboxScarlettAnaconda" : "XboxScarlettLockhart",
+             (unsigned long long)dt);
       g[CPU_RAX] = dt; return;
     }
   }
@@ -5985,20 +5919,15 @@ typedef struct {
 
 static struct {
   pthread_mutex_t mu;
-  int mu_inited;
   uint64_t status_pool_va;
   XnChadStream streams[CHAD_MAX_STREAMS];
-} g_chad;
+} g_chad = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static void dyn_chad_dispatch(XnRuntime *rt, cpu_ctx *ctx, uint64_t caller,
                               const char *dll, const char *name, uint32_t ord) {
   (void)caller; (void)dll; (void)ord;
   uint64_t *g = cpu_ctx_gpr(ctx);
   HostRt *hrt = m30GlueHostRt(rt->glue);
-  if (!g_chad.mu_inited) {
-    pthread_mutex_init(&g_chad.mu, NULL);
-    g_chad.mu_inited = 1;
-  }
   if (strcmp(name, "XDspConnectWithMaximumStreamLimit") == 0) {
     pthread_mutex_lock(&g_chad.mu);
     if (!g_chad.status_pool_va) {
@@ -8350,18 +8279,12 @@ static int rt_gpu_map_async_maps(XnRuntime *rt, const ExecMap *maps, uint32_t nm
 // Coalesce a scatter's adjacent VAs into runs (first_page: the index into the scatter's page list).
 static ExecMap *rt_scatter_runs(const uint64_t *vas, uint32_t n, uint32_t *nruns_out) {
   uint32_t nruns = 0;
-  for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
-    nruns++;
-    i = j;
-  }
+  for (uint32_t i = 0; i < n; i = xnEditRunEnd(vas, n, MEM_PAGE, i)) nruns++;
   ExecMap *maps = malloc((size_t)(nruns ? nruns : 1u) * sizeof(ExecMap));
   if (!maps) return NULL;
   uint32_t r = 0;
   for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
+    uint32_t j = xnEditRunEnd(vas, n, MEM_PAGE, i);
     maps[r++] = (ExecMap){.va = vas[i], .first_page = i, .pages = j - i};
     i = j;
   }
@@ -8508,8 +8431,7 @@ static int rt_phys_map(void *ctx, uint64_t va, const uint32_t *pages, uint32_t n
 static void rt_maps_hold_flush_scatter(XnRuntime *rt, const uint64_t *vas, uint32_t n) {
   if (!xnMapsHoldCount(&rt->maps_hold) && !rt->maps_hold.nrest) return;
   for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
+    uint32_t j = xnEditRunEnd(vas, n, MEM_PAGE, i);
     const uint64_t lo = vas[i], hi = vas[j - 1] + MEM_PAGE;
     xnMapsHoldSeen(&rt->maps_hold, lo, hi, 0, 0);
     (void)xnMapsHoldFlushVa(&rt->maps_hold, &lo, &hi, 1);
@@ -8526,12 +8448,7 @@ static int rt_gpu_map_queue_scatter(XnRuntime *rt, void *inner_queue, const uint
   if (rt_refill_on()) atomic_fetch_add_explicit(&g_refill_title_queue, n, memory_order_relaxed);
   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   uint32_t nruns = 0;
-  for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
-    nruns++;
-    i = j;
-  }
+  for (uint32_t i = 0; i < n; i = xnEditRunEnd(vas, n, MEM_PAGE, i)) nruns++;
   ExecMap *maps = malloc((size_t)nruns * sizeof(ExecMap));
   XnPendingCpm *pend = calloc(1, sizeof *pend);
   if (!maps || !pend) { free(maps); free(pend); return -1; }
@@ -8547,8 +8464,7 @@ static int rt_gpu_map_queue_scatter(XnRuntime *rt, void *inner_queue, const uint
   uint8_t has_pg = 0;
   uint32_t r = 0;
   for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
+    uint32_t j = xnEditRunEnd(vas, n, MEM_PAGE, i);
     maps[r++] = (ExecMap){.va = vas[i], .first_page = i, .pages = j - i};
     if (vas[i] < vmin) vmin = vas[i];
     uint64_t vend = vas[i] + (uint64_t)(j - i) * MEM_PAGE;
@@ -8589,21 +8505,8 @@ static int rt_gpu_map_scatter(XnRuntime *rt, const uint64_t *vas, const uint32_t
   if (!rt || !rt->exec || !n) return 0;
   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   uint32_t nruns = 0;
-  for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
-    nruns++;
-    i = j;
-  }
-  ExecMap *maps = malloc((size_t)nruns * sizeof(ExecMap));
+  ExecMap *maps = rt_scatter_runs(vas, n, &nruns);
   if (!maps) return -1;
-  uint32_t r = 0;
-  for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
-    maps[r++] = (ExecMap){.va = vas[i], .first_page = i, .pages = j - i};
-    i = j;
-  }
   rt_maps_origin_note(rt, maps, nruns, pages);
   int ok = execMapSync(rt->exec, maps, nruns, pages, n);
   free(maps);
@@ -8629,12 +8532,7 @@ static int rt_phys_scatter(void *ctx, const uint64_t *vas, const uint32_t *pages
   uint64_t rva_stack[SCATTER_RUNS_STACK], rlen_stack[SCATTER_RUNS_STACK];
   uint64_t *rva = rva_stack, *rlen = rlen_stack;
   uint32_t nruns = 0;
-  for (uint32_t i = 0; i < n;) {
-    uint32_t j = i + 1;
-    while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
-    nruns++;
-    i = j;
-  }
+  for (uint32_t i = 0; i < n; i = xnEditRunEnd(vas, n, MEM_PAGE, i)) nruns++;
   if (nruns > SCATTER_RUNS_STACK) {
     rva = malloc((size_t)nruns * sizeof *rva);
     rlen = malloc((size_t)nruns * sizeof *rlen);
@@ -8648,8 +8546,7 @@ static int rt_phys_scatter(void *ctx, const uint64_t *vas, const uint32_t *pages
   if (rva) {
     uint32_t r = 0;
     for (uint32_t i = 0; i < n;) {
-      uint32_t j = i + 1;
-      while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
+      uint32_t j = xnEditRunEnd(vas, n, MEM_PAGE, i);
       rva[r] = vas[i];
       rlen[r] = (uint64_t)(j - i) * MEM_PAGE;
       r++;
@@ -8670,8 +8567,7 @@ static int rt_phys_scatter(void *ctx, const uint64_t *vas, const uint32_t *pages
   if (rc == 0 && n > 0) {
     if (!pages) {
       for (uint32_t i = 0; i < n;) {
-        uint32_t j = i + 1;
-        while (j < n && vas[j] == vas[j - 1] + MEM_PAGE) j++;
+        uint32_t j = xnEditRunEnd(vas, n, MEM_PAGE, i);
         rt_placed_evict_unmapped_range(rt, vas[i], (uint64_t)(j - i) * MEM_PAGE);
         i = j;
       }

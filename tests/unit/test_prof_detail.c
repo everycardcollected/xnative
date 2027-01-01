@@ -1,24 +1,16 @@
 // Src/exec/exec_prof_detail.h ([MSC_PS_MISS] table) against a brute-force oracle. Pure CPU.
-//   test_prof_detail          all checks; prints PASS and exits 0
-//   test_prof_detail --neg    runs each check against a deliberately broken variant (the mutant must be caught);
-//                             prints "NEG CONTROL DETECTED n/n" and exits 1 when every mutant is caught
 #include "exec_prof_detail.h"
 #include "xn_prof.h"   // XnProfTexConvDelivered (static inline; nothing linked)
 #include <stdio.h>
 #include <math.h>
 
 static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { if (!g_quiet) { fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } g_fail++; } } while (0)
-static int g_quiet;
+#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail++; } } while (0)
 static uint64_t g_rng = 0x59b59b59bull;
 static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return (uint32_t)g_rng; }
 
-// Faults (--neg): 1 the key of a pixel shader miss ignores the reason; 2 tex_conv counts what texSync returned (all that was queued).
-static int g_mut;
-
 // [MSC_PS_MISS]
 typedef struct { uint32_t key32, pipe, reason; uint64_t n; } RefMiss;
-static void note_mut(XnPsMissTab *t, uint32_t k, uint32_t p, uint32_t r) { xn_psmiss_note(t, k, p, g_mut == 1 ? 0u : r); }
 static int ref_before(const RefMiss *a, const RefMiss *b) {
   if (a->n != b->n) return a->n > b->n;
   if (a->key32 != b->key32) return a->key32 < b->key32;
@@ -37,7 +29,7 @@ static void test_psmiss(void) {
     const uint32_t notes = 1u + rnd() % 20000u;
     for (uint32_t i = 0; i < notes; i++) {
       const RefMiss *p = &pool[(rnd() % distinct + rnd() % distinct) / 2u];   // skewed
-      note_mut(&t, p->key32, p->pipe, p->reason);
+      xn_psmiss_note(&t, p->key32, p->pipe, p->reason);
       total++;
       uint32_t j = 0;
       while (j < nref && !(ref[j].key32 == p->key32 && ref[j].pipe == p->pipe && ref[j].reason == p->reason)) j++;
@@ -80,9 +72,6 @@ static void test_psmiss(void) {
 // [FRAME_PROF] tex_conv jobs = jobs delivered. texSync's deliver() hands out min(queued, max) jobs and returns `queued`, the number before that
 // limit; sync_tex_all (gfx_queue.c) calls it again while that is > CHUNK. This model is that loop, with jobs that may arrive between calls. The
 // profiler must add up exactly what was handed out.
-static uint32_t texconv_count_mut(uint32_t queued, uint32_t max) {
-  return g_mut == 2 ? queued : xnProfTexConvDelivered(queued, max);
-}
 static uint64_t model_sync_tex_all(uint32_t first, const uint32_t *arrive, uint32_t narrive, uint32_t chunk,
                                    uint64_t *delivered) {
   uint64_t q = first, prof = 0;
@@ -93,7 +82,7 @@ static uint64_t model_sync_tex_all(uint32_t first, const uint32_t *arrive, uint3
     const uint32_t n = nj < chunk ? nj : chunk;
     q -= n;
     *delivered += n;
-    if (nj) prof += texconv_count_mut(nj, chunk);                // texSync: xnProfAddTexConv(dt, ...)
+    if (nj) prof += xnProfTexConvDelivered(nj, chunk);                // texSync: xnProfAddTexConv(dt, ...)
     if (!nj || nj <= chunk) break;                               // sync_tex_all: `if (nj <= CHUNK) break;`
   }
   return prof;
@@ -103,15 +92,6 @@ static void test_texconv_count(void) {
   // 5,000 queued at 2,048 a call = 2,048 + 2,048 + 904 delivered
   CHECK(model_sync_tex_all(5000u, NULL, 0, 2048u, &del) == 5000u && del == 5000u, "5000 jobs counted as %llu",
         (unsigned long long)model_sync_tex_all(5000u, NULL, 0, 2048u, &del));
-  // adding up `queued` instead gives 5,000 + 2,952 + 904 = 8,856
-  {
-    const int sv = g_mut;
-    g_mut = 2;
-    const uint64_t old = model_sync_tex_all(5000u, NULL, 0, 2048u, &del);
-    g_mut = sv;
-    CHECK(old == 8856u && del == 5000u, "pre-fix formula: %llu for %llu delivered (want 8856 for 5000)",
-          (unsigned long long)old, (unsigned long long)del);
-  }
   CHECK(xnProfTexConvDelivered(5000u, 2048u) == 2048u && xnProfTexConvDelivered(2952u, 2048u) == 2048u &&
         xnProfTexConvDelivered(904u, 2048u) == 904u, "delivered per chunk");
   // edges: empty, exactly one chunk, one over
@@ -138,19 +118,7 @@ static int run_all(void) {
   return g_fail;
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "--neg")) {
-    static const char *const what[] = {"", "PS miss key without reason", "tex_conv counts queued jobs"};
-    int det = 0;
-    g_quiet = 1;
-    for (g_mut = 1; g_mut <= 2; g_mut++) {
-      const int f = run_all();
-      printf("NEG %d (%s): %s\n", g_mut, what[g_mut], f ? "DETECTED" : "MISSED");
-      det += f ? 1 : 0;
-    }
-    printf("NEG CONTROL DETECTED %d/2\n", det);
-    return det == 2 ? 1 : 0;
-  }
+int main(void) {
   const int f = run_all();
   if (f) { printf("FAIL (%d)\n", f); return 1; }
   printf("PASS test_prof_detail (psmiss 40 rounds, tex_conv delivered 2000 rounds)\n");

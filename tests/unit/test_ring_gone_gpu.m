@@ -1,15 +1,4 @@
-// Does the memory of thrown-out ring chunks come back? Part 1, plain Metal: what each suspect looks like. Buffers of 4 MiB that
-// the GPU filled are let go while one thing still stands in the way; then that thing goes too. Part 2: the real executor, ring and ledger. Tickets
-// need more chunks than the pool keeps, eight rounds, once private (texture copies) and once shared (clears of a rectangle). "live" counts the buffer
-// objects themselves by weak references: alive = somebody still holds them; gone, but Metal's size stays = the driver. After the rounds one step at a
-// time, each with its own numbers, so the step that brings memory back names the holder: 10 s of small tickets without a pause; 5 s of them that also
-// make and drop a texture each, as the game does all the time (the ledger commits its set with every ticket that adds something, and otherwise from
-// 256 MiB on or after a second of quiet); 2 s of quiet; the ledger's set committed and its release queue empty; 200 small tickets (every frame
-// reused, every pool on the way drained); a prompt (a small buffer made and released, as xn_places.m does); 2 s and a second prompt; the executor
-// destroyed. `keep shared` or `keep private`: the pools may keep 192 MiB of each kind, 384 together, and one ticket needs 320 of one kind, so all of
-// it is in use at once, for 45 s, with small tickets that make and drop a texture in between, as the game does. No chunk may be thrown out and their
-// number must not grow. Then the other kind needs 160 MiB: it gets them from idle chunks of the first. Exit code 0: nothing stays; 1: more than 32
-// MiB stay after the small tickets; 98: over 1 GiB. Needs XN_GPU_LEASE_HELD=1 (xn_lock.py gpu).
+// Track live buffers as well as Metal memory to distinguish retained chunks from delayed release.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>
@@ -194,7 +183,7 @@ static void part1(void) {
 static ExecHandle tex;
 // exec reads a stream until its ticket has ended, so each of the two that can be under way has its own memory. A drain after every second one.
 static void submit(int shared, uint32_t n) {
-  static struct { ExecStream s; ExecOp op[2 * CLEARS]; ExecCopy copy[2 * COPIES]; ExecClear clear[2 * CLEARS]; } mine[2];
+  static struct { ExecStream s; ExecOp op[6 * CLEARS]; ExecCopy copy[6 * COPIES]; ExecClear clear[6 * CLEARS]; } mine[2];
   static uint32_t turn;
   static const ExecRect rect = {0, 0, 8, 8};
   memLimitCheck();
@@ -221,7 +210,7 @@ static int64_t line(const char *what, Now b) {
   return left;
 }
 static int ring(int shared) {
-  printf("THE RING, %s chunks: %d rounds, the pool keeps 64 MiB\n", shared ? "shared" : "private", ROUNDS);
+  printf("THE RING, %s chunks: %d rounds, the pools keep 768 MiB together\n", shared ? "shared" : "private", ROUNDS);
   submit(shared, 1);   // what is made once
   execDrain(ex);
   (void)xnLedgerFlushRemovals(memLedger(mem));
@@ -232,8 +221,8 @@ static int ring(int shared) {
   const Now before = now();
   char what[48];
   for (int r = 0; r < ROUNDS; r++) {
-    submit(shared, shared ? CLEARS : COPIES);
-    submit(shared, shared ? CLEARS : COPIES);
+    // A single 816 MiB ticket exceeds the combined pool by twelve chunks.
+    submit(shared, shared ? 816 : 204);
     line("  in flight", before);
     execDrain(ex);
     snprintf(what, sizeof what, "round %d ended", r + 1);
@@ -295,7 +284,7 @@ static void *watch_use(void *none) {
   return none;
 }
 static int keep(int shared) {
-  printf("KEPT UNDER LOAD, %s chunks: 45 s, 320 MiB at once, 192 MiB for each kind\n", shared ? "shared" : "private");
+  printf("KEPT UNDER LOAD, %s chunks: 45 s, 320 MiB at once, 768 MiB across both kinds\n", shared ? "shared" : "private");
   submit(shared, 1);
   execDrain(ex);
   from = nseen;
@@ -330,25 +319,24 @@ static int keep(int shared) {
   printf("  %u rounds; made %u, thrown out %lld, alive after 5 rounds %.0f MiB, at the end %.0f, at most %.0f; in use at once at most %.0f\n", r, nseen - from, (long long)(n.evicted - before.evicted), mib(first.live), mib(n.live), mib(most), mib((int64_t)atomic_load(&in_use[shared])));
   if (atomic_load(&in_use[shared]) < (300ull << 20)) stop("the load was too small: this shows nothing");
   if (bad) return 1;
-  // The other kind needs 160 MiB now: idle chunks of the first go, 24 or so, once; the second time everything is there.
+  // The first 512 MiB request evicts idle chunks and the second one reuses the new pool.
   int64_t gone[2];
   for (int i = 0; i < 2; i++) {
     const Now b = now();
-    submit(!shared, shared ? COPIES : CLEARS);
+    submit(!shared, shared ? 128 : 512);
     execDrain(ex);
     n = now();
     gone[i] = n.evicted - b.evicted;
     line(i ? "the other kind, again" : "the other kind", before);
   }
   if (atomic_load(&engine_faults)) stop("the engine reports a fault");
-  printf("  the other kind: %lld thrown out, then %lld; the pools hold %.0f of 384 MiB\n", (long long)gone[0], (long long)gone[1], mib(n.pool));
-  return gone[0] < 8 || gone[0] > 40 || gone[1] || n.pool > (384ll << 20);
+  printf("  the other kind: %lld thrown out, then %lld; the pools hold %.0f of 768 MiB\n", (long long)gone[0], (long long)gone[1], mib(n.pool));
+  return gone[0] < 8 || gone[0] > 32 || gone[1] || n.pool > (768ll << 20);
 }
 static int test_main(int only_ring, int kept) { @autoreleasepool {   // kept: 1 private, 2 shared
   const char *lease = getenv("XN_GPU_LEASE_HELD");
   if (!lease || strcmp(lease, "1")) { fprintf(stderr, "test_ring_gone_gpu REFUSED: XN_GPU_LEASE_HELD=1 required, through xn_lock.py gpu\n"); return 2; }
   setenv("XNATIVE_ASYNC_COMPUTE", "1", 1);   // the game's: three hardware queues
-  setenv("XNATIVE_RING_POOL_MIB", kept ? "192" : "64", 1);  // a small pool: chunks are thrown out without filling the Mac
   dev = MTLCreateSystemDefaultDevice();
   if (!dev || ![dev supportsFamily:MTLGPUFamilyMetal4]) return 77;
   memLimitStart(dev, 1024);

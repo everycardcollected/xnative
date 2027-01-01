@@ -1,4 +1,4 @@
-// dxil_abi.h: Pure POD ABI description for Rank 2B DXIL SM 6.6 -> Apple MSC 4.0.4 compute pipelines.
+// This layout tells the executor how to bind resources for converted DXIL shaders.
 #ifndef XNATIVE_GPUC_DXIL_ABI_H
 #define XNATIVE_GPUC_DXIL_ABI_H
 
@@ -55,11 +55,8 @@ typedef struct {
   uint8_t  kind;      // DX_BIND_*
   uint8_t  dim;       // AMD image dim (0=1D,1=2D,2=3D,3=CubeA,4=1DA,5=2DA)
   uint8_t  comp_ty;   // 0=F32, 1=U32, 2=I32, 3=runtime class for images
-  uint8_t  atomic_u32; // DX_BIND_UAV: 1 = atomic-capable R32Uint, DX_ATOM_U64 (2) = R86-26 RWTexture2D<uint64_t>,
-                       //   DX_ATOM_U32_ONLY (3) = R86-69 is_null-guarded 32-bit atomic only (null binds ID 0).
-                       // DX_BIND_SRV (SLOT_CLASSES): DX_SRV_NORM_UNORM (1) / DX_SRV_NORM_SNORM (2) / 0 = any.
-                       // DX_BIND_TYPED_SRV/UAV (dim==0): spec_mode+1 (0=dynamic); dim 1..4: DX_TB_D16 + class + 1 (dxTypedFixed).
-  uint32_t min_bytes; // R86-69: proven min byte length (>0 => elided static bounds checks; verified at bind)
+  uint8_t  atomic_u32; // This encodes the atomic mode for UAVs, normalization for texture reads or the format mode for typed buffers.
+  uint32_t min_bytes; // Buffers use a verified minimum length in bytes and views use DX_VIEW_BY_FACT.
 } DxilResEntry;
 
 typedef struct {
@@ -80,11 +77,8 @@ enum {
   DXIL_ABI_F_GLOBAL_HEAP = 1u << 0, // Uses RootCB0 (b0,space1) + global d->mscViews/d->mscSamplers heaps
   DXIL_ABI_F_HAS_1D_OP   = 1u << 1, // Shader executes any 1D/1DArray MIMG op (needs 1D->2D mirror sync)
   DXIL_ABI_F_HAS_1D_UAV  = 1u << 2, // Shader writes a 1D/1DArray MIMG UAV (image_store/image_atomic)
-  // R86-20b-1: exec must never bind this stage on MSC; the ABI exists only so LS can enumerate its static UAV rows.
-  // Not a class-variant base flag. Since R86-26 the emitter no longer sets it (64-bit image atomics are native
-  // DX_ATOM_U64 UAVs); exec still honours it.
+  // The executor still honors this flag on older stages that require the legacy pipeline.
   DXIL_ABI_F_LEGACY_ONLY = 1u << 7,
-  // R86-69: split GLOBAL_HEAP read-only vs global writes / bindless texture reads + static min_bytes guard.
   DXIL_ABI_F_GLOBAL_WRITE     = 1u << 8,  // GLOBAL_HEAP shader executes a live dynamic/global store or atomic
   DXIL_ABI_F_GLOBAL_TEX_READ  = 1u << 9,  // GLOBAL_HEAP shader resolves a live dynamic/bindless texture view
   DXIL_ABI_F_MIN_BUF_SIZE     = 1u << 10, // Specialized .st.classes variant elided static CB/BUF bounds via min_bytes

@@ -62,12 +62,13 @@ enum {
 #define XN_BD_NRANGE 32u
 #define XN_BD_NTEX 32u
 
-typedef struct { uint64_t lo, hi; } XnBdRange; // [lo, hi)
+#include "exec_access.h"
+typedef XnAccessRange XnBdRange;
 
 // Diagnostic reasons a set is unbounded / inexact (XnBdAcc.why; counted per inexact_p / inexact_c flush).
 enum {
   XN_BD_WHY_BUF_BIG = 0,      // buffer range > XN_BD_PHYS_MAXWALK pages, or no BUF_BIG cache: buf_*_all
-  XN_BD_WHY_BUF_FRAG,         // buffer range > XN_BD_PHYS_MAXRUN physical runs: buf_*_all
+  XN_BD_WHY_BUF_FRAG,         // Reserved for the barrier report.
   XN_BD_WHY_BUF_UNBACKED,     // buffer range outside mem / unbacked / host page: buf_*_all
   XN_BD_WHY_BUF_VSHARP,       // V# unread or remapped by the binder (CB heap, 0xc5 tag, band): buf_*_all
   XN_BD_WHY_INEX_GLOB,        // GLOBAL_HEAP program: inexact
@@ -225,45 +226,9 @@ static inline void xn_bd_acc_copy(XnBdAcc *dst, const XnBdAcc *src) {
 // cap, the two closest neighbours merge (a superset). Never loses coverage. Returns 1 when the cap forced a merge across a gap
 // (XnBdAcc.merged), else 0.
 static inline int xn_bd_range_add(XnBdRange *v, uint8_t *n, uint32_t cap, uint64_t lo, uint64_t hi) {
-  if (lo >= hi || cap == 0u || cap > XN_BD_NRANGE) return 0;
-  XnBdRange t[XN_BD_NRANGE + 1u];
-  uint32_t k = 0u, m = *n;
-  if (m > cap) m = cap;
-  uint32_t i = 0u;
-  while (i < m && v[i].lo < lo) t[k++] = v[i++];
-  t[k++] = (XnBdRange){lo, hi};
-  while (i < m) t[k++] = v[i++];
-  uint32_t w = 0u;
-  for (uint32_t j = 0; j < k; j++) {
-    if (w > 0u && t[j].lo <= t[w - 1u].hi) {
-      if (t[j].hi > t[w - 1u].hi) t[w - 1u].hi = t[j].hi;
-    } else {
-      t[w++] = t[j];
-    }
-  }
-  const int over = w > cap;
-  if (over) {
-    if (XN_BD_NEG & XN_BD_NEG_MERGE) {
-      // negative control: drop the inserted range (loses coverage)
-      uint32_t d = 0u;
-      for (uint32_t j = 0; j < w; j++) if (t[j].lo == lo && t[j].hi == hi) { d = j; break; }
-      for (uint32_t j = d; j + 1u < w; j++) t[j] = t[j + 1u];
-      w--;
-    } else {
-      uint32_t best = 0u;
-      uint64_t gap = UINT64_MAX;
-      for (uint32_t j = 0; j + 1u < w; j++) {
-        uint64_t g = t[j + 1u].lo - t[j].hi;
-        if (g < gap) { gap = g; best = j; }
-      }
-      t[best].hi = t[best + 1u].hi;
-      for (uint32_t j = best + 1u; j + 1u < w; j++) t[j] = t[j + 1u];
-      w--;
-    }
-  }
-  memcpy(v, t, (size_t)w * sizeof *t);
-  *n = (uint8_t)w;
-  return over;
+  if (cap > XN_BD_NRANGE) return 0;
+  XnAccessRange t[XN_BD_NRANGE + 1u];
+  return xn_access_add(t, v, n, cap, lo, hi, XN_BD_NEG & XN_BD_NEG_MERGE);
 }
 static inline void xn_bd_acc_buf_r(XnBdAcc *a, uint64_t lo, uint64_t hi) { a->merged |= (uint8_t)xn_bd_range_add(a->br, &a->nbr, XN_BD_NRANGE, lo, hi); }
 static inline void xn_bd_acc_buf_w(XnBdAcc *a, uint64_t lo, uint64_t hi) { a->merged |= (uint8_t)xn_bd_range_add(a->bw, &a->nbw, XN_BD_NRANGE, lo, hi); }
@@ -306,14 +271,6 @@ static inline void xn_bd_widen_tex_sl(XnBdAcc *a, int write, uint32_t why_bit, i
   if (sl_active && !(XN_BD_NEG & XN_BD_NEG_SL)) xn_bd_widen_buf(a, write, why_bit);
 }
 static inline void xn_bd_set_inexact(XnBdAcc *a, uint16_t why) { a->inexact = 1u; a->why_inex |= why; a->why |= why; }
-// A packed GLOBAL_HEAP compute shader is taken as read-only only when the pack entry carries a validator-proven global_ro_proven=true and
-// the stock ABI has no global write either.
-static inline int xn_bd_global_may_write(int is_global, int abi_may_write,
-                                         int pack_runs, int pack_ro_proven, int split_on) {
-  if (!is_global) return 0;
-  if (pack_runs && !pack_ro_proven) return 1;
-  return split_on ? abi_may_write : 1;
-}
 // Apply GLOBAL_HEAP / GLOBAL_WRITE / GLOBAL_TEX_READ flags to a collected access set. Returns 1 when exact writes are preserved
 // (non-global, or read-only global heap with split_on, XNATIVE_GLOBAL_HEAP_SPLIT); 0 when the dispatch must be treated as inexact (global
 // write or split_on == 0).
@@ -384,10 +341,6 @@ static inline void xn_bd_acc_union_in_place(XnBdAcc *d, const XnBdAcc *s) {
   if (!d->tex_r_all) for (uint32_t i = 0; i < s->ntr; i++) xn_bd_acc_tex_r_box(d, s->tr[i], s->trb[i]);
   if (!d->tex_w_all) for (uint32_t i = 0; i < s->ntw; i++) xn_bd_acc_tex_w_box(d, s->tw[i], s->twb[i]);
 }
-static inline void xn_bd_acc_union(XnBdAcc *d, const XnBdAcc *s) { xn_bd_acc_union_in_place(d, s); }
-static inline void xnBdAccCopy(XnBdAcc *dst, const XnBdAcc *src) { xn_bd_acc_copy(dst, src); }
-static inline int xnBdAccSetGlobal(XnBdAcc *a, int has_global_tex_read, int split_on) { return xn_bd_acc_set_global(a, has_global_tex_read, split_on); }
-static inline void xnBdAccUnionInPlace(XnBdAcc *d, const XnBdAcc *s) { xn_bd_acc_union_in_place(d, s); }
 
 // A guest-VA buffer range in physical pages. page_at(ud, va) returns the 64 KiB physical page the committed GPU mappings put at va (64
 // KiB aligned), XN_BD_PG_NONE when none. The engine's page table cannot change inside an epoch (memGpuSubmit runs only at ticket begin,
@@ -398,7 +351,7 @@ static inline void xnBdAccUnionInPlace(XnBdAcc *d, const XnBdAcc *s) { xn_bd_acc
 #define XN_BD_PG_NONE 0xffffffffu
 #define XN_BD_PHYS_MAXPG 64u    // <= 4 MiB of guest VA
 #define XN_BD_PHYS_MAXRUN 16u   // <= 16 physical runs per range (more: closest-gap superset merge)
-enum { XN_BD_PHYS_OK = 0, XN_BD_PHYS_BIG, XN_BD_PHYS_FRAG, XN_BD_PHYS_UNBACKED };   // FRAG is never returned
+enum { XN_BD_PHYS_OK = 0, XN_BD_PHYS_BIG, XN_BD_PHYS_UNBACKED = 3 };
 typedef uint32_t (*XnBdPageAt)(void *ud, uint64_t va);
 
 // Insert run [lo, hi) into the sorted, disjoint run list v[0, *n) (room for cap runs, in place). Overlapping or
@@ -529,7 +482,6 @@ typedef struct {
   uint64_t lookups, hits, walks, huge;   // diagnostics (plain counters)
 } XnBdBigCache;
 // walk(ud, lo, hi, runs, cap, &nr): XN_BD_PHYS_OK with nr runs, or anything else (unbacked: nothing reported).
-typedef uint32_t (*XnBdWalk)(void *ud, uint64_t lo, uint64_t hi, uint64_t (*runs)[2], uint32_t cap, uint32_t *nr);
 typedef uint32_t (*XnBdWalkSl)(void *ud, uint64_t lo, uint64_t hi, uint64_t (*runs)[2], uint32_t cap, uint32_t *nr, int *has_sl);
 static inline uint32_t xn_bd_big_slot(uint64_t lo, uint64_t hi) {
   uint64_t h = lo ^ (hi * 0x9E3779B97F4A7C15ull);
@@ -564,36 +516,10 @@ static inline uint32_t xn_bd_big_get_sl(XnBdBigCache *c, uint64_t lo, uint64_t h
   *out = e;
   return XN_BD_PHYS_OK;
 }
-// Look up / fill the entry of [lo, hi) at version gen (lo < hi). Returns XN_BD_PHYS_OK (*out: the entry, runs valid),
-// XN_BD_PHYS_UNBACKED or XN_BD_PHYS_BIG (> XN_BD_PHYS_MAXWALK pages, nothing walked or cached). *hit: served from cache.
-static inline uint32_t xn_bd_big_get(XnBdBigCache *c, uint64_t lo, uint64_t hi, uint64_t gen, XnBdWalk walk, void *ud,
-                                     const XnBdBigEntry **out, int *hit) {
-  *out = NULL; *hit = 0;
-  c->lookups++;
-  const uint64_t npg = ((hi - 1ull) >> XN_BD_PG_SHIFT) - (lo >> XN_BD_PG_SHIFT) + 1ull;
-  if (npg > (uint64_t)XN_BD_PHYS_MAXWALK) { c->huge++; return XN_BD_PHYS_BIG; }
-  XnBdBigEntry *e = &c->e[xn_bd_big_slot(lo, hi)];
-  if (e->valid != XN_BD_BIG_EMPTY && e->lo == lo && e->hi == hi && e->gen == gen) {
-    c->hits++; *hit = 1;
-  } else {
-    c->walks++;
-    uint32_t nr = 0u;
-    e->lo = lo; e->hi = hi; e->gen = gen; e->sl_gen = 0u; e->nr = 0u; e->merged = 0u; e->has_sl = 0u;
-    if (walk(ud, lo, hi, e->runs, XN_BD_PHYS_MAXRUN, &nr) == XN_BD_PHYS_OK && nr <= XN_BD_PHYS_MAXRUN) {
-      e->nr = (uint8_t)nr;
-      e->merged = (uint8_t)(xn_bd_runs_bytes((const uint64_t (*)[2])e->runs, nr) > hi - lo);
-      e->valid = XN_BD_BIG_OK;
-    } else {
-      e->valid = XN_BD_BIG_UNBACKED;
-    }
-  }
-  if (e->valid != XN_BD_BIG_OK) return XN_BD_PHYS_UNBACKED;
-  *out = e;
-  return XN_BD_PHYS_OK;
-}
 // The test model's walker: memGpuPhysRuns over page_at (the same builder). ud: an XnBdPageWalk.
 typedef struct { XnBdPageAt page_at; void *ud; } XnBdPageWalk;
-static inline uint32_t xn_bd_page_walk(void *ud, uint64_t lo, uint64_t hi, uint64_t (*runs)[2], uint32_t cap, uint32_t *nr) {
+static inline uint32_t xn_bd_page_walk(void *ud, uint64_t lo, uint64_t hi, uint64_t (*runs)[2], uint32_t cap, uint32_t *nr, int *has_sl) {
+  *has_sl = 0;
   const XnBdPageWalk *w = (const XnBdPageWalk *)ud;
   *nr = 0u;
   XnBdRunB b;
@@ -616,7 +542,7 @@ static inline uint32_t xn_bd_buf_phys_cached(XnBdAcc *a, XnBdBigCache *c, uint64
   XnBdPageWalk w = {page_at, ud};
   const XnBdBigEntry *e;
   int hit;
-  const uint32_t g = xn_bd_big_get(c, lo, hi, gen, xn_bd_page_walk, &w, &e, &hit);
+  const uint32_t g = xn_bd_big_get_sl(c, lo, hi, gen, 0, xn_bd_page_walk, &w, &e, &hit);
   if (g == XN_BD_PHYS_OK) xn_bd_acc_add_runs(a, (const uint64_t (*)[2])e->runs, e->nr, write, e->merged);
   return g;
 }
@@ -633,12 +559,6 @@ static inline int xn_bd_ranges_hit(const XnBdRange *a, uint32_t na, const XnBdRa
     if (a[i].lo < b[j].hi && b[j].lo < a[i].hi) return 1;
     if (a[i].hi <= b[j].hi) i++; else j++;
   }
-  return 0;
-}
-static inline int xn_bd_keys_hit(const uint64_t *a, uint32_t na, const uint64_t *b, uint32_t nb) {
-  for (uint32_t i = 0; i < na; i++)
-    for (uint32_t j = 0; j < nb; j++)
-      if (a[i] == b[j]) return 1;
   return 0;
 }
 // A shared key conflicts only when its two subresource boxes intersect.
@@ -744,7 +664,7 @@ static inline uint32_t xn_bd_tex_raw_boxes(const XnBdBoxes *bx, const XnBdAcc *p
   if (!bx || bx->pw_ovf || cr_ovf) return 2u;
   uint32_t hits = 0u;
   for (uint32_t i = 0; i < ncr; i++) {
-    if (!xn_bd_keys_hit(pre->tw, pre->ntw, &cr[i].key, 1u)) continue;
+    if (!xn_access_keys_hit(pre->tw, pre->ntw, &cr[i].key, 1u)) continue;
     uint32_t j = 0u;
     while (j < bx->npw && bx->pw[j].key != cr[i].key) j++;
     if (j == bx->npw) return 2u;
@@ -787,7 +707,7 @@ static inline void xn_bd_on_guest_barrier(XnBdState *st, int is_alias) {
     // negative control: forget the dispatches ordered by the earlier (still deferred) barriers
     xn_bd_acc_copy(&st->pre, &st->cur);
   } else {
-    xn_bd_acc_union(&st->pre, &st->cur);
+    xn_bd_acc_union_in_place(&st->pre, &st->cur);
   }
   xn_bd_acc_clear(&st->cur);
   if (__builtin_expect(st->box != NULL, 0)) {   // diagnostics: pre's write boxes follow pre
@@ -880,7 +800,7 @@ static inline int xn_bd_try_defer(XnBdState *st, const XnBdAcc *c, int is_indire
 }
 // A title dispatch ran in the epoch (after its barrier decision).
 static inline void xn_bd_record_dispatch(XnBdState *st, const XnBdAcc *c) {
-  xn_bd_acc_union(&st->cur, c);
+  xn_bd_acc_union_in_place(&st->cur, c);
   st->stats.coll_disp++;
 }
 

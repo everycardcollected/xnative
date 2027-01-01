@@ -242,7 +242,7 @@ static void registerRaSurface(GfxDevice *d, GfxResource *r) {
   // Register as lazy=1: RA owns rows, UAV tags, target pins, and placed cache,
   // while tex_store/exec_metal own the Metal texture allocation.
   uint8_t writable = (r->desc.Flags & 7u) != 0 ? 1u : 0u;
-  if (xn_ra_create_texture(d->ra, &key, writable, 1, 0, fx, 8, &out) == XN_RA_OK) {
+  if (xn_ra_create_texture(d->ra, &key, writable, fx, 8, &out) == XN_RA_OK) {
     r->ra_tex_id = out.tex_id;
     if (r->has_id) xn_ra_set_user_data(d->ra, r->ra_tex_id, r->id, 0);
     else if (r->tm_id) xn_ra_set_user_data(d->ra, r->ra_tex_id, XN_RA_TAG_TEXMEM | r->tm_id, 0);
@@ -411,13 +411,13 @@ static HRESULT makeTwin(GfxDevice *d, GfxResource *r, const char *where) {
     }
   }
   ExecTextureDesc t = {twin_fmt, twinType(r), r->td.width, r->td.height, r->td.depth, r->td.levels, r->td.slices, r->td.samples, use};
-  const int is_rt_alias_cand = (!r->tex && (r->external_va || r->heap) && wr && !join_refused &&
+  const int retry_target = (!r->tex && (r->external_va || r->heap) && wr && !join_refused &&
                                 !packed4444 && r->va && r->bytes && ((t.usage & 4u) || is_depth));
-  if (is_rt_alias_cand) {
-    r->tex = execTexturePlaced(d->exec, &t, r->va, r->bytes, f);
+  if (retry_target) {
+    r->tex = execTexture(d->exec, &t);
     if (!r->tex && use != base_use) {
       t.usage = base_use;
-      r->tex = execTexturePlaced(d->exec, &t, r->va, r->bytes, f);
+      r->tex = execTexture(d->exec, &t);
     }
   }
   if (!r->tex && !(r->tex = execTexture(d->exec, &t)) && use != base_use) {

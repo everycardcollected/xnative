@@ -20,7 +20,6 @@
 #include "../exec/xn_tex_levels.h"
 #include "xn_prof.h"
 #include "xn_tm_again.h"
-#include "xn_tm_behind.h"
 #include "xn_tm_cost.h"
 #include "xn_tm_free.h"
 #include "xn_tm_late.h"
@@ -88,7 +87,6 @@ struct XnTmGame {
   uint64_t scanning[XN_TM_WORDS];
   struct { uint32_t id; _Atomic uint32_t set; } late_who[8]; _Atomic uint32_t late_n;   // the first of late_no_news and late_claims, for the next present; set: 1 no news, 2 claims
   XnTmLate *stores;                                // XNATIVE_MEMGATE=2
-  XnBehind *older;                                 // XNATIVE_TM_BEHIND=1
   struct GfxDevice *dev;
   pthread_mutex_t free_mu;                        // `free` only; a present must not wait for mu
   XnTmFree *free; int quitting;
@@ -387,17 +385,6 @@ static void note_drawn(XnTmGame *g, uint64_t va, uint64_t bytes) {
     if (pg < MEM_PHYS_PAGES) atomic_fetch_or_explicit(&g->drawn[pg], (uint8_t)(1u << (p >> 14 & 3)), memory_order_acq_rel);
   }
 }
-// For XNATIVE_TM_BEHIND=1: guest bytes were written by a surface, or, surface == NO_SURFACE, by somebody else, or brought home.
-enum { NO_SURFACE = UINT32_MAX };
-static __attribute__((noinline, cold)) void older_wrote(XnTmGame *g, uint64_t va, uint64_t bytes, uint32_t surface, uint64_t when) {
-  for (uint64_t p = va & ~0x3fffull, end = va + bytes; p < end; p += 0x4000) {
-    const uint32_t pg = xnTmGuardPageAt(g->mem, p);
-    if (pg >= MEM_PHYS_PAGES) continue;
-    const uint64_t part = (uint64_t)pg * 4 + (p >> 14 & 3);
-    if (surface == NO_SURFACE) xnBehindOver(g->older, part);
-    else xnBehindWrote(g->older, part, p < va ? (uint32_t)(va - p) : 0, end - p < 0x4000 ? (uint32_t)(end - p) : 0x4000, surface, when);
-  }
-}
 static uint32_t drawn_at(XnTmGame *g, uint64_t part) {   // the part's bit, 0 when no surface has it newer
   const uint32_t pg = xnTmGuardPageAt(g->mem, part);
   return pg < MEM_PHYS_PAGES ? atomic_load_explicit(&g->drawn[pg], memory_order_acquire) & 1u << (part >> 14 & 3) : 0;
@@ -497,7 +484,6 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
         ADD(home_skipped, 1);
         if (write_queued(g, p, &passed)) ADD(skipped_behind_write, 1);
         xnTmWroteSpan(g->tm, a, b - a, XN_TM_W_CPU, 0);
-        if (g->older) older_wrote(g, a, b - a, NO_SURFACE, 0);
         continue;
       }
       atomic_fetch_or_explicit(&g->drawn[pg], (uint8_t)bit, memory_order_acq_rel);
@@ -537,7 +523,6 @@ static uint64_t home(XnTmGame *g, uint32_t id, uint32_t mips, const char *who) {
       if (!ok) take_claim(g, a, b - a);
       // Still newer in a surface: drawn since, or the visitor was taken for the surface itself. Either way it is asked for again.
       const int again = ok && texSurfaceNewer(g->tex, a, b - a);
-      if (g->older && !again) older_wrote(g, a, b - a, NO_SURFACE, 0);
       if (again) note_drawn(g, a, b - a);
       if (ok) ADD(homed, k - i);
       xnTmWroteSpan(g->tm, a, b - a, XN_TM_W_CPU, 0);   // the bytes are there now, or lost: converted again, and nobody's claim
@@ -1079,11 +1064,9 @@ static void say_late(XnTmGame *g) {
             (unsigned long long)va, (unsigned long long)bytes, dxgi, set == 2 ? "the surface claims again" : "no news");
   }
 }
-static int older_newer(void *ctx, uint64_t va, uint64_t bytes) { return texSurfaceNewer(((XnTmGame *)ctx)->tex, va, bytes); }
 void xnTmGamePresent(XnTmGame *g) {
   if (!g) return;
   if (g->levels && atomic_load_explicit(&g->late_n, memory_order_relaxed)) say_late(g);
-  if (g->older) xnBehindPresent(g->older, older_newer, g);
   if (g->stores) xnTmLateFrame(g->stores, xnProf3dFrame());
   if (g->levels) {
     static const char *const how[] = {"planned again", "no longer named", "removed"};
@@ -1203,7 +1186,6 @@ static void op_wrote(XnTmGame *g, uint32_t q, uint64_t va, uint64_t bytes, uint3
   if (!va || !bytes) return;
   if (by == XN_TM_W_RAW) note_raw(g, va, bytes, at);
   not_loaded(g, va, bytes, by != XN_TM_W_RAW);
-  if (g->older && by != XN_TM_W_SURFACE) older_wrote(g, va, bytes, NO_SURFACE, 0);
   for (uint64_t p = va & ~(MEM_PAGE - 1); p < va + bytes; p += MEM_PAGE) {
     const uint32_t pg = xnTmGuardPageAt(g->mem, p);
     if (pg < MEM_PHYS_PAGES && !raw_page(g, pg)) atomic_fetch_or_explicit(&g->raw[pg >> 6], 1ull << (pg & 63), memory_order_relaxed);
@@ -1386,7 +1368,6 @@ static void op_surface_wrote(XnTmGame *g, uint32_t q, TexId id, uint64_t at) {
     if (!(atomic_fetch_add_explicit(&nth, 1, memory_order_relaxed) & 255)) { ADD(newer_asked, 1); if (texSurfaceNewer(g->tex, va, bytes)) ADD(newer_yes, 1); }
   }
   op_wrote(g, q, va, bytes, XN_TM_W_SURFACE, when);
-  if (g->older && va && bytes) older_wrote(g, va, bytes, id, when);
 }
 static void op_made(XnTmGame *g, const TexDesc *d, uint64_t va) {
   if (!g->levels) return;
@@ -1442,41 +1423,6 @@ void xnTmGameFence(XnTmGame *g, int owned, uint64_t *lo, uint64_t *hi) {
   xnTmSync(g->tm, XN_TM_SUBMIT, UINT64_MAX, &u);
   if (u.lo) { if (!*lo) *lo = u.lo; *hi = u.hi; }
 }
-
-// textures bound while a surface has newer bytes in their memory: XNATIVE_TM_BEHIND=1
-static XnTmGame *g_older;   // whose rows the executor tells of
-// The executor's thread. It takes mu only when it is free: whoever holds it may wait for the executor.
-static void older_bound(uint32_t row, uint32_t gen, uint32_t levels, uint32_t shader, uint32_t stage, uint64_t work) {
-  XnTmGame *g = g_older;
-  const uint32_t id = g && work ? xnTmGameRow(g, row, gen) : 0;
-  if (!id || !xnBehindFirst(g->older, row, work)) return;
-  g->older->looked++;
-  if (pthread_mutex_trylock(&g->mu)) { g->older->busy++; return; }
-  const TmRec *r = rec_get(g, id);
-  XnTmMip mip[256];
-  uint32_t nmip = 0;
-  int worst = XN_BH_NONE;
-  XnBhTex x = {.id = id, .shader = shader, .stage = stage};
-  uint64_t ask = 0, ask_bytes = 0;
-  if (r) {
-    x.handle = r->handle; x.va = r->va; x.bytes = r->bytes; x.width = r->as.width; x.height = r->as.height; x.format = xnTmTexFormat(r->layout); x.by_level = r->by_level;
-    for (uint64_t p = r->va & ~0x3fffull, end = r->va + r->bytes; p < end; p += 0x4000) {
-      const uint32_t pg = xnTmGuardPageAt(g->mem, p);
-      if (pg >= MEM_PHYS_PAGES || !(atomic_load_explicit(&g->drawn[pg], memory_order_acquire) >> (p >> 14 & 3) & 1)) continue;
-      if (!nmip) { nmip = xnTmTexMips(r->layout, mip, 256); if (nmip > 256) nmip = 256; }
-      uint32_t surface, under, from, to;
-      const uint32_t lo = p < r->va ? (uint32_t)(r->va - p) : 0, hi = end - p < 0x4000 ? (uint32_t)(end - p) : 0x4000;
-      const int k = xnBehindPart(g->older, (uint64_t)pg * 4 + (p >> 14 & 3), lo, hi, (int64_t)(p - r->va), mip, nmip, levels, work, &surface, &under, &from, &to);
-      if (k == XN_BH_NONE) continue;
-      x.levels |= under;
-      if (k >= worst) continue;
-      worst = k; x.surface = surface; ask = p + from; ask_bytes = to - from;
-    }
-  }
-  xnLockDrop(&g->mu, XN_LK_TMGAME);
-  if (worst != XN_BH_NONE) xnBehindBound(g->older, &x, worst, xnProf3dFrame(), ask, ask_bytes);
-}
-void xnTmGameBehindSay(XnTmGame *g, uint32_t most) { if (g && g->older) xnBehindSay(g->older, stderr, xnProf3dFrame(), most); }
 
 // the live check
 uint32_t xnTmGameBackJobs(void *ctx, uint32_t handle, uint64_t lo_va, uint64_t hi_va, GpuConvertJob *out, uint32_t max) {
@@ -1573,8 +1519,6 @@ XnTmGame *xnTmGameCreate(Mem *mem, Tex *tex, Exec *exec, uint32_t view_rows) {
   }
   const char *every = getenv("XNATIVE_TM_COUNT_EVERY");
   if (every && every[0] >= '0' && every[0] <= '9') { g_xn_tm_count_every = (uint32_t)strtoul(every, NULL, 10); fprintf(stderr, "[SWITCHES] TM_COUNT_EVERY %u\n", g_xn_tm_count_every); }
-  const char *behind = getenv("XNATIVE_TM_BEHIND");
-  if (behind && behind[0] == '1' && !g_older && (g->older = xnBehindMake(MEM_PHYS_PAGES, view_rows))) { g_older = g; g_exec_row_note = older_bound; }
   xnTmGuardOn(mem, g->tm);
   texSetOutside(tex, covers, g->tm);
   g->ops = (XnTmOps){g, op_take, op_give, op_row, op_name, op_sync_words, op_device, op_hold, op_let_go, op_sync, op_wrote, op_copied_next, op_copied_into, op_copied, op_surface, op_surface_wrote, op_home, op_over, op_made, op_barrier, op_no_news};
@@ -1589,7 +1533,6 @@ void xnTmGameDestroy(XnTmGame *g) {
   texSetOutside(g->tex, NULL, NULL);
   xnTmGuardOff(g->mem);
   if (g->stores) { g_exec_store_note = NULL; g_exec_convert_note = NULL; g_late = NULL; xnTmLateDestroy(g->stores); }
-  if (g->older) { g_exec_row_note = NULL; g_older = NULL; xnBehindFree(g->older); }
   xnTmDestroy(g->tm);
   for (TmRec *d = g->dead, *next; d; d = next) {   // bury emptied its slot and had to leave it
     next = d->next;

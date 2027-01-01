@@ -114,7 +114,7 @@ typedef enum {
   V2_OP_PERMLANE,     // aux0=op, args...
   V2_OP_DPP,          // DPP8 / DPP16 lane shuffle (returns src0 u32)
   V2_OP_DPP_VALID,    // DPP8 / DPP16 per-lane write-enable mask (returns bool)
-  V2_OP_PIXEL_REDUCE, // Pixel-stage SIMD reduction (4xDPP+permlanex16+op -> simd_<op>)
+  V2_OP_PIXEL_REDUCE, // Reduce pixel or compute values within a SIMD group or across both halves of a wave.
   // Resource provenance & memory
   V2_OP_USER_PTR,     // Uniform host pointer translated from user[aux0] (32-bit desc ptr or 64-bit)
   V2_OP_RODATA_ADDR,  // s_getpc_b64 + const offset -> tagged code_[] address (aux0=word_off)
@@ -151,22 +151,20 @@ typedef enum {
   V2_OP_BRANCH,       // Conditional branch: args[0]=cond(uniform bool), aux0=invert -> succ[0] if true, succ[1] else
   V2_OP_END,          // s_endpgm
   V2_OP_TABLE,        // args[0]=a number below 32; aux0 = row of DxTables.val that holds the answers. Only in the copy of a program that dxTables (backend/dxil_table.h) makes for the DXIL writer
+  V2_OP_COUNT
 } V2Kind;
 
 // V2_OP_IMG_OP atomic aux1 bits: naddr in [7:0], 0x1000 = glc (returns pre-op value).
-// V2_IMG_ATOM64 (R86-20b-1): DMASK 0x3 non-CAS atomic on a 64-bit texel. args: view, addr..., lo, hi, exec.
+// A 64-bit atomic with mask 3 takes the low word, high word and execution mask after the address.
 // With glc the IMG_OP result is the old lo dword and V2_OP_RESULT_PART aux0=1 is the old hi dword.
 // The bit is only meaningful on image_atomic_* ops: loads / samples pack nregs << 12 into the same aux1 bits, so
 // always test it through V2_IMG_IS_ATOM64(op name, aux1).
 #define V2_IMG_ATOM64 0x2000u
-// V2_INTERP_P1_TOKEN (R86-47a): aux1 flag of the INTERP the builder writes for v_interp_p1ll_f16 (one operand: the
-// register's previous value): a stand-in for P1's f32 result, so that P2's pairing with exactly its P1 is checked in SSA
-// after sealing (b2ResolveInterpF16). gpuc2FinalizeInterpF16 removes every token after gpuc2Optimize; it never reaches
-// an emitter (both fail on it).
+// The first half precision interpolation step leaves a temporary token that must be resolved before emission.
 #define V2_INTERP_P1_TOKEN 0x8000u
 #define V2_IMG_IS_ATOM64(nm, aux1) (((aux1) & V2_IMG_ATOM64) != 0u && !strncmp((nm), "image_atomic_", 13))
 
-// Compact BDD engine (WinMac Bools-inspired, hash-consed in pure C23)
+// Decision diagrams track predicates over lanes.
 typedef uint32_t BddId;
 #define BDD_FALSE 0u
 #define BDD_TRUE  1u
@@ -221,9 +219,8 @@ bool  bddImplies(BddTab *t, BddId a, BddId b);    // (a & ~b) == FALSE
 bool  bddDisjoint(BddTab *t, BddId a, BddId b);   // (a & b) == FALSE
 BddId bddExistsGe(BddTab *t, BddId f, const uint32_t *var_rpo, uint32_t min_rpo);
 BddId bddWidenDepth(BddTab *t, BddId f, int max_depth);
-int   gpuc2BddSelfTest(char *err, size_t err_sz);
 
-// Resource provenance lattice (WinMac resource.rs-inspired)
+// Track where resource descriptors come from.
 typedef enum {
   V2_PROV_UNKNOWN = 0,
   V2_PROV_CONST,       // Compile-time constant u64
@@ -355,13 +352,25 @@ typedef struct V2Func {
   uint32_t      stat_wf_found, stat_wf_elim;
   uint32_t      stat_cb_promoted, stat_views_dedup;
   uint32_t      stat_mulleg_in, stat_mulleg_elim;
-  uint32_t      stat_phi_arm_elim;  // R86-47b: PHI arms with empty edge demand replaced by 0
+  uint32_t      stat_phi_arm_elim;  // Count phi operands replaced with zero on unused edges.
 
-  int           msc_route;  // R86-61: set by gpuc2CompileMscFromCtx before gpuc2Optimize (DXIL/MSC lowering follows)
+  int           msc_route;  // The optimizer uses this flag to recognize the converter path.
   int           halves;     // a mask made of numbers and back was taken for itself (optHalves): only right where v2HalvesApart proves the rest
   int           oom;
   char          fallback_why[160];
 } V2Func;
+
+static inline int v2IsTg64Exch(const V2Inst *in) {
+  if (in->flags & V2_F_DEAD) return 0;
+  if (in->kind == V2_OP_BALLOT && in->type == V2_T_U64) return 1;
+  if (in->kind == V2_OP_READFIRSTLANE || in->kind == V2_OP_READLANE) return 1;
+  if (in->kind == V2_OP_ANY && in->aux0 == 0u) return 1;
+  return 0;
+}
+static inline int v2Dead(const V2Inst *in) { return (in->flags & V2_F_DEAD) != 0; }
+static inline V2Inst *v2Def(const V2Func *fn, V2Val v) { return v < fn->nval && fn->def_inst[v] < fn->ninst ? &fn->insts[fn->def_inst[v]] : NULL; }
+static inline V2Inst *v2MatchOp(const V2Func *fn, V2Val v, V2Kind kind, int row) { V2Inst *in = v2Def(fn, v); return in && in->kind == (uint8_t)kind && (row < 0 || in->aux0 == (uint32_t)row) ? in : NULL; }
+static inline V2Val v2Arg(const V2Func *fn, const V2Inst *in, uint32_t k) { return in && k < in->nargs ? fn->args[in->arg_off + k] : V2_VAL_NONE; }
 
 // Lifecycle & IR helpers
 void     v2FuncInit(V2Func *fn, const C *c);
@@ -405,13 +414,13 @@ extern int v2RowsPlant;
 uint32_t v2DomLca(const V2Func *fn, uint32_t a, uint32_t b);
 void     v2ComputePostDom(V2Func *fn);
 
-// R86-61 toggles (defined in compile/metal.c, declared in include/shader.h): OFF mask, bit set = optimization off.
+// Each set bit disables an optimization.
 uint32_t shaderGpucR61OffMask(void);
 uint32_t shaderGpucR61KeyMask(void);   // deviation from the production defaults (stage-cache key input)
 #define V2_R61_EXEC_DEMAND  1u
 #define V2_R61_CB_RAW_REUSE 2u
 #define V2_R61_LATE_IP      4u
-// R86-69 toggles (defined in compile/metal.c, declared in include/shader.h): all default ON, "0" sets OFF bit.
+// These optimizations default to enabled.
 uint32_t shaderGpucR69OffMask(void);
 #define V2_R69_MIN_BUF_SIZE   1u
 #define V2_R69_MUL_LEGACY_EXT 2u
@@ -422,16 +431,13 @@ uint32_t shaderGpucR69OffMask(void);
 // Pipeline stages
 int      gpuc2Build(const C *c, V2Func *fn);
 int      gpuc2Verify(const V2Func *fn, char *err, size_t err_sz);
-uint64_t gpuc2Hash(const V2Func *fn);
 void     gpuc2Optimize(V2Func *fn);
 void     gpuc2ReoptMulLegacy(V2Func *fn, const BindPlan *bp, const VariantProof *vp);
-// R86-47a: after gpuc2Optimize. Removes the v_interp_p1ll_f16 tokens (V2_INTERP_P1_TOKEN); with
-// XNATIVE_INTERP_F16_STRICT=1, -1 (why) if any lane of one is observed.
+// Remove interpolation tokens after optimization and reject observed intermediate results in strict mode.
 int      gpuc2FinalizeInterpF16(V2Func *fn, char why[160]);
 void     gpuc2WaveScopeCluster(V2Func *fn);
-int      gpuc2EmitMetal(V2Func *fn, Text *out, gpuReflect *r, char why[160]);
 int      gpuc2EmitBound(V2Func *fn, const BindPlan *bp, const VariantProof *vp, Text *out, gpuReflect *r, char why[160]);
-// R86-61 Opt3: move deferred plane setups (block at text offset `at`) to late top-level anchors; <0 = refused (text untouched)
+// Move interpolation setup down to its first safe use and leave the text intact on failure.
 int      gpuc2LateIpSplice(Text *t, size_t at, const uint8_t planes[32], const uint32_t modes[32], unsigned *n_planes);
 
 // Top-level integration hook called from compile.c

@@ -80,8 +80,6 @@ typedef struct XnTmOps {
   // XNATIVE_MEMGATE=1, may be NULL. A report that a surface's work has ended was no news: its bytes had come home. Counted only.
   void (*no_news)(XnTmGame *, TexId id);
 } XnTmOps;
-#define XN_TM_HOME 1
-#define XN_TM_CUT 1
 extern _Atomic uint64_t g_xn_tm_joined[2];   // gfx_resource.c: read-only textures that joined a surface of the same desc in the old store, and their bytes
 // gfx_resource.c: aliasing barriers that name one of our textures; planes of a present that are one.
 enum { XN_TM_BARRIERS, XN_TM_PLANES, XN_TM_EVENTS };
@@ -182,7 +180,6 @@ typedef struct {
 // it makes a descriptor for it, and that makes a new record. ended_use counts descriptors that a scan found in a heap after the
 // record they name had ended: they were kept outside the heaps. Must stay 0.
 void xnTmGameStatsGet(XnTmGame *, XnTmGameStats *);
-void xnTmGameBehindSay(XnTmGame *, uint32_t most);   // XNATIVE_TM_BEHIND=1 (xn_tm_behind.h): [TM_BEHIND], and a line for `most` textures
 void xnTmGameLeftsOpen(XnTmGame *);   // at the exit: a line for each texture that is still behind a surface; XNATIVE_MEMGATE=1
 extern uint32_t g_xn_tm_count_every;   // xn_tm_game.c: storage counted after every n-th scan; 1 always, 0 never
 #endif

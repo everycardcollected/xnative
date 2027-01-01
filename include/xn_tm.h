@@ -197,7 +197,7 @@ typedef struct {
   uint64_t left_row[2][2], left_row_frames[2][2], left_row_max, left_row_same, left_row_open;
 } XnTmStats;
 void xnTmStatsGet(XnTm *, XnTmStats *);
-void xnTmStatsCheap(int on);   // 1: xnTmStatsGet walks no records, live_bytes and dead_bytes stay 0 (they are only printed). Any thread
+void xnTmStatsCheap(int on);   // This process-wide setting skips the record walk and leaves live_bytes and dead_bytes at zero.
 
 // Where the time of xnTmSync goes, summed over all threads once xnTmTimesOn was called. [0]: XN_TM_SUBMIT, [1]: every other sync and
 // xnTmMapped. The steps: waiting for the other planners, and for the core's lock; planning; protect; export and convert; waiting for

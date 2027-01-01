@@ -646,7 +646,7 @@ static bool lower_bt(comp *c, const x86_insn *in) {
     else a = raw(d);
     if (lv(c, FL_C)) {
         if (idx < 0) ins_c(c, a, n);
-        else { a_rrr(A, I_LSRV, 1, T4, a, idx); if (sz == 4 && ea < 0) { /* idx<32, upper bits of a are zero */ } ins_c(c, T4, 0); }
+        else { a_rrr(A, I_LSRV, 1, T4, a, idx); ins_c(c, T4, 0); }
     }
     if (mod && !in->lock) {
         int dr = ea >= 0 ? T2 : dst_reg(d, T2);
@@ -732,7 +732,7 @@ static void lower_cmpxchg(comp *c, const x86_insn *in) {
     a_csel(A, 1, T3, src, T_D, A_EQ);
     if (sz >= 4) a_csel(A, 1, rax, rax, T_D, A_EQ); else wr_gpr(c, &(x86_operand){ O_GPR, 0, (uint8_t)sz, 0 }, T_D);
     if (sz == 4) a_csel(A, 1, a, T3, a, A_EQ); else wr_gpr(c, d, T3);
-    if (sz == 4 && a != rax) a_mov(A, 0, a, a);
+    if (sz == 4) a_mov(A, 0, a, a);
 }
 static void lower_cmpxchg16b(comp *c, const x86_insn *in) {
     int ea = addr_ea(c, in), rax = H(CPU_RAX), rdx = H(CPU_RDX);
@@ -869,7 +869,6 @@ static void lower_div(comp *c, const x86_insn *in) { /* flags undefined: host NZ
     if (sg) { a_sbfx(A, 1, T5, T4, 0, w); a_rrr(A, I_EOR, 1, T5, T5, T4); } else a_lsr_i(A, 1, T5, T4, w);
     de_if(c, true, 1, T5);
     EM(0x9B008000u | (uint32_t)(T3 << 16 | T2 << 10 | T4 << 5 | T5)); /* remainder */
-    if (sg && sz == 4) { /* INT64_MIN/-1 as 64/32: sdiv gives INT64_MIN -> caught by range check */ }
     if (sz == 4) { a_mov(A, 0, rax, T4); a_mov(A, 0, rdx, T5); }
     else if (sz == 2) { wr_gpr(c, &(x86_operand){ O_GPR, CPU_RAX, 2, 0 }, T4); wr_gpr(c, &(x86_operand){ O_GPR, CPU_RDX, 2, 0 }, T5); }
     else { wr_gpr(c, &(x86_operand){ O_GPR, CPU_RAX, 1, 0 }, T4); wr_gpr(c, &(x86_operand){ O_GPR, CPU_RAX, 1, 1 }, T5); }

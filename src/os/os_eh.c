@@ -39,7 +39,6 @@
 #define OS_FH4_HT_CONT_SHIFT     4u
 
 typedef struct OsVehNode {
-  uint32_t id;
   OsEhVectoredFn fn;
   void *ctx;
   struct OsVehNode *next;
@@ -54,30 +53,15 @@ struct OsEhRuntime {
 
   pthread_mutex_t lock;
   OsVehNode *veh_head;
-  uint32_t next_veh_id;
 };
 
-static _Thread_local void *tls_cur_exc_ptr = NULL;
-static _Thread_local void *tls_cur_exc_ctx = NULL;
 static _Thread_local int tls_unwind_complete = 0;
 static _Thread_local OsEhDispatchStatus tls_unwind_status = OS_EH_DISPATCH_UNHANDLED;
-static _Thread_local uint64_t tls_catch_frame = 0;   // while __CxxFrameHandler4 unwinds to the frame of its catch block: that frame
+static _Thread_local uint64_t tls_catch_frame; // The catch handler destroys its own locals after the unwind.
 
 static _Atomic uint64_t g_eh_thrown, g_eh_caught, g_eh_fh4;
 OsEhCounts osEhCounts(void) {
   return (OsEhCounts){atomic_load(&g_eh_thrown), atomic_load(&g_eh_caught), atomic_load(&g_eh_fh4)};
-}
-
-static inline uint16_t eh_rd16(const uint8_t *p) {
-  uint16_t v;
-  memcpy(&v, p, 2);
-  return v;
-}
-
-static inline uint32_t eh_rd32(const uint8_t *p) {
-  uint32_t v;
-  memcpy(&v, p, 4);
-  return v;
 }
 
 static inline int32_t eh_rdi32(const uint8_t *p) {
@@ -89,24 +73,12 @@ static inline int32_t eh_rdi32(const uint8_t *p) {
 // Checked guest memory read/write: only one bracket a thread at a time.
 static int eh_guest_read(const OsMemOps *mem, uint64_t va, void *dst, uint64_t len) {
   if (!mem || !mem->hostBegin || !mem->hostEnd) return -1;
-  if (len == 0) return 0;
-  uint64_t bad = 0;
-  void *p = mem->hostBegin(mem->ctx, va, len, OS_R, &bad);
-  if (!p) return -1;
-  memcpy(dst, p, (size_t)len);
-  mem->hostEnd(mem->ctx, va, len);
-  return 0;
+  return osGuestRead(mem, va, dst, len, NULL);
 }
 
 static int eh_guest_write(const OsMemOps *mem, uint64_t va, const void *src, uint64_t len) {
   if (!mem || !mem->hostBegin || !mem->hostEnd) return -1;
-  if (len == 0) return 0;
-  uint64_t bad = 0;
-  void *p = mem->hostBegin(mem->ctx, va, len, OS_W, &bad);
-  if (!p) return -1;
-  memcpy(p, src, (size_t)len);
-  mem->hostEnd(mem->ctx, va, len);
-  return 0;
+  return osGuestWrite(mem, va, src, len, NULL);
 }
 
 // Returns a pointer to image-backed bytes inside a single section of `mod`, plus the bytes left until the end of that section (no read past it).
@@ -161,7 +133,6 @@ OsEhRuntime *osEhCreate(OsSpace *space, const OsEhCallbacks *cbs) {
   rt->space = space;
   if (cbs) rt->cbs = *cbs;
   pthread_mutex_init(&rt->lock, NULL);
-  rt->next_veh_id = 1;
   return rt;
 }
 
@@ -199,7 +170,6 @@ void *osEhAddVectoredHandler(OsEhRuntime *rt, uint32_t first, OsEhVectoredFn fn,
   node->ctx = ctx;
 
   pthread_mutex_lock(&rt->lock);
-  node->id = rt->next_veh_id++;
   if (first || !rt->veh_head) {
     node->next = rt->veh_head;
     rt->veh_head = node;
@@ -267,7 +237,7 @@ int osSehValidateScopeTable(const OsSpace *space, uint64_t image_base, uint64_t 
     osFail(diag, OS_E_UNWIND_RANGE, rva, avail, "SCOPE_TABLE header at 0x%x truncated", rva);
     return 0;
   }
-  uint32_t count = eh_rd32(p);
+  uint32_t count = rd32(p);
   if (count > OS_EH_MAX_SCOPE_RECORDS) {
     osFail(diag, OS_E_UNWIND_RANGE, rva, count, "SCOPE_TABLE count %u exceeds safety limit", count);
     return 0;
@@ -282,10 +252,10 @@ int osSehValidateScopeTable(const OsSpace *space, uint64_t image_base, uint64_t 
   // Validate every record's RVA bounds.
   for (uint32_t i = 0; i < count; i++) {
     const uint8_t *rec = p + 4 + (size_t)i * 16;
-    uint32_t begin = eh_rd32(rec + 0);
-    uint32_t end = eh_rd32(rec + 4);
-    uint32_t handler = eh_rd32(rec + 8);
-    uint32_t target = eh_rd32(rec + 12);
+    uint32_t begin = rd32(rec + 0);
+    uint32_t end = rd32(rec + 4);
+    uint32_t handler = rd32(rec + 8);
+    uint32_t target = rd32(rec + 12);
     if (begin >= end || end > mod->img.image_size) {
       osFail(diag, OS_E_UNWIND_RANGE, begin, end, "SCOPE_TABLE[%u] range [0x%x, 0x%x) invalid", i, begin, end);
       return 0;
@@ -312,10 +282,10 @@ static int eh_read_scope_record(const OsSpace *space, uint64_t image_base, uint6
   const uint8_t *p = eh_image_slice(mod, rva, &avail);
   if (!p || 4ull + (uint64_t)(idx + 1) * 16ull > avail) return -1;
   const uint8_t *rec = p + 4 + (size_t)idx * 16;
-  out->begin_rva = eh_rd32(rec + 0);
-  out->end_rva = eh_rd32(rec + 4);
-  out->handler_rva = eh_rd32(rec + 8);
-  out->jump_target_rva = eh_rd32(rec + 12);
+  out->begin_rva = rd32(rec + 0);
+  out->end_rva = rd32(rec + 4);
+  out->handler_rva = rd32(rec + 8);
+  out->jump_target_rva = rd32(rec + 12);
   return 0;
 }
 
@@ -401,7 +371,7 @@ int osFh4ReadUnsigned(const uint8_t *buf, size_t len, size_t *pos, uint32_t *out
   }
   if ((b0 & 0x03u) == 0x01u) {
     if (*pos + 2 > len) return 0;
-    uint16_t v = eh_rd16(buf + *pos);
+    uint16_t v = rd16(buf + *pos);
     *out = (uint32_t)(v >> 2);
     *pos += 2;
     return 1;
@@ -415,14 +385,14 @@ int osFh4ReadUnsigned(const uint8_t *buf, size_t len, size_t *pos, uint32_t *out
   }
   if ((b0 & 0x0Fu) == 0x07u) {
     if (*pos + 4 > len) return 0;
-    uint32_t v = eh_rd32(buf + *pos);
+    uint32_t v = rd32(buf + *pos);
     *out = v >> 4;
     *pos += 4;
     return 1;
   }
   if ((b0 & 0x0Fu) == 0x0Fu) {
     if (*pos + 5 > len) return 0;
-    *out = eh_rd32(buf + *pos + 1);
+    *out = rd32(buf + *pos + 1);
     *pos += 5;
     return 1;
   }
@@ -759,7 +729,7 @@ static int eh_match_cxx_type(const OsSpace *space, uint64_t catch_image_base, in
 
   uint8_t ti_buf[16];
   if (eh_guest_read(&space->mem, throw_info_va, ti_buf, sizeof(ti_buf)) != 0) return 0;
-  uint32_t ti_attrs = eh_rd32(ti_buf + 0);
+  uint32_t ti_attrs = rd32(ti_buf + 0);
   int32_t cta_rva = eh_rdi32(ti_buf + 12);
   if (cta_rva <= 0) return 0;
 
@@ -905,12 +875,6 @@ OsExceptionDisposition osCxxFrameHandler4(OsEhRuntime *rt, OsExceptionRecord *ex
                              hh->adjectives, adj_obj, copy_sz);
       }
 
-      // Track current exception for __current_exception / __current_exception_context.
-      void *prev_exc = tls_cur_exc_ptr;
-      void *prev_ctx = tls_cur_exc_ctx;
-      tls_cur_exc_ptr = exc_rec;
-      tls_cur_exc_ctx = ctx;
-
       uint64_t handler_va = dc->ImageBase + (uint32_t)hh->disp_of_handler;
       if (rt->cbs.call_catch) {
         uint64_t ret_ip = rt->cbs.call_catch(rt->cbs.user_ctx, handler_va, establisher_frame, adj_obj);
@@ -918,9 +882,6 @@ OsExceptionDisposition osCxxFrameHandler4(OsEhRuntime *rt, OsExceptionRecord *ex
       } else if (cont_ip == 0) {
         cont_ip = handler_va;
       }
-
-      tls_cur_exc_ptr = prev_exc;
-      tls_cur_exc_ctx = prev_ctx;
 
       ctx->rip = cont_ip;
       dc->CatchReturnIp = cont_ip;
@@ -955,14 +916,14 @@ static int fh3_read_funcinfo(const OsSpace *space, uint64_t image_base, uint32_t
   size_t avail = 0;
   const uint8_t *p = eh_image_slice(mod, fi_rva, &avail);
   if (!p || avail < 36) return 0;
-  out->magic_and_bbt = eh_rd32(p + 0);
+  out->magic_and_bbt = rd32(p + 0);
   uint32_t magic = out->magic_and_bbt & 0x1FFFFFFFu;
   if (magic != OS_EH_MAGIC_NUMBER1 && magic != OS_EH_MAGIC_NUMBER2 && magic != OS_EH_MAGIC_NUMBER3) return 0;
   out->max_state = eh_rdi32(p + 4);
   out->disp_unwind_map = eh_rdi32(p + 8);
-  out->ntry_blocks = eh_rd32(p + 12);
+  out->ntry_blocks = rd32(p + 12);
   out->disp_try_block_map = eh_rdi32(p + 16);
-  out->nip_map_entries = eh_rd32(p + 20);
+  out->nip_map_entries = rd32(p + 20);
   out->disp_ip_to_state_map = eh_rdi32(p + 24);
   out->disp_uw_help = eh_rdi32(p + 28);
   out->disp_es_type_list = eh_rdi32(p + 32);
@@ -983,7 +944,7 @@ static int32_t fh3_state_for_rva(const OsSpace *space, uint64_t image_base, cons
   if (!p || (uint64_t)fi->nip_map_entries * 8ull > avail) return -1;
   int32_t st = -1;
   for (uint32_t i = 0; i < fi->nip_map_entries; i++) {
-    uint32_t ip = eh_rd32(p + (size_t)i * 8 + 0);
+    uint32_t ip = rd32(p + (size_t)i * 8 + 0);
     int32_t s = eh_rdi32(p + (size_t)i * 8 + 4);
     if (rva < ip) break;
     st = s;
@@ -1029,6 +990,8 @@ OsExceptionDisposition osCxxFrameHandler3(OsEhRuntime *rt, OsExceptionRecord *ex
   int32_t cur_state = fh3_state_for_rva(rt->space, dc->ImageBase, &fi, control_rva);
 
   if ((exc_rec->ExceptionFlags & OS_EXCEPTION_UNWIND) != 0) {
+    if ((exc_rec->ExceptionFlags & OS_EXCEPTION_TARGET_UNWIND) != 0 && tls_catch_frame == establisher_frame)
+      return OS_DISP_CONTINUE_SEARCH;
     int32_t target_state = -1;
     if ((exc_rec->ExceptionFlags & OS_EXCEPTION_TARGET_UNWIND) != 0 && dc->TargetIp >= dc->ImageBase) {
       target_state = fh3_state_for_rva(rt->space, dc->ImageBase, &fi, (uint32_t)(dc->TargetIp - dc->ImageBase));
@@ -1067,9 +1030,9 @@ OsExceptionDisposition osCxxFrameHandler3(OsEhRuntime *rt, OsExceptionRecord *ex
 
     for (int32_t j = 0; j < ncatches; j++) {
       const uint8_t *hh = hbuf + (size_t)j * 20;
-      uint32_t adjectives = eh_rd32(hh + 0);
+      uint32_t adjectives = rd32(hh + 0);
       int32_t disp_type = eh_rdi32(hh + 4);
-      uint32_t disp_catch_obj = eh_rd32(hh + 8);
+      uint32_t disp_catch_obj = rd32(hh + 8);
       int32_t disp_handler = eh_rdi32(hh + 12);
       if (disp_handler <= 0 || (uint32_t)disp_handler >= mod->img.image_size) continue;
 
@@ -1082,7 +1045,10 @@ OsExceptionDisposition osCxxFrameHandler3(OsEhRuntime *rt, OsExceptionRecord *ex
 
       OsDiag diag = {0};
       uint64_t handler_va = dc->ImageBase + (uint32_t)disp_handler;
+      const uint64_t prev_catch_frame = tls_catch_frame;
+      tls_catch_frame = establisher_frame;
       OsEhDispatchStatus st = osRtlUnwindEx(rt, establisher_frame, handler_va, exc_rec, 0, ctx, &diag);
+      tls_catch_frame = prev_catch_frame;
       fh3_unwind_states(rt, &fi, dc->ImageBase, establisher_frame, cur_state, try_low - 1);
       eh_copy_catch_object(rt->space, establisher_frame, disp_catch_obj, adjectives, adj_obj, copy_sz);
 
@@ -1220,7 +1186,6 @@ OsEhDispatchStatus osEhDispatchException(OsEhRuntime *rt, OsExceptionRecord *exc
 
   OsExceptionPointers ptrs = { exc_rec, ctx };
 
-  // Step 0: Vectored Exception Handlers (VEH)
   OsVehNode snapshot[OS_EH_MAX_VEH];
   int nveh = 0;
   pthread_mutex_lock(&rt->lock);

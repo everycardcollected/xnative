@@ -15,8 +15,6 @@ typedef struct {
   int dstSel, dstUnused; unsigned sdst;
   const char *valid; // DPP: whether the lane takes part
 } V;
-static const char *cname(char t) { return t == 'f' ? "float" : t == 'h' ? "half" : t == 'i' ? "int" : t == 'w' ? "ushort" : t == 's' ? "short" : (t == 'U' || t == 'D') ? "ulong" : t == 'L' ? "long" : t == 'm' ? "bool" : "uint"; }
-static int is16(char t) { return t == 'h' || t == 'w' || t == 's'; }
 // an operand's value in its type, modifiers applied
 static const char *value(C *c, const V *v, int k, char t) {
   const Operand *o = &v->s[k];
@@ -28,8 +26,8 @@ static const char *value(C *c, const V *v, int k, char t) {
     if (o->neg) x = tmp(c, "(%s ^ 0x8000000000000000ul)", x);
     return x;
   }
-  if (t == 'U' || t == 'L') { if (o->neg || o->abs || o->sel != 6) refuse(c, "modifiers of a 64-bit operand"); return tmp(c, "as_type<%s>(%s)", cname(t), x); }
-  if (is16(t)) {
+  if (t == 'U' || t == 'L') { if (o->neg || o->abs || o->sel != 6) refuse(c, "modifiers of a 64-bit operand"); return tmp(c, "as_type<%s>(%s)", gpuTypeName(t), x); }
+  if (gpuIs16(t)) {
     if (o->code >= 240 && o->code <= 248 && t != 'h') refuse(c, "a float constant of 16 bits");
     if (o->code >= 240 && o->code <= 248) x = tmp(c, "0x%xu", halfConstants[o->code - 240]);
     if (o->sel == 5) x = tmp(c, "(%s >> 16)", x);
@@ -38,7 +36,7 @@ static const char *value(C *c, const V *v, int k, char t) {
     if (o->abs) x = tmp(c, "ushort(%s & 0x7fff)", x);
     if (o->neg) x = tmp(c, "ushort(%s ^ 0x8000)", x);
     if ((o->neg || o->abs) && t != 'h') refuse(c, "float modifiers of an integer");
-    return tmp(c, "as_type<%s>(%s)", cname(t), x);
+    return tmp(c, "as_type<%s>(%s)", gpuTypeName(t), x);
   }
   if (o->sel < 4) x = tmp(c, o->sext ? "uint(int(%s << %d) >> 24)" : "(%s >> %d & 0xffu)", x, o->sext ? 24 - 8 * o->sel : 8 * o->sel);
   else if (o->sel == 4) x = tmp(c, o->sext ? "uint(int(%s << 16) >> 16)" : "(%s & 0xffffu)", x);
@@ -50,7 +48,7 @@ static const char *value(C *c, const V *v, int k, char t) {
   }
   if (o->abs) x = tmp(c, "(%s & 0x7fffffffu)", x);
   if (o->neg) x = tmp(c, "(%s ^ 0x80000000u)", x);
-  return t == 'u' || t == 'b' ? x : tmp(c, "as_type<%s>(%s)", cname(t), x);
+  return t == 'u' || t == 'b' ? x : tmp(c, "as_type<%s>(%s)", gpuTypeName(t), x);
 }
 static const char *operand(C *c, unsigned code, char t) {
   if (t == 'm') return srcM(c, code);
@@ -61,7 +59,7 @@ static const char *operand(C *c, unsigned code, char t) {
 // DPP: source 0 comes from another lane
 static void dpp(C *c, V *v, unsigned vgpr, uint32_t w, int eight) {
   int id = ++c->label, fi, bc = 0;
-  const char *l, *in = "true", *enabled = 0, *e = execMask(c), *x = vop(c, vgpr);
+  const char *l, *in = "true", *enabled = 0, *e = rdM(c, R_EXEC), *x = vop(c, vgpr);
   if (eight) {
     fi = (F_(0, 9) & 1) == 0; // 233: no, 234: yes
     l = tmp(c, "((LANE & ~7u) | ((0x%xu >> ((LANE & 7u) * 3u)) & 7u))", w >> 8);
@@ -144,41 +142,22 @@ static void read(C *c, V *v) {
     char ty = t[1 + k];
     if (k == 0 && (i->form == FORM_DPP8 || i->form == FORM_DPP16)) { o->code = 256; dpp(c, v, i->word[1] & 255, i->word[1], i->form == FORM_DPP8); continue; }
     o->code = code[k], o->text = operand(c, code[k], ty);
-    if (is16(ty) && e == E_VOP3 && v->opsel >> k & 1) o->sel = 5;
+    if (gpuIs16(ty) && e == E_VOP3 && v->opsel >> k & 1) o->sel = 5;
   }
-}
-static int vIdChar(char ch) {
-  return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
-}
-static const char *vWrapAtom(C *c, const char *s) {
-  int depth = 0, need = 0;
-  for (const char *p = s; *p; p++) {
-    if (*p == '(' || *p == '[') depth++;
-    else if (*p == ')' || *p == ']') depth--;
-    else if (depth == 0 && !vIdChar(*p) && *p != '<' && *p != '>') { need = 1; break; }
-  }
-  if (!need && s[0] == '(') {
-    depth = 0;
-    for (const char *p = s; *p; p++) {
-      if (*p == '(') depth++;
-      else if (*p == ')') { depth--; if (depth == 0 && p[1] != 0) { need = 1; break; } }
-    }
-  }
-  return need ? tmp(c, "(%s)", s) : s;
 }
 static void write(C *c, const V *v, char t, const char *r) {
   const char *d = vop(c, v->dst);
   const char *on = v->valid ? tmp(c, "if (%s) ", v->valid) : "";
   if (t == 'U' || t == 'L' || t == 'D') { const char *d1 = vop(c, v->dst + 1); emitLane(c, "%s{ %s = uint(%s); %s = uint(as_type<ulong>(%s) >> 32); }", on, d, r, d1, r); return; }
-  const char *bits = t == 'f' ? tmp(c, "as_type<uint>(%s)", r) : t == 'i' ? tmp(c, "uint(%s)", r) : is16(t) ? tmp(c, "uint(as_type<ushort>(%s))", r) : r;
+  const char *bits = t == 'f' ? tmp(c, "as_type<uint>(%s)", r) : t == 'i' ? tmp(c, "uint(%s)", r) : gpuIs16(t) ? tmp(c, "uint(as_type<ushort>(%s))", r) : r;
   if (c->now->i.form == FORM_SDWA && v->dstSel != 6) {
     int lo = v->dstSel < 4 ? 8 * v->dstSel : v->dstSel == 5 ? 16 : 0, w = v->dstSel < 4 ? 8 : 16;
     uint32_t m = (w == 8 ? 0xffu : 0xffffu) << lo;
     if (v->dstUnused == 1) refuse(c, "SDWA sign extension of the result");
-    const char *ba = vWrapAtom(c, bits);
+    const char *ba = wrapAtom(c, bits);
     bits = v->dstUnused == 2 ? tmp(c, "((%s & 0x%xu) | (%s << %d & 0x%xu))", d, ~m, ba, lo, m) : tmp(c, "(%s << %d & 0x%xu)", ba, lo, m);
-  } else if (is16(t) && c->now->i.form != FORM_SDWA) {
-    const char *ba = vWrapAtom(c, bits);
+  } else if (gpuIs16(t) && c->now->i.form != FORM_SDWA) {
+    const char *ba = wrapAtom(c, bits);
     bits = v->opsel & 8 ? tmp(c, "((%s & 0xffffu) | %s << 16)", d, ba) : tmp(c, "((%s & 0xffff0000u) | %s)", d, ba);
   }
   emitLane(c, "%s%s = %s;", on, d, bits);
@@ -201,7 +180,7 @@ static const Row *find(const char *n) {
 }
 static void openTemps(C *c, const V *v, const char *type, int id, int skip) {
   (void)skip;
-  for (int k = 0; k < v->n; k++) emitLane(c, "%s %c%d = %s;", cname(type[1 + k]), "abce"[k], id, value(c, v, k, type[1 + k]));
+  for (int k = 0; k < v->n; k++) emitLane(c, "%s %c%d = %s;", gpuTypeName(type[1 + k]), "abce"[k], id, value(c, v, k, type[1 + k]));
 }
 static char *rename_(C *c, const char *e, int id) { // the row's a b c d, made unique
   char *o = tmp(c, "%*s", (int)strlen(e) * 8 + 8, ""), *q = o;
@@ -214,10 +193,7 @@ static char *rename_(C *c, const char *e, int id) { // the row's a b c d, made u
   return o;
 }
 static int opConstRaw(unsigned k, uint32_t lit, const uint32_t sconst[R_COUNT], const uint8_t sconstOk[R_COUNT], uint32_t *w) {
-  static const uint32_t f[9] = {0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000, 0x40000000, 0xc0000000, 0x40800000, 0xc0800000, 0x3e22f983};
-  if (k >= 128 && k <= 192) { *w = k - 128; return 1; }
-  if (k >= 193 && k <= 208) { *w = 192 - k; return 1; }
-  if (k >= 240 && k <= 248) { *w = f[k - 240]; return 1; }
+  if (inlineConstant(k, w)) return 1;
   if (k == 255) { *w = lit; return 1; }
   if (k == R_NULL) { *w = 0; return 1; }
   if (k < R_SCC && sconstOk && sconstOk[k] == 1u) { *w = sconst[k]; return 1; }
@@ -464,7 +440,7 @@ static void vFloatWriteDst(uint8_t vfb[256], uint8_t vfl[256], unsigned dst, uin
     vfl[dst] = nfl;
   }
 }
-// Whole-wave sound transfer function for L3b-2d whole-CFG float-finiteness flow (zero mutation of C).
+// Compute vector register bounds for the whole wave without changing the compiler state.
 void vFloatStepOp(const C *c, const Op *op, int mode, int fullExec,
                   const uint32_t sconst[R_COUNT], const uint8_t sconstOk[R_COUNT],
                   uint8_t vfb[256], uint8_t vfl[256]) {
@@ -529,7 +505,7 @@ void vFloatStepOp(const C *c, const Op *op, int mode, int fullExec,
       int nsrc = constant ? 2 : v.n;
       for (int k = 0; k < nsrc && k < 4; k++) {
         v.s[k].code = code[k];
-        if (is16(r->type[1 + k]) && e == E_VOP3 && (v.opsel >> k & 1u)) v.s[k].sel = 5;
+        if (gpuIs16(r->type[1 + k]) && e == E_VOP3 && (v.opsel >> k & 1u)) v.s[k].sel = 5;
       }
       if (constant) { v.s[2].code = 255u; v.s[2].sel = 6; }
       uint8_t out_eb = 255, out_fl = 0;
@@ -670,13 +646,13 @@ void vUniStepVector(const C *c, const Op *op, int allActExec, const uint8_t uni[
       for (int k = 0; k < nsrc && k < 3; k++) {
         if (!vUniSrcOk(code[k], r->type[1 + k], uni, uniMask, vuni)) { ok = 0; break; }
       }
-      if (ok && (is16(rt) || (r->expr && strstr(r->expr, ", d)")))) {
+      if (ok && (gpuIs16(rt) || (r->expr && strstr(r->expr, ", d)")))) {
         if (vd >= 256u || vuni[vd] != UNI_UNIF) ok = 0;
       }
       if (ok && r->expr) {
         for (const char *p = r->expr; *p; p++) {
-          int wprev = (p > r->expr) && vIdChar(p[-1]);
-          int wnext = vIdChar(p[1]) || p[1] == '(';
+          int wprev = (p > r->expr) && isIdChar(p[-1]);
+          int wnext = isIdChar(p[1]) || p[1] == '(';
           if (*p == 'd' && !wprev && !wnext) {
             if (vd >= 256u || vuni[vd] != UNI_UNIF) ok = 0;
             break;
@@ -776,23 +752,23 @@ static void arithmetic(C *c, const Row *r) {
   if (c->pass == PASS_TEXT && pure && r->type[0] != 'U' && r->type[0] != 'L' && r->type[0] != 'D') {
     int cnt[4] = {0};
     for (const char *p = e; *p; p++) {
-      int word = p > e && vIdChar(p[-1]);
-      int next = vIdChar(p[1]) || p[1] == '(';
+      int word = p > e && isIdChar(p[-1]);
+      int next = isIdChar(p[1]) || p[1] == '(';
       if (*p >= 'a' && *p <= 'd' && !word && !next) cnt[*p - 'a']++;
     }
     if (cnt[0] <= 1 && cnt[1] <= 1 && cnt[2] <= 1 && cnt[3] <= 1) {
       const char *vals[4] = {0};
-      for (int k = 0; k < v.n && k < 3; k++) vals[k] = vWrapAtom(c, value(c, &v, k, r->type[1 + k]));
+      for (int k = 0; k < v.n && k < 3; k++) vals[k] = wrapAtom(c, value(c, &v, k, r->type[1 + k]));
       if (cnt[3]) {
-        V o = {.s = {{.text = vop(c, v.dst), .sel = v.opsel & 8 && is16(r->type[0]) ? 5 : 6, .code = 256}}};
-        vals[3] = vWrapAtom(c, value(c, &o, 0, r->type[0]));
+        V o = {.s = {{.text = vop(c, v.dst), .sel = v.opsel & 8 && gpuIs16(r->type[0]) ? 5 : 6, .code = 256}}};
+        vals[3] = wrapAtom(c, value(c, &o, 0, r->type[0]));
       }
       size_t cap = strlen(e) + 32;
       for (int k = 0; k < 4; k++) if (vals[k]) cap += strlen(vals[k]);
       char *expr = tmp(c, "%*s", (int)cap, ""), *q = expr;
       for (const char *p = e; *p; p++) {
-        int word = p > e && vIdChar(p[-1]);
-        int next = vIdChar(p[1]) || p[1] == '(';
+        int word = p > e && isIdChar(p[-1]);
+        int next = isIdChar(p[1]) || p[1] == '(';
         if (*p >= 'a' && *p <= 'd' && !word && !next && vals[*p - 'a']) q += sprintf(q, "%s", vals[*p - 'a']);
         else *q++ = *p;
       }
@@ -808,8 +784,8 @@ static void arithmetic(C *c, const Row *r) {
   openTemps(c, &v, r->type, tid, 0);
   int old = 0;
   for (const char *p = e; *p; p++) if (*p == 'd' && (p == e || strchr(" (,", p[-1])) && strchr(" ),", p[1] ? p[1] : ' ')) old = 1;
-  if (old) { V o = {.s = {{.text = vop(c, v.dst), .sel = v.opsel & 8 && is16(r->type[0]) ? 5 : 6, .code = 256}}}; emitLane(c, "%s d%d = %s;", cname(r->type[0]), tid, value(c, &o, 0, r->type[0])); }
-  emitLane(c, "%s r%d = %s;", cname(r->type[0]), tid, finish(c, &v, r->type[0], rename_(c, e, tid)));
+  if (old) { V o = {.s = {{.text = vop(c, v.dst), .sel = v.opsel & 8 && gpuIs16(r->type[0]) ? 5 : 6, .code = 256}}}; emitLane(c, "%s d%d = %s;", gpuTypeName(r->type[0]), tid, value(c, &o, 0, r->type[0])); }
+  emitLane(c, "%s r%d = %s;", gpuTypeName(r->type[0]), tid, finish(c, &v, r->type[0], rename_(c, e, tid)));
   write(c, &v, r->type[0], tmp(c, "r%d", tid));
   if (c->pass == PASS_TEXT && c->fastMath) updateVFloat(c, r, &v);
   if (pure) { emitLane(c, "}"); c->pureLane = 1; }
@@ -837,7 +813,7 @@ static int compare(C *c) {
   unsigned to = i->row->enc == E_VOP3 ? F_(0, 8) : v.compare & 2 ? v.sdst : R_VCC;
   if (i->row->enc == E_VOP3 && (F_(59, 2) || F_(15, 1))) refuse(c, "modifiers of a comparison");
   if (x) to = R_EXEC;
-  const char *a = value(c, &v, 0, types[1]), *b = value(c, &v, 1, types[2]), *e = execMask(c), *r;
+  const char *a = value(c, &v, 0, types[1]), *b = value(c, &v, 1, types[2]), *e = rdM(c, R_EXEC), *r;
   static const struct { const char *k, *f; } F[] = {{"f", "false"}, {"lt", "%s < %s"}, {"eq", "%s == %s"}, {"le", "%s <= %s"}, {"gt", "%s > %s"}, {"ge", "%s >= %s"},
     {"lg", "g_lg(%s, %s)"}, {"o", "!g_un(%s, %s)"}, {"u", "g_un(%s, %s)"}, {"nge", "!(%s >= %s)"}, {"nlg", "!g_lg(%s, %s)"}, {"ngt", "!(%s > %s)"}, {"nle", "!(%s <= %s)"},
     {"neq", "!(%s == %s)"}, {"nlt", "!(%s < %s)"}, {"ne", "%s != %s"}, {"tru", "true"}, {"t", "true"}, {"class", "g_class(%s, %s)"}};
@@ -948,7 +924,7 @@ static void packed(C *c) { // VOP3P
       p[k] = tmp(c, "as_type<%s>(0x%xu)", F[f].t, lb | (hb << 16));
     } else if (!lo_up && hi_up) {
       uint32_t nm = (n_lo ? 0x00008000u : 0u) | (n_hi ? 0x80000000u : 0u);
-      p[k] = nm ? tmp(c, "as_type<%s>(%s ^ 0x%xu)", F[f].t, vWrapAtom(c, s[k]), nm)
+      p[k] = nm ? tmp(c, "as_type<%s>(%s ^ 0x%xu)", F[f].t, wrapAtom(c, s[k]), nm)
                 : tmp(c, "as_type<%s>(%s)", F[f].t, s[k]);
     } else {
       const char *sw = (!lo_up && !hi_up) ? "xx" : (lo_up && hi_up) ? "yy" : "yx";
@@ -963,8 +939,8 @@ static void packed(C *c) { // VOP3P
   for (int k = 0; k < F[f].k; k++) cap += strlen(p[k]);
   char *o = tmp(c, "%*s", (int)cap, ""), *q = o;
   for (const char *ch = e; *ch; ch++) {
-    int word = ch > e && vIdChar(ch[-1]);
-    int next = vIdChar(ch[1]) || ch[1] == '(';
+    int word = ch > e && isIdChar(ch[-1]);
+    int next = isIdChar(ch[1]) || ch[1] == '(';
     if (*ch >= 'a' && *ch <= 'c' && !word && !next && p[*ch - 'a']) q += sprintf(q, "%s", p[*ch - 'a']);
     else *q++ = *ch;
   }
@@ -982,7 +958,7 @@ static int carry(C *c) { // add and subtract with a mask for the carry
   int id = ++c->label;
   read(c, &v);
   if (v.clamp) refuse(c, "clamp");
-  const char *a = value(c, &v, 0, 'u'), *b = value(c, &v, 1, 'u'), *ci = F[f].in ? tmp(c, "uint(%s)", v.s[2].text) : "0u", *e = execMask(c);
+  const char *a = value(c, &v, 0, 'u'), *b = value(c, &v, 1, 'u'), *ci = F[f].in ? tmp(c, "uint(%s)", v.s[2].text) : "0u", *e = rdM(c, R_EXEC);
   if (F[f].rev) { const char *t = a; a = b, b = t; }
   if (c->dual) {
     emit(c, "uint r%d[2]; bool t%d_[2];", id, id);
@@ -1005,7 +981,7 @@ static void mad64(C *c) {
   int id = ++c->label;
   read(c, &v);
   if (v.clamp || v.omod) refuse(c, "modifiers");
-  const char *a = value(c, &v, 0, 'u'), *b = value(c, &v, 1, 'u'), *d = value(c, &v, 2, 'U'), *e = execMask(c);
+  const char *a = value(c, &v, 0, 'u'), *b = value(c, &v, 1, 'u'), *d = value(c, &v, 2, 'U'), *e = rdM(c, R_EXEC);
   if (c->dual) {
     emit(c, "ulong r%d[2]; bool t%d_[2];", id, id);
     emitDual(c, "ulong p%d = ulong(%s) * ulong(%s); r%d[h_] = p%d + %s; t%d_[h_] = %s && r%d[h_] < p%d;", id, a, b, id, id, d, id, e, id, id);
@@ -1028,7 +1004,7 @@ static int movrel(C *c, const char *n) {
   unsigned s0 = i->row->enc == E_VOP3 ? instField(i, 32, 9) : F_(0, 9);
   const char *m0 = rdN(c, R_M0);
   if (c->pass == PASS_REGS) {
-    (void)execMask(c); // emitLane asks for it in the later passes
+    (void)rdM(c, R_EXEC); // emitLane asks for it in the later passes
     vop(c, dst);
     if (kind == 1) (void)src(c, s0);
     else { if (s0 < 256) refuse(c, "movrels non-vgpr"); vop(c, s0 - 256); }

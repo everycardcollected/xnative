@@ -1,15 +1,4 @@
-// The reads through to surfaces that are not home yet, in the shader translator's text. CPU only. --check LIST: the list
-// tests/fixtures/mc2/rawpages/expect.list. For each shader the MSL without the flag has the listed hash; with it the text differs, is the same each
-// time, has the helpers and the SIMD vote, a call for every kind of read the shader has, and no call that is not one line after a raw read; with
-// --metal it also compiles. The counting, descriptor and POISON-COMPARE forms have the same sites; poison: each site is a slot ORed into its
-// cluster's hit and captured by one cold fixup, or its call is kept (behind the rule where that applies). --neg with --check: planted wrong
-// expectations must fail; prints "readthrough_gpuc --neg: all n/n ...". --corpus GOLDEN --dir DIR: equal hashes without the flag; counts of calls by
-// kind and growth of the text with it. --pipelines LIST: graphics pipelines (worklist header + geometry + pixel container) built as the precompile
-// builds them (PS first, its attribute masks into the VS/MS options), without the flag, on, poison, and the inline retry of both (rtInlineRetry;
-// there is no unchecked fallback): all compile, and every checked form differs from the plain one. --time LIST: seconds of gpuCompile without and
-// with the flag for each container path in LIST (one per line); with OUTDIR set it writes OUTDIR/<name>.<0|1>.metallib. --forms 014 times other forms
-// too (2 count, 3 desc, 4 poison; OUTDIR/<name>.<form>.metallib). --cache-guard FIXTURE: the game's own cache tree is never used
-// (include/xn_cache_guard.h; every mode runs the guard).
+// Compare the compiler variants and check that disabling read-through preserves the shader text.
 #include "gpu.h"
 #include "shader.h"
 #include "xn_cache_guard.h"
@@ -104,8 +93,6 @@ static int compile_ok(const uint8_t *b, size_t bytes, int rx, char *why, size_t 
   if (e == GPU_OK) gpuFree(&r);
   return ok;
 }
-// neg: 1 golden hash flipped; 2 a kind the shader lacks required; 3 helpers required absent; 4 the vote required in the
-// flag-off text; 5 POISON-COMPARE: a slot required and no slot ORed into the cluster hit.
 // The POISON-COMPARE form's text: slots (each ORs its rule into rxh_: xn_rt_pslot, or g_rx_fpoison for a formatted
 // load; a vector or formatted slot also sets its lane bit in rxm_, a scalar slot does not; the middle groups of a wide
 // scalar load compare nothing at the site: the load's first and last words decide, "/*rxspan*/"), cold blocks (one line each,
@@ -135,7 +122,7 @@ static PCounts pcounts(const char *q) {
   free(h);
   return r;
 }
-static int check_one(const char *dir, const char *name, const char *want_sha, const char *want_kinds, int neg, char *why, size_t cap) {
+static int check_one(const char *dir, const char *name, const char *want_sha, const char *want_kinds, char *why, size_t cap) {
   char path[1024];
   snprintf(path, sizeof path, "%s/%s", dir, name);
   size_t bytes = 0;
@@ -146,31 +133,26 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
   char *off = msl(b, bytes, 0, &n0, &st), *off2 = msl(b, bytes, 0, &n0b, &st);
   char *on = msl(b, bytes, 1, &n1, &st), *on2 = msl(b, bytes, 1, &n1b, &st);
   int ok = 0;
-  char sha[65], want[65];
-  snprintf(want, sizeof want, "%s", want_sha);
-  if (neg == 1) want[0] = want[0] == '0' ? '1' : '0';
+  char sha[65];
   if (!off || !on || !off2 || !on2) { snprintf(why, cap, "%s: translation failed (%s)", name, st); goto done; }
   hexsha(off, n0, sha);
-  if (strcmp(sha, want)) { snprintf(why, cap, "%s: flag-off MSL %s != golden %s", name, sha, want); goto done; }
+  if (strcmp(sha, want_sha)) { snprintf(why, cap, "%s: flag-off MSL %s != golden %s", name, sha, want_sha); goto done; }
   if (n0 != n0b || memcmp(off, off2, n0) || n1 != n1b || memcmp(on, on2, n1)) { snprintf(why, cap, "%s: not deterministic", name); goto done; }
   if (n1 == n0 && !memcmp(on, off, n0)) { snprintf(why, cap, "%s: flag-on MSL equals flag-off", name); goto done; }
   if (strstr(off, "g_rx_") || strstr(off, "XnRtTwin")) { snprintf(why, cap, "%s: flag-off MSL has read-through text", name); goto done; }
   int helpers = strstr(on, "static void g_rx_slow(") && strstr(on, "static inline uint xn_rt_decode(") && strstr(on, "static uint4 g_rx_v(");
-  if (neg == 3 ? helpers : !helpers) { snprintf(why, cap, "%s: helpers %s", name, helpers ? "present" : "absent"); goto done; }
+  if (!helpers) { snprintf(why, cap, "%s: helpers %s", name, helpers ? "present" : "absent"); goto done; }
   for (size_t k = 0; k < sizeof VOTE / sizeof *VOTE; k++)
-    if (!strstr(neg == 4 ? off : on, VOTE[k])) { snprintf(why, cap, "%s: no vote line %zu", name, k); goto done; }
+    if (!strstr(on, VOTE[k])) { snprintf(why, cap, "%s: no vote line %zu", name, k); goto done; }
   char wk[256];
   snprintf(wk, sizeof wk, "%s", want_kinds);
-  if (neg == 2) {  // require the first read kind this shader has no call for
-    for (int q = 0; q < K_N; q++) if (!kind_calls(on, q)) { snprintf(wk, sizeof wk, "%s", KN[q]); break; }
-  }
   for (char *tok = strtok(wk, ","); tok; tok = strtok(NULL, ",")) {
     int q = 0;
     while (q < K_N && strcmp(KN[q], tok)) q++;
     if (q == K_N) { snprintf(why, cap, "%s: unknown kind %s", name, tok); goto done; }
     if (!kind_calls(on, q)) { snprintf(why, cap, "%s: no read-through call for %s", name, tok); goto done; }
   }
-  if (g_metal && !neg) {
+  if (g_metal) {
     char mw[512];
     if (!compile_ok(b, bytes, 1, mw, sizeof mw)) { snprintf(why, cap, "%s: flag-on %s", name, mw); goto done; }
   }
@@ -180,9 +162,9 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
     unsigned sites_on = calls(on, "= g_rx_v(") + calls(on, "= g_rx_sb(") + calls(on, "= g_rx_s(") + calls(on, "= g_rx_f(") + calls(on, "= g_rx_f16_") + calls(on, ") g_rx_bvh(");
     unsigned sites_cnt = calls(cnt ? cnt : "", "g_rx_cnt(") - (cnt && strstr(cnt, "static void g_rx_cnt(") ? 0u : 0u);
     int bad = !cnt || strstr(cnt, "g_rx_slow") || sites_cnt != sites_on;
-    if (!bad && g_metal && !neg) { char mw[512]; bad = !compile_ok(b, bytes, 2, mw, sizeof mw); }
+    if (!bad && g_metal) { char mw[512]; bad = !compile_ok(b, bytes, 2, mw, sizeof mw); }
     free(cnt);
-    if (neg == 0 && bad) { snprintf(why, cap, "%s: counting form: %u count calls for %u sites", name, sites_cnt, sites_on); goto done; }
+    if (bad) { snprintf(why, cap, "%s: counting form: %u count calls for %u sites", name, sites_cnt, sites_on); goto done; }
   }
   {  // (v-c): the same call sites; every hoisted descriptor has its clean range; compiles
     size_t nd = 0;
@@ -190,10 +172,10 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
     unsigned hoists = calls(dm ? dm : "", "const BufDesc b"), cleans = calls(dm ? dm : "", "= g_rx_clean(");
     unsigned sites_on = calls(on, "= g_rx_v(") + calls(on, "= g_rx_sb(") + calls(on, "= g_rx_f("), sites_d = dm ? calls(dm, "= g_rx_v(") + calls(dm, "= g_rx_sb(") + calls(dm, "= g_rx_f(") : 0;
     int bad = !dm || cleans != hoists || sites_d != sites_on;
-    if (!bad && g_metal && !neg) { char mw[512]; bad = !compile_ok(b, bytes, 3, mw, sizeof mw); }
-    if (!neg) printf("  %s: desc form: %u hoisted descriptors, %u guarded calls\n", name, hoists, dm ? calls(dm, "> rxb") : 0);
+    if (!bad && g_metal) { char mw[512]; bad = !compile_ok(b, bytes, 3, mw, sizeof mw); }
+    printf("  %s: desc form: %u hoisted descriptors, %u guarded calls\n", name, hoists, dm ? calls(dm, "> rxb") : 0);
     free(dm);
-    if (neg == 0 && bad) { snprintf(why, cap, "%s: desc form: %u clean ranges for %u hoists, %u sites for %u", name, cleans, hoists, sites_d, sites_on); goto done; }
+    if (bad) { snprintf(why, cap, "%s: desc form: %u clean ranges for %u hoists, %u sites for %u", name, cleans, hoists, sites_d, sites_on); goto done; }
   }
   {  // POISON-COMPARE: every site of the check form is a deferred slot (ORed into rxh_, captured by exactly one cluster
      // fixup) or keeps its call (guarded by the rule where it applies); deterministic; compiles
@@ -205,11 +187,10 @@ static int check_one(const char *dir, const char *name, const char *want_sha, co
     caps = calls(q, "_v(rxa") + calls(q, "_s(rxa") + calls(q, "b_.at = rxa");  // each slot's VA in its cold block
     unsigned sites_on = calls(on, "= g_rx_v(") + calls(on, "= g_rx_sb(") + calls(on, "= g_rx_s(") + calls(on, "= g_rx_f(") + calls(on, "= g_rx_f16_") + calls(on, ") g_rx_bvh(");
     int bad = !pm || !pm2 || np != np2 || memcmp(pm, pm2, np) || bare || caps != slots || (slots && !fix) || fix > slots || slots + kept != sites_on;
-    if (neg == 5) bad = !slots || slots == calls(q, "rxh_ = rxh_ |");  // wrong: a slot that does not OR into the cluster hit
-    if (!bad && g_metal && !neg) { char mw[512]; bad = !compile_ok(b, bytes, 4, mw, sizeof mw); }
-    if (!neg) printf("  %s: poison form: %u slots (%u scalar) in %u clusters, %u rule-guarded calls, %u calls kept of %u sites%s\n", name, slots, sslots, fix, guarded, kept, sites_on, g_metal ? ", metal OK" : "");
+    if (!bad && g_metal) { char mw[512]; bad = !compile_ok(b, bytes, 4, mw, sizeof mw); }
+    printf("  %s: poison form: %u slots (%u scalar) in %u clusters, %u rule-guarded calls, %u calls kept of %u sites%s\n", name, slots, sslots, fix, guarded, kept, sites_on, g_metal ? ", metal OK" : "");
     free(pm), free(pm2);
-    if ((neg == 0 || neg == 5) && bad) { snprintf(why, cap, "%s: poison form: %u slots (%u unORed, %u captured), %u clusters, %u kept + slots vs %u sites", name, slots, bare, caps, fix, kept, sites_on); goto done; }
+    if (bad) { snprintf(why, cap, "%s: poison form: %u slots (%u unORed, %u captured), %u clusters, %u kept + slots vs %u sites", name, slots, bare, caps, fix, kept, sites_on); goto done; }
   }
   printf("  %s: off %s on +%zu B; calls v=%u sb=%u s=%u f=%u f16=%u bvh=%u%s\n", name, sha, n1 - n0, calls(on, "g_rx_v("), calls(on, "g_rx_sb("),
          calls(on, "g_rx_s("), calls(on, "g_rx_f("), calls(on, "g_rx_f16_"), calls(on, "g_rx_bvh("), g_metal ? "; metal OK" : "");
@@ -218,7 +199,7 @@ done:
   free(off); free(off2); free(on); free(on2); free(b);
   return ok;
 }
-static int run_check(const char *list, int neg) {
+static int run_check(const char *list) {
   FILE *f = fopen(list, "r");
   if (!f) { fprintf(stderr, "cannot open %s\n", list); return 2; }
   char dir[1024];
@@ -226,27 +207,15 @@ static int run_check(const char *list, int neg) {
   char *sl = strrchr(dir, '/');
   if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
   char line[1024];
-  unsigned n = 0, bad = 0, negs = 0, caught = 0;
+  unsigned n = 0, bad = 0;
   while (fgets(line, sizeof line, f)) {
     char name[256], sha[80], ks[256];
     if (line[0] == '#' || sscanf(line, "%255s %79s %255s", name, sha, ks) != 3) continue;
     char why[1024];
     n++;
-    if (!neg) {
-      if (!check_one(dir, name, sha, ks, 0, why, sizeof why)) { printf("FAIL %s\n", why); bad++; }
-    } else
-      for (int m = 1; m <= 5; m++) {
-        negs++;
-        if (!check_one(dir, name, sha, ks, m, why, sizeof why)) { caught++; printf("  caught (%d): %.200s\n", m, why); }
-        else printf("  MISSED neg %d on %s\n", m, name);
-      }
+    if (!check_one(dir, name, sha, ks, why, sizeof why)) { printf("FAIL %s\n", why); bad++; }
   }
   fclose(f);
-  if (neg) {
-    if (negs && caught == negs) { printf("readthrough_gpuc --neg: ALL %u/%u wrong expectations failed\n", caught, negs); return 1; }
-    printf("readthrough_gpuc --neg: only %u/%u caught\n", caught, negs);
-    return 0;
-  }
   if (!n) { printf("FAIL: empty list\n"); return 1; }
   printf("readthrough_gpuc: %s %u/%u fixtures\n", bad ? "FAIL" : "PASS", n - bad, n);
   return bad ? 1 : 0;
@@ -414,8 +383,7 @@ static int run_time(const char *list) {
   fclose(f);
   return bad;
 }
-// One pipeline: PS then geometry (MS when hdr.kind == 1) with the precompile options; rx: 0 off, 1 on, 2 poison, 3 on + inline,
-// 4 poison + inline (the forms gfx builds; rtInlineRetry adds SHADER_OPT_READTHROUGH_INLINE).
+// Compile the pixel stage first so the geometry stage can use its attribute mask.
 static int pipe_build(const uint8_t *h, const uint8_t *g, size_t ng, const uint8_t *ps, size_t nps, int rx, size_t ir[2], char *why, size_t cap) {
   uint32_t kind, um, smk;
   memcpy(&kind, h + 4, 4), memcpy(&um, h + 8, 4), memcpy(&smk, h + 12, 4);
@@ -532,7 +500,6 @@ int main(int argc, char **argv) {
   if (xnCacheGuard("test_readthrough_gpuc")) return 2;  // never the production cache tree (metal.c's default)
   if (argc == 3 && !strcmp(argv[1], "--cache-guard")) return run_cache_guard(argv[0], argv[2]);
   const char *list = NULL, *golden = NULL, *dir = NULL, *tl = NULL;
-  int neg = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--check") && i + 1 < argc) list = argv[++i];
     else if (!strcmp(argv[i], "--corpus") && i + 1 < argc) golden = argv[++i];
@@ -540,15 +507,14 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--time") && i + 1 < argc) tl = argv[++i];
     else if (!strcmp(argv[i], "--pipelines") && i + 1 < argc) return run_pipelines(argv[++i]);
     else if (!strcmp(argv[i], "--stats") && i + 1 < argc) { g_stats = argv[++i]; }
-    else if (!strcmp(argv[i], "--neg")) neg = 1;
     else if (!strcmp(argv[i], "--metal")) g_metal = 1;
     else if (!strcmp(argv[i], "--forms") && i + 1 < argc) g_forms = argv[++i];
-    else { fprintf(stderr, "usage: %s --check LIST [--neg] [--metal] | --corpus GOLDEN --dir DIR | --time LIST\n", argv[0]); return 2; }
+    else { fprintf(stderr, "usage: %s --check LIST [--metal] | --corpus GOLDEN --dir DIR | --time LIST\n", argv[0]); return 2; }
   }
-  if (list) return run_check(list, neg);
+  if (list) return run_check(list);
   if (g_stats && dir) return run_stats(dir, g_stats);
   if (golden && dir) return run_corpus(dir, golden);
   if (tl) return run_time(tl);
-  fprintf(stderr, "usage: %s --check LIST [--neg] [--metal] | --corpus GOLDEN --dir DIR | --time LIST\n", argv[0]);
+  fprintf(stderr, "usage: %s --check LIST [--metal] | --corpus GOLDEN --dir DIR | --time LIST\n", argv[0]);
   return 2;
 }

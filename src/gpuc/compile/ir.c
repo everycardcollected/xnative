@@ -1,6 +1,4 @@
-// L3b-0 zero-behavior-change typed SSA IR shadow builder & verifier.
-// Builds a verifiable scalar-SSA + typed-op IR over gpuc's CFG (Op[] + Block[] + domtree)
-// using Braun-style on-the-fly SSA construction over RPO with unreachable-predecessor pruning.
+// Build scalar SSA in reverse postorder using only reachable predecessors.
 #include "gpuc.h"
 #include "ir.h"
 #include <stdio.h>
@@ -300,14 +298,6 @@ static IrVal readVarIter(IrBld *b, uint32_t start_blk, unsigned r, uint32_t init
   return b->oom ? IR_VAL_NONE : ret_val;
 }
 
-static IrVal addPhiOperands(IrBld *b, uint32_t phi_id, uint32_t blk, unsigned r) {
-  return readVarIter(b, blk, r, phi_id);
-}
-
-static IrVal readVar(IrBld *b, uint32_t blk, unsigned r) {
-  return readVarIter(b, blk, r, UINT32_MAX);
-}
-
 static uint8_t classifyOp(const Inst *i, uint16_t *out_flags) {
   int e = i->row->enc;
   const char *nm = i->row->name;
@@ -508,7 +498,7 @@ int gpucIrBuild(const void *c_ctx, GpucIr *ir) {
             if (regHas(&op->use, r)) u_list[nu++] = r;
           }
           IrVal u_vals[16];
-          for (uint32_t ui = 0; ui < nu && !b.oom; ui++) u_vals[ui] = readVar(&b, bi, u_list[ui]);
+          for (uint32_t ui = 0; ui < nu && !b.oom; ui++) u_vals[ui] = readVarIter(&b, bi, u_list[ui], UINT32_MAX);
           uint8_t tkind = (ib->nsucc == 0) ? IR_END : (ib->nsucc == 1 ? IR_JUMP : IR_BRANCH);
           uint32_t tid = allocInst(&b, bi, op_idx, tkind, IR_T_VOID, flags, 0u);
           if (!b.oom && nu) {
@@ -524,14 +514,14 @@ int gpucIrBuild(const void *c_ctx, GpucIr *ir) {
           break;
         }
       }
-      // Collect scalar register uses first (readVar before writing defs!)
+      // Read each scalar input before writing any result.
       unsigned u_regs[32];
       uint32_t nu = 0;
       for (unsigned r = 0; r < R_COUNT && nu < 32u; r++) {
         if (regHas(&op->use, r)) u_regs[nu++] = r;
       }
       IrVal u_vals[32];
-      for (uint32_t ui = 0; ui < nu && !b.oom; ui++) u_vals[ui] = readVar(&b, bi, u_regs[ui]);
+      for (uint32_t ui = 0; ui < nu && !b.oom; ui++) u_vals[ui] = readVarIter(&b, bi, u_regs[ui], UINT32_MAX);
 
       // Count scalar register defs; emit one primary IrInst (+ extra defs for multi-SGPR ops like s_load_dwordx4)
       unsigned d_regs[32];
@@ -586,7 +576,7 @@ int gpucIrBuild(const void *c_ctx, GpucIr *ir) {
     uint32_t pid = b.inc_phi[i].inst;
     uint32_t blk = b.inc_phi[i].blk;
     unsigned reg = b.inc_phi[i].reg;
-    IrVal res = addPhiOperands(&b, pid, blk, reg);
+    IrVal res = readVarIter(&b, blk, reg, pid);
     if (!b.oom && b.cur_def[(size_t)blk * R_COUNT + reg] == ir->insts[pid].dst) {
       b.cur_def[(size_t)blk * R_COUNT + reg] = res;
     }

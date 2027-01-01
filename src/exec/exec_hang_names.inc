@@ -1,13 +1,7 @@
-// Part of exec_metal.m, always on. Every compute job of the second queue and every particle job leaves a line in a ring when it is
-// encoded; nothing is read or printed until the first ticket the GPU really stopped in. Then its sizes, live counts and emitter records
-// are read on the processor and the wild ones named (xn_hang_names.h). Tickets that only went down with it (InnocentVictim,
-// SubmissionsIgnored) don't count. `set HANG_NAMES N`: the same lines for the next N good tickets with InitFrameCompute, to see what is
-// usual.
+// Keep the last jobs in a ring to identify the first ticket that stopped the GPU.
 #include "xn_hang_names.h"
-uint32_t g_xn_hang_names;
 static HnJob *_Atomic g_hn;
 static uint32_t g_hn_at;                  // encoding thread
-static _Atomic uint64_t g_hn_init;        // the last ticket with InitFrameCompute
 static void hn_note(const ExecStream *s, const ExecDispatch *x, const ExecObject *o, const ExecBind *b, uint64_t ticket, uint32_t op, int ind, uint32_t list) {
   HnJob *r = atomic_load_explicit(&g_hn, memory_order_relaxed);
   if (!r) { if (!(r = calloc(HN_RING, sizeof *r))) return; atomic_store_explicit(&g_hn, r, memory_order_release); }
@@ -20,12 +14,11 @@ static void hn_note(const ExecStream *s, const ExecDispatch *x, const ExecObject
   if (n) memcpy(j->user, (const uint8_t *)s->upload + b->compute.user_at, n * 4u);
   if (n < HN_WORDS) memset(j->user + n, 0, (HN_WORDS - n) * 4u);
   atomic_store_explicit(&j->ticket, ticket, memory_order_release);
-  if (o->part == 1u) atomic_store_explicit(&g_hn_init, ticket, memory_order_relaxed);
 }
 static int hn_read(void *m, uint64_t va, void *out, uint64_t bytes) { return ml_read(m, va, out, bytes); }
 // A ticket has ended; why: its error, or NULL. Any thread.
 static void hn_ended(Mem *m, uint64_t ticket, const char *why) {
-  static _Atomic uint32_t said; static _Atomic uint64_t shown;
+  static _Atomic uint32_t said;
   HnJob *const r = atomic_load_explicit(&g_hn, memory_order_acquire);
   if (why) {
     if (strstr(why, "InnocentVictim") || strstr(why, "SubmissionsIgnored") || atomic_exchange_explicit(&said, 1u, memory_order_acq_rel)) return;
@@ -33,9 +26,4 @@ static void hn_ended(Mem *m, uint64_t ticket, const char *why) {
     if (r) hnSay(stderr, r, ticket, hn_read, m);
     return;
   }
-  if (__builtin_expect(!__atomic_load_n(&g_xn_hang_names, __ATOMIC_RELAXED), 1) || !r || atomic_load_explicit(&g_hn_init, memory_order_relaxed) < ticket) return;
-  int has = 0; for (uint32_t i = 0; i < HN_RING && !has; i++) has = atomic_load_explicit(&r[i].ticket, memory_order_acquire) == ticket && r[i].part == 1u;
-  if (!has || atomic_exchange(&shown, ticket) == ticket) return;
-  __atomic_sub_fetch(&g_xn_hang_names, 1u, __ATOMIC_RELAXED);
-  hnSay(stderr, r, ticket, hn_read, m);
 }

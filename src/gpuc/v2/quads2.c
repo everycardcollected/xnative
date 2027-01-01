@@ -14,14 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-int v2QuadsPlant;   // only for the unit test: leaves one check out (1 effects, 2 questions, 3 first lane with nobody there, 4 reads outside the quad)
+int v2QuadsPlant;   // Tests 1 through 4 skip quad checks, 5 skips the empty mask check, 6 skips gradient checks and 7 mismatches the packed halves.
 typedef struct {
   V2Func *fn; BddTab t; BddId *f, *own; uint32_t *var; uint8_t *top, *hang, *loop; V2Quads *o;   // f: a mask's formula, own and var: its own variable, top: this loop mask is within its first value
   BddId no_helper; int helpers; uint8_t *after; uint32_t wb;   // after: the blocks behind w's block wb
   uint32_t nh;   // the variable "no helper", UINT32_MAX if there is none
 } Qd;
 
-static int qdDead(const V2Inst *in) { return (in->flags & V2_F_DEAD) != 0; }
 static BddId qdF(const Qd *q, V2Val v) { return v < q->fn->nval ? q->f[v] : BDD_NONE; }
 static BddId qdNew(Qd *q, V2Val v, BddVarKind k) { if (q->var[v] == UINT32_MAX) { q->var[v] = q->t.nvars; q->own[v] = bddNewVar(&q->t, k, v); } return q->own[v]; }
 static BddId qdNot(Qd *q, BddId a) { return a == BDD_NONE ? BDD_NONE : bddNot(&q->t, a); }
@@ -104,7 +103,7 @@ static int qdForms(Qd *q) {
       const V2Block *b = &fn->blocks[fn->rpo[ri]];
       for (uint32_t k = 0; k < b->nphi; k++) {
         const V2Inst *in = &fn->insts[b->phis[k]];
-        if (qdDead(in) || in->type != V2_T_BOOL || in->dst >= fn->nval) continue;
+        if (v2Dead(in) || in->type != V2_T_BOOL || in->dst >= fn->nval) continue;
         const BddId x = qdNew(q, in->dst, BDD_VAR_PHI);
         BddId lo = BDD_TRUE, hi = BDD_FALSE;
         for (uint32_t a = 0; a < in->nargs; a++) {
@@ -119,7 +118,7 @@ static int qdForms(Qd *q) {
       }
       for (uint32_t k = 0; k < b->ninst; k++) {
         const V2Inst *in = &fn->insts[b->insts[k]];
-        if (!qdDead(in) && in->type == V2_T_BOOL && in->dst < fn->nval) q->f[in->dst] = qdOf(q, in);
+        if (!v2Dead(in) && in->type == V2_T_BOOL && in->dst < fn->nval) q->f[in->dst] = qdOf(q, in);
       }
       if (q->t.oom || q->t.nnodes > 400000u) return 0;
     }
@@ -128,7 +127,7 @@ static int qdForms(Qd *q) {
       const V2Block *b = &fn->blocks[fn->rpo[ri]];
       for (uint32_t k = 0; k < b->nphi; k++) {
         const V2Inst *in = &fn->insts[b->phis[k]];
-        if (qdDead(in) || in->type != V2_T_BOOL || in->dst >= fn->nval || !q->top[in->dst]) continue;
+        if (v2Dead(in) || in->type != V2_T_BOOL || in->dst >= fn->nval || !q->top[in->dst]) continue;
         BddId hi = BDD_FALSE;
         for (int back = 0; back < 2; back++) for (uint32_t a = 0; a < in->nargs; a++) {
           const uint32_t from = fn->phi_blks[in->arg_off + a];
@@ -220,7 +219,7 @@ static const char *qdTry(Qd *q, const V2Inst *w, uint8_t *ask) {
       const V2Block *b = &fn->blocks[fn->rpo[ri]];
       for (uint32_t k = 0; k < b->nphi + b->ninst; k++) {
         const V2Inst *in = &fn->insts[k < b->nphi ? b->phis[k] : b->insts[k - b->nphi]];
-        if (qdDead(in) || in->dst >= fn->nval || q->hang[in->dst]) continue;
+        if (v2Dead(in) || in->dst >= fn->nval || q->hang[in->dst]) continue;
         if (in->kind == V2_OP_ANY || in->kind == V2_OP_BALLOT || in->kind == V2_OP_READFIRSTLANE) continue;   // these are made to give the same answer
         for (uint32_t a = 0; a < in->nargs; a++) { if (in->kind == V2_OP_PHI && !qdWay(q, b->id, fn->phi_blks[in->arg_off + a])) continue; const V2Val x = fn->args[in->arg_off + a]; if (x < fn->nval && q->hang[x]) { q->hang[in->dst] = 1; more = 1; break; } }
       }
@@ -230,7 +229,7 @@ static const char *qdTry(Qd *q, const V2Inst *w, uint8_t *ask) {
   BddId dead[2] = {qdNot(q, fl), qdNot(q, fl)};
   for (uint32_t i = 0; i < fn->ninst; i++) {
     const V2Inst *o = &fn->insts[i];
-    if (qdDead(o) || o->kind != V2_OP_WQM || o == w || o->dst >= fn->nval || q->var[o->dst] == UINT32_MAX || !fn->blocks[o->block].reachable) continue;
+    if (v2Dead(o) || o->kind != V2_OP_WQM || o == w || o->dst >= fn->nval || q->var[o->dst] == UINT32_MAX || !fn->blocks[o->block].reachable) continue;
     for (int on = 0; on < 2; on++)
       if (qdAnd(q, qdCut(q, qdF(q, fn->args[o->arg_off]), var, on), dead[on]) == BDD_FALSE) dead[on] = qdAnd(q, dead[on], qdNot(q, q->own[o->dst]));
   }
@@ -240,7 +239,7 @@ static const char *qdTry(Qd *q, const V2Inst *w, uint8_t *ask) {
     for (uint32_t k = 0; k < b->ninst; k++) {
       const uint32_t id = b->insts[k];
       const V2Inst *in = &fn->insts[id];
-      if (qdDead(in)) continue;
+      if (v2Dead(in)) continue;
       const V2Val *av = fn->args + in->arg_off;
       int any = 0, all_but_mask = 0;
       const V2Val m = qdMask(fn, in);
@@ -319,7 +318,7 @@ unsigned v2QuadsDead(V2Func *fn, int helpers, V2Quads *o) {
   if (fn->c->p->stage != GPU_PIXEL || fn->oom) return 0;
   uint8_t *left = (uint8_t *)calloc(fn->ninst + 1u, 1u);
   const uint32_t n0 = fn->ninst;
-  for (uint32_t i = 0; left && i < n0; i++) if (!qdDead(&fn->insts[i]) && fn->insts[i].kind == V2_OP_WQM && fn->insts[i].nargs == 1u && fn->insts[i].dst < fn->nval && fn->blocks[fn->insts[i].block].reachable) { left[i] = 1; o->all++; }
+  for (uint32_t i = 0; left && i < n0; i++) if (!v2Dead(&fn->insts[i]) && fn->insts[i].kind == V2_OP_WQM && fn->insts[i].nargs == 1u && fn->insts[i].dst < fn->nval && fn->blocks[fn->insts[i].block].reachable) { left[i] = 1; o->all++; }
   for (int turn = 0; left && o->all && turn < 64; turn++) {
     const uint32_t nv = fn->nval, ni = fn->ninst;
     Qd q = {.fn = fn, .o = o, .nh = UINT32_MAX, .helpers = helpers};

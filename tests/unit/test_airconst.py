@@ -51,7 +51,7 @@ def fold(t):   # constmem.h's own casts, taken together with the one before them
     return re.sub(r'%(?!struct\.|class\.|union\.)([\w.$-]+)',lambda m:'%'+str(n.setdefault(m[1],len(n))),b[:b.index('\n}')])
 def main():
     bad=[]; planted=0
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__))) as d:
         def build(h,to): 
             r=sh(*CC,'-std=c2x','-I'+os.path.dirname(h),'-I'+C,'tests/unit/test_airconst.c','-o',to)
             if r.returncode: print(r.stderr[:2000]); sys.exit(1)

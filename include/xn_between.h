@@ -7,7 +7,7 @@
 // Two stretches need neither the converter nor anything shared without a lock of its own: compiling a shader's text with Apple's `metal` compiler as
 // a child process (compile.c gpuCompile -> metal.c shaderCompileMetalWithFingerprint, up to 15 s for a large pixel shader) and finishing a mesh
 // shader's library with Apple's tools (gpuFinalizeMeshLibrary, 0.2 s). The translator says where such a stretch begins and ends, and gfx gives up the
-// converter lock for it. There two translations do run at the same time; src/gpuc/same_output_give_way.txt says why the output stays the same.
+// converter lock for it. There two translations do run at the same time. Neither reads anything the other writes, so the output stays the same.
 // gpuc calls xnBetween(); gfx (gfx_pso.c convBetween) installs the function. Nothing installed: one load and a branch. The variable is a weak
 // definition so that a program linking only gpuc, or only gfx, still links.
 #ifndef XNATIVE_XN_BETWEEN_H

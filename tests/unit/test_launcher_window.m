@@ -93,7 +93,7 @@ static void key(NSString *k, NSEventModifierFlags f) {
 
 int main(void) {
   @autoreleasepool {
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"launcher-window-%d", getpid()]];
+    NSString *dir = [@XN_TEST_TMP stringByAppendingPathComponent:[NSString stringWithFormat:@"launcher-window-%d", getpid()]];
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *file = [dir stringByAppendingPathComponent:@"settings.json"];
     setenv("XN_PLAY_WITH", "/play-here", 1);

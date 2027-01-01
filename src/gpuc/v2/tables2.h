@@ -101,9 +101,5 @@ static inline int v2FindVectorRow(const char *name) {
 static const uint16_t v2HalfConsts[9] = {
   0x3800, 0xb800, 0x3c00, 0xbc00, 0x4000, 0xc000, 0x4400, 0xc400, 0x3118
 };
-static const uint32_t v2FloatConsts[9] = {
-  0x3f000000u, 0xbf000000u, 0x3f800000u, 0xbf800000u,
-  0x40000000u, 0xc0000000u, 0x40800000u, 0xc0800000u, 0x3e22f983u
-};
 
 #endif

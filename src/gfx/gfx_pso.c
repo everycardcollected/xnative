@@ -34,9 +34,9 @@ void gfxDrawLeftOut(const GfxPso *p, const char *kind, uint64_t n) {
 #include "xn_repo_paths.h"
 #include "xn_prof.h"
 #include "xn_waketrace.h"
-#include "xn_audit.h"   // R86-45
-#include "xn_prod_defaults.h"   // R86-31
-#include "exec_pack_pref.h"   // R86-55
+#include "xn_audit.h"
+#include "xn_prod_defaults.h"
+#include "exec_pack_pref.h"
 #include "exec_rt_prebuild.h"  // xnHwRtMode
 #include "xn_rt_shaders.h"
 #include "gfx_exact_samp.h"
@@ -193,7 +193,7 @@ static int defaultMap(const GfxRootSig *rs, int vertex, GfxBindMap *m) {
     else if (rs->p[i].type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) W_(GFX_SRC_TABLE, k, 0);
     else { W_(GFX_SRC_VA_LO, k, 0); W_(GFX_SRC_VA_HI, k, 0); }
   }
-  W_(GFX_SRC_VIEW_HI, 0, 0); W_(GFX_SRC_SAMPLER_HI, 0, 0);
+  W_(GFX_SRC_VIEW_LO, 0, 0); W_(GFX_SRC_SAMPLER_LO, 0, 0);
   if (vertex) { W_(GFX_SRC_VB_LO, 0, 0); W_(GFX_SRC_VB_HI, 0, 0); }
 #undef W_
   m->n = n;
@@ -214,16 +214,16 @@ static int mapOk(const GfxRootSig *rs, const GfxBindMap *m) {
 }
 
 // ---- pipelines ----
-static void sibUnindex(GfxPso *p);   // R86-3 (P4)
+static void sibUnindex(GfxPso *p);
 static _Thread_local int tls_live;   // gfx_pso_live.inc builds a pipeline with a shader of another build
 static int liveStage(ShaderStage want, const ShaderCompileOpts *opt, const D3D12_SHADER_BYTECODE *code, char sc_path[640]);
 static void liveNote(GfxPso *p);
 static int sibTryPin(GfxPso *s);
-static void clsDeferDestroy(GfxPso *p);   // W14-C
+static void clsDeferDestroy(GfxPso *p);
 static void psoDestroy(GfxObj *o) {
   GfxPso *p = (GfxPso *)o; GfxDevice *d = o->dev;
   sibUnindex(p);   // first: the sibling index may still hand this PSO out until it is unlinked (sibTryPin)
-  clsDeferDestroy(p);   // W14-C: unlink & free any deferred .st.classes payloads before tearing down p->lazy
+  clsDeferDestroy(p);
   gfxNbUnregisterPso(d, p);
   gfxLock(d);
   if (p->h) execReleaseAfterQueued(d->exec, p->h);
@@ -329,7 +329,7 @@ enum { FORMS_VER = 5u };   // the same for SHADER_FORM_* of compute programs (xn
 enum { CONST_READS_VER = 1u };   // SHADER_OPT_CONST_READS, including the checks in airreads.h
 enum { GROUP_LIST_VER = 1u };   // the same for SHADER_OPT_GROUP_LIST
 enum { BEAMS_VER = 2u };  // the same for the light beam shader ca29e9772ae6cf15 (gpucLightBeamsText, compile.c)
-enum { STAGE_CACHE_VER = 8u }; // 7: ShaderReflect.atomic64 (R86-20b-1); 8: img_wr_static + rb_slot_mark (R86-24b)
+enum { STAGE_CACHE_VER = 8u };
 _Static_assert(sizeof(ShaderReflect) == 296, "ShaderReflect size must stay 296 for STAGE_CACHE_VER=8");
 typedef struct {
   uint32_t magic;       // 'XNS1'
@@ -347,7 +347,7 @@ static int g_sc_ok = 0;
 static _Atomic uint32_t g_sc_tmp_seq = 0;
 static _Atomic uint64_t g_sc_hits = 0;
 static _Atomic uint64_t g_sc_misses = 0;
-static _Atomic uint64_t g_sc_misses_spec = 0;   // R85-1c: of g_sc_misses, under xnProfSpecCompile (idle prewarm)
+static _Atomic uint64_t g_sc_misses_spec = 0;
 static inline void scNoteMiss(void) {
   atomic_fetch_add_explicit(&g_sc_misses, 1, memory_order_relaxed);
   if (xnProfSpecCompile()) atomic_fetch_add_explicit(&g_sc_misses_spec, 1, memory_order_relaxed);
@@ -403,7 +403,6 @@ int gfxStageCacheIsEnabled(void) {
   pthread_once(&g_sc_once, scInit);
   return g_sc_ok;
 }
-// External linkage for T2/G0.5 counters & unit tests without editing non-owned headers.
 void gfxStageCacheCounters(uint64_t out[2]) {
   if (!out) return;
   out[0] = atomic_load_explicit(&g_sc_hits, memory_order_relaxed);
@@ -415,7 +414,6 @@ _Static_assert(sizeof(XnShaderFingerprint) == 360, "update gfxStageCacheKeyFromF
 // Reuse the stage-cache selection for cold compiles, including hash allowlists.
 static const char *mscMode(ShaderStage want) {
   switch (want) {
-    // R86-31: unset/empty = the production default ("1"), the same bytes the explicit value hashes.
     case SHADER_STAGE_COMPUTE: return xnProdOr(getenv("XNATIVE_MSC_CS"), XN_PROD_MSC_CS);
     case SHADER_STAGE_VERTEX:
     case SHADER_STAGE_MESH:    return want == SHADER_STAGE_MESH ? xnProdOr(getenv("XNATIVE_MSC_MESH"), XN_PROD_MSC_MESH)
@@ -424,7 +422,7 @@ static const char *mscMode(ShaderStage want) {
     default: return NULL;
   }
 }
-// R86-31: XNATIVE_GPUC2 resolved the same way (unset/empty = "1") for every gfx key / fingerprint.
+// An unset converter switch and its default must give the same cache key.
 static const char *gpuc2Mode(void) { return xnProdOr(getenv("XNATIVE_GPUC2"), XN_PROD_GPUC2); }
 
 // IRConverter is process-global. Never hold this lock over disk I/O,
@@ -432,12 +430,7 @@ static const char *gpuc2Mode(void) { return xnProdOr(getenv("XNATIVE_GPUC2"), XN
 static int mayUseMsc(const char *msc) {
   return msc && *msc && strcmp(msc, "0");
 }
-// R86-41: the converter lock grants by priority (gfx_prio_lock.h), FIFO within one. Each compiling thread declares its
-// class (gfxPsoCompileScope): urgent (default: demand / strict-wait workers, exec-thread fallbacks, precompile), normal
-// (recording-time background and async live-draw jobs) or speculative (hint / idle prewarm). A speculative or normal
-// waiter whose PSO a strict wait has since promoted (bg_urgent / bg_rect_urgent) is granted as urgent: the strict
-// waiter's worker may be blocked on that PSO's lz->mu, held by this very prewarm. An urgent grant to a low-QoS
-// thread runs its translation at USER_INITIATED.
+// The converter serves equal priorities in order and promotes a pipeline when a draw starts waiting for it.
 static GfxPrioLock g_conv = GFX_PRIO_LOCK_INIT;
 static pthread_once_t g_conv_once = PTHREAD_ONCE_INIT;
 static _Thread_local int t_conv_prio = GFX_PRIO_URGENT;
@@ -486,10 +479,7 @@ void gfxPsoCompileScope(int prio, const GfxPso *p) {
   t_conv_pso = p;
   xnProfSetCompilePromoted(p ? convBoost : NULL, p);   // the pipeline cache's queue for big builds asks the same
 }
-// W14-C: Background speculative prewarms (g_pw_prewarm_q) and optional async MSC specializations
-// (nbSpecWorker) run under GFX_PRIO_SPEC and stall no frame unless a strict wait promoted the PSO.
-// Route them to the speculative compile bucket (g_pso_spec_ns) like g_pw_idle_cs_q (R85-1c), while
-// keeping every demand compile, promoted prewarm, live-draw miss, and sync fallback in pso_ms.
+// Count a promoted background compile as work that held up a frame.
 static void psoNoteProfCompile(const GfxPso *p, uint64_t ns) {
   if (xnProfSpecCompile()) {
     xnProfAddPsoCompile(ns);
@@ -504,7 +494,7 @@ static void convMaxU64(_Atomic uint64_t *a, uint64_t v) {
   uint64_t cur = atomic_load_explicit(a, memory_order_relaxed);
   while (v > cur && !atomic_compare_exchange_weak_explicit(a, &cur, v, memory_order_relaxed, memory_order_relaxed)) {}
 }
-// An urgent grant to a low-QoS thread runs its translation at USER_INITIATED (R86-41); gfxPsoConvRelease puts it back.
+// Release restores the original thread priority after an urgent compile.
 static void convRunUrgent(void) {
   if (t_conv_qos_restore != QOS_CLASS_UNSPECIFIED) return;
   qos_class_t q = QOS_CLASS_UNSPECIFIED;
@@ -701,12 +691,11 @@ void gfxPsoConvLog(const char *tag) {
           convOutMost(), g_conv_out_max,
           (unsigned long long)atomic_load_explicit(&g_conv_lib_beside, memory_order_relaxed));
   GfxBgPsoNormalCapStats cs;
-  gfxBgPsoNormalCapStats(&cs);   // W22-D (B2)
+  gfxBgPsoNormalCapStats(&cs);
   fprintf(stderr, "[PSO_BG_CAP] %s: normal_max=%u%s capped=%llu prom_boosts=%llu active=%u\n", tag ? tag : "exit",
           cs.normal_max, cs.legacy ? "(legacy)" : "", (unsigned long long)cs.capped, (unsigned long long)cs.boosts,
           cs.normal_active);
 }
-// R86-68B: test-only reverts and the class-pipeline test hook (gfx_internal.h). Both stay 0 / NULL in production.
 _Atomic uint32_t g_gfx_r8668b_legacy;
 void gfxR8668bLegacyForTest(uint32_t mask) { atomic_store_explicit(&g_gfx_r8668b_legacy, mask, memory_order_release); }
 static _Atomic(GfxPsoClassHookFn) g_pso_class_hook;
@@ -773,7 +762,7 @@ static void stageKey(char out_hex[65], ShaderStage want, const ShaderCompileOpts
   uint64_t l64 = (uint64_t)(code ? len : 0u);
   shaAdd(&s, &l64, sizeof l64);
   if (code && len) shaAdd(&s, code, len);
-  const char *g2 = gpuc2Mode();   // R86-31: unset hashes as "1"
+  const char *g2 = gpuc2Mode();
   if (g2 && g2[0] && strcmp(g2, "0") != 0) {
     static const char g2_tag[10] = "XN_GPUC2:";
     shaAdd(&s, g2_tag, 9);
@@ -782,7 +771,7 @@ static void stageKey(char out_hex[65], ShaderStage want, const ShaderCompileOpts
   // returning 64-bit image atomics approximate by default; "0" forces strict refusal.
   const char *a64 = getenv("XNATIVE_ATOM64_GLC_APPROX");
   if (a64 && a64[0] == '0' && a64[1] == 0) shaAdd(&s, "XN_ATOM64_GLC_STRICT", 20);
-  // R86-61 / R86-69: a gpuc optimization toggle away from its production default changes codegen; production hashes nothing.
+  // Only changes from the default compiler options add bytes to the key.
   uint32_t r61_off = shaderGpucR61KeyMask();
   if (r61_off) { shaAdd(&s, "XN_GPUC_R61_OFF:", 16); shaAdd(&s, &r61_off, sizeof r61_off); }
   uint32_t r69_off = shaderGpucR69OffMask();
@@ -823,7 +812,6 @@ static void stageKey(char out_hex[65], ShaderStage want, const ShaderCompileOpts
   for (int i = 0; i < 32; i++) { out_hex[2*i] = H[dig[i] >> 4]; out_hex[2*i+1] = H[dig[i] & 15]; }
   out_hex[64] = 0;
 }
-// External linkage for T4-2 determinism unit tests without editing non-owned src/gfx/gfx_internal.h.
 void gfxStageCacheKeyFromFp(char out_hex[65], ShaderStage want, const ShaderCompileOpts *opt,
                             const XnShaderFingerprint *fp, const void *code, size_t len) {
   stageKey(out_hex, want, opt, fp, code, len, mscMode(want));
@@ -959,12 +947,9 @@ static int classLayers(GfxDevice *d, const ExecPipelineDesc *e, const Stage *lay
   return pick != CLASS_LAYERS_NO_FIT;
 }
 static void loadClassPipelines(GfxDevice *d, ExecHandle base, const ExecPipelineDesc *e, const Stage st[3], const Stage *layers, int is_compute) {
-  const char *mode = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);   // R86-31
+  const char *mode = xnProdOr(getenv("XNATIVE_MSC_SLOT_CLASSES"), XN_PROD_MSC_SLOT_CLASSES);
   if (strcmp(mode, "cached")) return;
-  // R86-28 / R86-55: never specialise a stage whose base pack row runs; keep it as base's own stage (alt = *e, so its
-  // bytes, ABI, bind slots and plan hash are base's and the pack re-applies to it on alt) and specialise only the other
-  // stage. The two stages' ABIs / slot tables are independent (geom_msc_abi + geom_bind_* vs msc_abi + pixel_bind_*),
-  // and draw() binds an unspecialised spec stage through base (spec_has_geom / spec_has_ps), as for a one-stage .classes.
+  // Keep a packed stage unchanged when specializing the other stage.
   const unsigned cand = is_compute ? (e->msc_abi ? 1u : 0u) : ((e->geom_msc_abi ? 1u : 0u) | (e->msc_abi ? 2u : 0u));
   if (!cand) return;
   const unsigned subst = xnPackClassSpecStages(execPackClassSpecKeepMask(d->exec, base, is_compute), is_compute, cand);
@@ -1034,13 +1019,7 @@ static inline void stageFreeSlots(Stage *st) {
   free(st->bind_slots); st->bind_slots = NULL; st->nbind_slots = 0u; st->bind_plan_hash = 0ull;
   free(st->msc_abi); st->msc_abi = NULL; st->msc_abi_bytes = 0u;
 }
-// R86-68B: a base build's optional .classes pipeline (loadClassPipelines: a .st.classes disk read, a second
-// execPipeline, an archive open) used to run inside buildVariant, under lz->mu and before psoPublishReadyAndNotify,
-// so a strict wait whose base pipeline was already built (pipe=archive_hit / mem_hit) still blocked 47-507 ms on an
-// optional specialisation. buildVariant now hands it to its caller (ownership of the desc and the stages its pointers
-// reference: e's library / ABI / bind-slot pointers all point into st[]), which runs it after publishing and unlocking.
-// The caller holds the PSO's lifetime pin across the call (it held lz->mu, which psoDestroy destroys), and
-// gfxNbAdoptClassPipe installs the specialised pipe atomically under g_nb_mu (or releases it if one is installed).
+// Keep the stage buffers alive until the optional pipeline can load after the base pipeline is ready.
 typedef struct { ExecPipelineDesc e; Stage st[3], layers; ExecHandle base; int is_compute, pending; } PsoClassDefer;   // layers: gridLayersStage's, empty for all but the grid pipelines
 static pthread_mutex_t g_cls_defer_mu = PTHREAD_MUTEX_INITIALIZER;
 static GfxPso *g_cls_defer_head;
@@ -1064,8 +1043,7 @@ static void clsDeferUnlinkLocked(GfxPso *p) {
   p->cls_defer_next = NULL;
   p->cls_defer_pprev = NULL;
 }
-// W14-C: stash an optional .st.classes load onto p->lazy while a strict wait is actively blocked
-// (d->pso_waiters > 0), freeing the urgent PSO worker immediately for the next item in the batch.
+// Defer optional loads while a draw is waiting.
 static int clsDeferStash(GfxPso *p, int is_rect, PsoClassDefer *c) {
   if (!p || !p->lazy || p->dropped) return 0;
   PsoClassDefer *node = malloc(sizeof *node);
@@ -1185,14 +1163,11 @@ static void psoClassRun(GfxDevice *d, GfxPso *p, int is_rect, PsoClassDefer *c) 
   if (!legacy_inline && !atomic_load_explicit(&d->pso_waiters, memory_order_acquire))
     gfxPsoDrainDeferredClasses(d);
 }
-// R86-20b-1: a stage emits 64-bit (ulong) texture atomics. Exec refuses such a pipeline without Apple9 and checks
-// the bound RG32 atomic UAVs of its legacy draws. Set wherever a desc gets its stage libraries.
+// The executor checks device support for 64-bit texture atomics.
 static inline uint8_t stagesAtomic64(const Stage st[3], int is_compute) {
   return (is_compute ? st[2].r.atomic64 : (st[0].r.atomic64 | st[1].r.atomic64)) ? 1u : 0u;
 }
-// R86-24b: one stage's positive-only LS bits (include/exec.h). IMG_STATIC (L2) only with the stage's slot table attached
-// whole (or no slot at all); RB_SLOT (L5) only for this build's legacy MSL (no MSC ABI). Exec clears RB_SLOT on a
-// shader-pack stage (the pack replaces the library at pipeline creation).
+// Static image writes require a complete slot table and readback marks apply only to the original Metal code.
 static inline uint32_t stageLsBits(const Stage *st, int with_slots) {
   if (!st->lib) return 0u;
   uint32_t b = 0u;
@@ -1202,10 +1177,7 @@ static inline uint32_t stageLsBits(const Stage *st, int with_slots) {
   if (st->r.rb_slot_mark && !(st->msc_abi && st->msc_abi_bytes)) b |= XN_STAGE_STORES_RB_SLOT;
   return b;
 }
-// R86-24b: a legacy fallback desc (force_no_nb: no slot table, no ABI) keeps its base desc's store summaries (often 0:
-// a lazy PSO's desc is saved before attachStageBindSlots); only the L5 bit is its own (its stages were compiled again,
-// as legacy MSL), set whatever KNOWN says (exec reads RB_SLOT alone; KNOWN / IMG keep their meaning). IMG_STATIC is
-// the base pipeline's to prove (exec reads it on the base object only).
+// A fallback keeps the base store summaries but supplies its own readback marks.
 static inline void stagesSetLegacyLsBits(ExecPipelineDesc *e, const Stage st[3], int is_compute) {
   const uint32_t clr = ~(XN_STAGE_STORES_IMG_STATIC | XN_STAGE_STORES_RB_SLOT | XN_STAGE_STORES_NB_EXACT |
                          XN_STAGE_STORES_NB_STATIC_WRITES);
@@ -1217,10 +1189,7 @@ static inline void stagesSetLegacyLsBits(ExecPipelineDesc *e, const Stage st[3],
     e->ps_stage_stores |= stageLsBits(&st[1], 0) & XN_STAGE_STORES_RB_SLOT;
   }
 }
-// R86-36: the two ExecPipelineDesc inputs a shader-pack lookup (exec_metal.m execPipelineEx -> XNShaderPack apply:) keys
-// on besides the stock library bytes. Runtime (lazy PSO creation, attachStageBindSlots) and the precompiler (wlWorker)
-// both go through these, so precompile archives the exact packed replacement pipeline gameplay asks for.
-// Guest hash: gfxHash of each present guest container (geometry, pixel, compute); an absent stage stays 0.
+// The runtime and precompiler must supply the same shader hashes and stage layouts for a pack lookup.
 void gfxPsoSetGuestHashes(ExecPipelineDesc *e, const void *const blob[3], const size_t len[3]) {
   for (int i = 0; i < 3; i++)
     if (blob[i] && len[i]) e->guest_hash[i] = gfxHash(blob[i], len[i]);
@@ -1244,31 +1213,25 @@ static inline void attachStageBindSlots(ExecPipelineDesc *e, const Stage st[3], 
   e->pixel_bind_slots = NULL; e->npixel_bind_slots = 0u; e->pixel_bind_plan_hash = 0ull;
   { const void *abi[3] = {st[0].msc_abi, st[1].msc_abi, st[2].msc_abi};
     const uint32_t ab[3] = {st[0].msc_abi_bytes, st[1].msc_abi_bytes, st[2].msc_abi_bytes};
-    gfxPsoSetMscAbis(e, is_compute, abi, ab); }   // R86-36: shared with the precompiler (wlWorker)
+    gfxPsoSetMscAbis(e, is_compute, abi, ab); }
   e->cs_no_1d = is_compute && st[2].r.cs_no_1d;
-  // R85-9 (XNATIVE_CULL_OVERLAP): the compiled reflection's store summary. Known only when the program's main
-  // stage was loaded; an absent pixel stage has a zero reflection and stores nothing.
+  // Once the main stage is loaded, an absent pixel stage counts as having no stores.
   e->stage_stores = 0u;
   if (is_compute ? (st[2].lib != NULL) : (st[0].lib != NULL)) {
     uint32_t sm = is_compute ? st[2].r.stores_memory : (st[0].r.stores_memory | st[1].r.stores_memory);
     uint32_t si = is_compute ? st[2].r.stores_image : (st[0].r.stores_image | st[1].r.stores_image);
     e->stage_stores = XN_STAGE_STORES_KNOWN | (sm ? XN_STAGE_STORES_MEM : 0u) | (si ? XN_STAGE_STORES_IMG : 0u);
   }
-  // R86-19b-2: the pixel stage's own summary (graphics only; 0 = unknown for compute or when stage_stores is unknown).
-  // An absent pixel stage stores nothing (as above).
   e->ps_stage_stores = 0u;
   if (!is_compute && (e->stage_stores & XN_STAGE_STORES_KNOWN))
     e->ps_stage_stores = st[1].lib ? (XN_STAGE_STORES_KNOWN | (st[1].r.stores_memory ? XN_STAGE_STORES_MEM : 0u) |
                                       (st[1].r.stores_image ? XN_STAGE_STORES_IMG : 0u))
                                    : XN_STAGE_STORES_KNOWN;
-  // R86-24b (L1): the geometry stage's own summary, exactly as the pixel stage's (KNOWN only with stage_stores KNOWN;
-  // stage_stores KNOWN implies the geometry library was loaded).
   e->geom_stage_stores = 0u;
   if (!is_compute && (e->stage_stores & XN_STAGE_STORES_KNOWN))
     e->geom_stage_stores = st[0].lib ? (XN_STAGE_STORES_KNOWN | (st[0].r.stores_memory ? XN_STAGE_STORES_MEM : 0u) |
                                         (st[0].r.stores_image ? XN_STAGE_STORES_IMG : 0u))
                                      : XN_STAGE_STORES_KNOWN;
-  // R86-24b (L2 / L5): per-stage proof bits (compute: in stage_stores; graphics: in the per-stage summaries only).
   if (is_compute) {
     if (e->stage_stores & XN_STAGE_STORES_KNOWN) e->stage_stores |= stageLsBits(&st[2], 1);
   } else {
@@ -1280,11 +1243,7 @@ static inline void attachStageBindSlots(ExecPipelineDesc *e, const Stage st[3], 
       e->bind_slots = st[2].bind_slots;
       e->nbind_slots = st[2].nbind_slots;
       e->bind_plan_hash = st[2].bind_plan_hash;
-      // R86-67B / R86-80A (XNATIVE_BAR_DEFER_NB): the route=nb access set is the slot table (include/exec.h NB_EXACT).
-      // A legacy (non-MSC) stage only; BIND_PLAN_F_HAS_SCRATCH is strictly per-lane private Metal stack (CONTRACT.md:16),
-      // never guest-visible, so it does not refuse NB_EXACT.
-      // When BVH or read-only dynamic/escaped accesses are present but ALL writes/atomics are proven on static slots,
-      // set XN_STAGE_STORES_NB_STATIC_WRITES so exec runs bd_coll_nb for exact writes and widens READS ONLY.
+      // Private scratch memory is invisible to the guest, so it does not make the slot list incomplete.
       const uint32_t pf = st[2].r.bind_plan_flags;
       const int nb_base = (e->stage_stores & XN_STAGE_STORES_KNOWN) && !(st[2].msc_abi && st[2].msc_abi_bytes) &&
                           st[2].nbind_slots == (uint32_t)st[2].r.bind_nslots;
@@ -1312,16 +1271,6 @@ static inline void attachStageBindSlots(ExecPipelineDesc *e, const Stage st[3], 
     }
   }
 }
-// R65 / R80 routed these vehicle meshes to MSL: "Apple 10 MSC emits non-finite tangents (param7 holds infinities, the
-// material packs a NaN normal as 0x000000)". R86-24a T1-1 found the cause in our DXIL lowering, not in MSC: their
-// tangents are tbuffer_load_format BUF_FMT_2_10_10_10_UNORM, which dxil_emit read as one raw dword (x = the packed
-// word as a float, y..w = 0) before v_fma_f32 x*2-1. With every buffer format decoded exactly, the meshes take MSC
-// like every other mesh. XNATIVE_R65_MESH_FALLBACK=1 restores the old routing (diagnostic A/B only; read per call so
-// a test can flip it; the stage-cache key carries the route flag).
-static int gfxR65MeshFallback(void) {
-  const char *v = getenv("XNATIVE_R65_MESH_FALLBACK");
-  return v && v[0] == '1' && v[1] == '\0';
-}
 // Strong definition in src/exec/exec_rt.m; the shader-only test links have none (no Metal scene: no routing).
 __attribute__((weak)) XnHwRtMode xnHwRtMode(void) { return XN_HW_RT_OFF; }
 static uint32_t xnRtBranchFlag(uint64_t guest_hash) {
@@ -1334,32 +1283,17 @@ static uint32_t xnRtBranchFlag(uint64_t guest_hash) {
 uint32_t gfxStageRouteFlags(ShaderStage stage, uint64_t guest_hash) {
   if (stage == SHADER_STAGE_COMPUTE)
     return xnRtShadowFix(guest_hash) && xnHwRtMode() == XN_HW_RT_ONLY ? SHADER_OPT_NO_MSC | SHADER_OPT_RT_NATIVE | xnRtBranchFlag(guest_hash) : 0u;
-  if (stage != SHADER_STAGE_MESH || !gfxR65MeshFallback()) return 0;
-  switch (guest_hash) {
-    case 0x760d54e01171e71dull: // body
-    case 0x90f9b8f025e7b4e0ull: // trim
-    // Both wheel containers produce the same MSC library.
-    case 0x0c3798fa2b9c67b4ull:
-    case 0x840e647ea69fffe3ull:
-      return SHADER_OPT_NO_MSC;
-    default: return 0;
-  }
+  return 0;
 }
 
 static int gfxRtOwnFallback(uint64_t guest_hash) {
   return xnHwRtMode() == XN_HW_RT_ONLY && xnRtOwnText(guest_hash) && !xnRtShadowFix(guest_hash);
 }
 
-// R80 (XNATIVE_R65_MESH_FALLBACK=1 only): damaged / deformed vehicle mesh variants share the 5-pair packed half4
-// secondary-basis output signature (10 l*/h* attributes); the old rule routed every >= 5-pair mesh to MSL.
 uint32_t gfxStageRouteFlagsOpts(ShaderStage stage, uint64_t guest_hash, const ShaderCompileOpts *opt) {
   uint32_t fl = gfxStageRouteFlags(stage, guest_hash);
   if (stage == SHADER_STAGE_COMPUTE && xnTexFence(guest_hash)) fl |= SHADER_OPT_TEX_FENCE;
   if (stage == SHADER_STAGE_COMPUTE && xnSoftF64(guest_hash)) fl |= SHADER_OPT_SOFT_F64;   // the game and the precompile both come through here
-  if (stage == SHADER_STAGE_MESH && opt && gfxR65MeshFallback() &&
-      __builtin_popcount(opt->extra_attr_l_mask & opt->extra_attr_h_mask) >= 5) {
-    fl |= SHADER_OPT_NO_MSC;
-  }
   // A stage without the native binding is a fallback: for these ray shaders, our own version against the Metal scene.
   if (stage == SHADER_STAGE_COMPUTE && opt && !(opt->flags & SHADER_OPT_NATIVE_BIND) && gfxRtOwnFallback(guest_hash))
     fl |= SHADER_OPT_NO_MSC | SHADER_OPT_RT_NATIVE | xnRtBranchFlag(guest_hash);
@@ -1520,7 +1454,7 @@ void gfxCheckedStages(uint64_t out[2]) {
   for (int i = 0; i < 2; i++) out[i] = atomic_load_explicit(&g_checked_stages[i], memory_order_relaxed);
 }
 static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, const D3D12_SHADER_BYTECODE *code, const D3D12_INPUT_LAYOUT_DESC *il, const ShaderCompileOpts *vopt, int want_rect, uint32_t um, uint32_t sm, const VariantProof *vp, int force_no_nb, int record_plan, Stage *o, const char *where) {
-  if (xnrecOn() && code && !vp && !force_no_nb) xnrecPsoShader(p, (uint32_t)slot, code->pShaderBytecode, code->BytecodeLength);   // MC2-DESCRANGE
+  if (xnrecOn() && code && !vp && !force_no_nb) xnrecPsoShader(p, (uint32_t)slot, code->pShaderBytecode, code->BytecodeLength);
   ShaderOutput so; memset(&so, 0, sizeof so);
   uint32_t first = 0, n = 0;
   if ((!code->pShaderBytecode || !code->BytecodeLength) &&
@@ -1539,7 +1473,6 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
   opt.target_sint_mask = sm;
   if (vopt) {
     opt.flags |= vopt->flags & (SHADER_OPT_DUAL_SOURCE_BLEND | SHADER_OPT_COMPACT_ATTRS | SHADER_OPT_PS_RT_MASK | SHADER_OPT_STIPPLE | SHADER_OPT_STIPPLE_EARLY);
-    if (opt.flags & SHADER_OPT_READTHROUGH) opt.flags |= vopt->flags & SHADER_OPT_READTHROUGH_INLINE;  // MC2-RT-GPU inline retry
     if (want == SHADER_STAGE_PIXEL && (vopt->flags & SHADER_OPT_PS_RT_MASK)) {
       opt.ps_rt_chan_mask = vopt->ps_rt_chan_mask;
     }
@@ -1635,18 +1568,12 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
     int spilled_ok = 0;
     if (custom < 0 && want == SHADER_STAGE_COMPUTE) {
       FssmReflect fr;
-      FssmBindMap fm;
+      GfxBindMap fm;
       char fwhy[160] = "";
       if (fssm_reflect_parse(code->pShaderBytecode, code->BytecodeLength, &fr, fwhy) == FSSM_OK &&
           fr.is_spilled_root && fr.user_words > 16u &&
           fssm_build_bind_map(&fr, 0, &fm) == FSSM_OK && fm.n <= GFX_MAX_USER) {
-        memset(&p->spill_map, 0, sizeof p->spill_map);
-        p->spill_map.n = fm.n;
-        for (uint32_t wi = 0; wi < fm.n; wi++) {
-          p->spill_map.w[wi].src = fm.w[wi].src;
-          p->spill_map.w[wi].param = fm.w[wi].param;
-          p->spill_map.w[wi].index = fm.w[wi].index;
-        }
+        p->spill_map = fm;
         if (mapOk(p->rs, &p->spill_map)) {
           memset(m, 0, sizeof *m);
           m->n = so.reflect.user_words;
@@ -1672,24 +1599,6 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
     gfxUnlock(d);
   }
   if (hr == S_OK) {
-    if (d->cfg.lazy_pso && (want == SHADER_STAGE_VERTEX || want == SHADER_STAGE_PIXEL)) {
-      static _Atomic uint32_t g_live_dump = 0;
-      uint32_t idx = atomic_fetch_add(&g_live_dump, 1);
-      if (idx < 12) {
-        char tdir[PATH_MAX], mpath[PATH_MAX];
-        if (!xnRepoPath(tdir, sizeof tdir, "tmp")) snprintf(tdir, sizeof tdir, "tmp");
-        scMkdirP(tdir);
-        snprintf(mpath, sizeof mpath, "%s/live_pso_%02u_%s.metal", tdir, idx, want == SHADER_STAGE_VERTEX ? "vs" : "ps");
-        FILE *mf = fopen(mpath, "wb");
-        if (mf) { fwrite(so.ir_bytes, 1, so.ir_len, mf); fclose(mf); }
-        char mbuf[256] = ""; size_t mpos = 0;
-        for (uint32_t wi = 0; wi < p->map[slot].n && mpos < 220; wi++)
-          mpos += (size_t)snprintf(mbuf + mpos, sizeof mbuf - mpos, " s%u=(t%u,p%u,i%u)", wi, p->map[slot].w[wi].src, p->map[slot].w[wi].param, p->map[slot].w[wi].index);
-        fprintf(stderr, "[LIVE_PSO #%02u %s] pso=%p nel=%u topo=%u cull=%u ccw=%u de=%u dw=%u rtv0=%u dsv=%u uw=%u map=[%s] file=%s\n",
-                idx, want == SHADER_STAGE_VERTEX ? "VS" : "PS", (void *)p, p->nel, p->topo, p->rast.CullMode,
-                p->rast.FrontCounterClockwise, p->depth_enable, p->depth_write, p->rtv[0], p->dsv, so.reflect.user_words, mbuf, mpath);
-      }
-    }
     if (d->cfg.link) { if (!d->cfg.link(d->cfg.ctx, &so, &o->lib, &o->bytes, why)) hr = gfxRefuse(d, E_FAIL, where, "link: %s", why); }
     else if ((o->lib = malloc(so.ir_len ? so.ir_len : 1))) { memcpy(o->lib, so.ir_bytes, so.ir_len); o->bytes = so.ir_len; }
     else hr = E_OUTOFMEMORY;
@@ -1838,10 +1747,7 @@ static int rasterOnly(const gpuProgram *p, int allow_scene_uav, int *out_used_ua
           }
           break;
         case E_DS:
-          // R86-68B: every DS op with gds=0 addresses this workgroup's LDS only (reads, writes, LDS atomics such as a
-          // mesh shader's ds_add_rtn_u32 / ds_or_b32 / ds_max_u32): no effect outlives the draw. Reject the global ones:
-          // the GDS bit, the GWS semaphores / barrier and the ordered / append / consume counters (GDS-backed on console).
-          // Before R86-68B any LDS atomic made a scene mesh shader strict (kind=not_live, a 4.3 s first-draw freeze).
+          // Only operations that can affect other workgroups prevent skipping the draw.
           if (instField(&i, 17, 1) || !strncmp(name, "ds_gws_", 7) || !strcmp(name, "ds_consume") ||
               !strcmp(name, "ds_append") || !strcmp(name, "ds_ordered_count")) goto done;
           if ((atomic_load_explicit(&g_gfx_r8668b_legacy, memory_order_relaxed) & GFX_R8668B_LEGACY_LDS) &&
@@ -1898,7 +1804,7 @@ static int rasterStageEx(const void *blob, size_t bytes, gpuStage want, int allo
 }
 
 static HRESULT stageLazy(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, const D3D12_SHADER_BYTECODE *code, const char *where) {
-  if (xnrecOn() && code) xnrecPsoShader(p, (uint32_t)slot, code->pShaderBytecode, code->BytecodeLength);   // MC2-DESCRANGE
+  if (xnrecOn() && code) xnrecPsoShader(p, (uint32_t)slot, code->pShaderBytecode, code->BytecodeLength);
   if (!code->pShaderBytecode || !code->BytecodeLength) return gfxRefuse(d, E_INVALIDARG, where, "missing shader stage %d", (int)want);
   FssmReflect fr; char fwhy[160] = "";
   if (fssm_reflect_parse(code->pShaderBytecode, code->BytecodeLength, &fr, fwhy) != FSSM_OK)
@@ -1915,32 +1821,20 @@ static HRESULT stageLazy(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, co
   if (uw > GFX_MAX_USER) return gfxRefuse(d, E_NOTIMPL, where, "%u user words", uw);
   GfxBindMap *m = &p->map[slot];
   if (want == SHADER_STAGE_COMPUTE && fr.is_spilled_root && fr.user_words > 16u) {
-    FssmBindMap fm;
+    GfxBindMap fm;
     if (fssm_build_bind_map(&fr, 0, &fm) != FSSM_OK || fm.n > GFX_MAX_USER)
       return gfxRefuse(d, E_NOTIMPL, where, "spilled compute bind map failed");
-    memset(&p->spill_map, 0, sizeof p->spill_map);
-    p->spill_map.n = fm.n;
-    for (uint32_t wi = 0; wi < fm.n; wi++) {
-      p->spill_map.w[wi].src = fm.w[wi].src;
-      p->spill_map.w[wi].param = fm.w[wi].param;
-      p->spill_map.w[wi].index = fm.w[wi].index;
-    }
+    p->spill_map = fm;
     if (!mapOk(p->rs, &p->spill_map)) return gfxRefuse(d, E_INVALIDARG, where, "spilled bind map does not match root signature");
     memset(m, 0, sizeof *m);
     m->n = uw;
     p->spill_compute = 1;
     return S_OK;
   }
-  FssmBindMap fm;
+  GfxBindMap fm;
   if (fssm_build_bind_map(&fr, uw, &fm) != FSSM_OK)
     return gfxRefuse(d, E_NOTIMPL, where, "fssm_build_bind_map failed");
-  memset(m, 0, sizeof *m);
-  m->n = fm.n;
-  for (uint32_t wi = 0; wi < fm.n; wi++) {
-    m->w[wi].src = fm.w[wi].src;
-    m->w[wi].param = fm.w[wi].param;
-    m->w[wi].index = fm.w[wi].index;
-  }
+  *m = fm;
   if (!mapOk(p->rs, m)) return gfxRefuse(d, E_INVALIDARG, where, "binding map does not match the root signature");
   return S_OK;
 }
@@ -1971,7 +1865,7 @@ static struct {
   uint32_t count;
   int enabled; // immutable while devices are alive
 } g_hints; // protected by g_wl_declared.mu
-// R86-3 (P4): the automatic hint harvest (gfxPsoAutoHintFlush; see autoHintNote). keys[written..n): not yet in the file.
+// The first unsaved key is at index written.
 static struct {
   pthread_mutex_t mu;
   uint64_t keys[MAX_PREWARM_HINTS];
@@ -2019,7 +1913,7 @@ int gfxWorklistSetPrewarm(const char *path) {
   g_hints.enabled = n != 0;
   pthread_mutex_unlock(&g_wl_declared.mu);
   free(keys);
-  {   // R86-3 (P4): harvests this session's cold demand compiles into `path`.
+  {
     const int on = n && path && strlen(path) < sizeof g_auto.path;
     pthread_mutex_lock(&g_auto.mu);
     g_auto.n = g_auto.written = 0;
@@ -2306,58 +2200,6 @@ static uint64_t wlRecord(Worklist *w, const GfxPso *p, GfxPsoLazy *lz, int want_
 
 static int isDualSourceBlend(const ExecPipelineDesc *e);
 static uint32_t psLiveRtChanMask(const ExecPipelineDesc *e);
-// MC2-RT-GPU: rebuild every stage of a pipeline whose read-through variant failed, with `flag` added (rtInlineRetry).
-static ExecHandle rtRetryOnce(GfxDevice *d, GfxPso *p, GfxPsoLazy *lz, int want_rect, const ShaderCompileOpts *vopt0, Stage ns[3],
-                              ExecPipelineDesc *e, ExecPipeOutcome *pipe_out, uint32_t flag, char why2[160], const char *W) {
-  ShaderCompileOpts vopt = *vopt0;
-  vopt.flags |= flag;
-  HRESULT hr = S_OK;
-  if (p->compute) {
-    D3D12_SHADER_BYTECODE cs = {lz->blob[2], lz->blob_len[2]};
-    ShaderCompileOpts copt = {.flags = flag};
-    hr = stage(d, p, 2, SHADER_STAGE_COMPUTE, &cs, NULL, &copt, 0, 0, 0, &ns[2], W);
-  } else {
-    if (lz->blob[1] && lz->blob_len[1]) {
-      ShaderCompileOpts popt = {.flags = SHADER_OPT_COMPACT_ATTRS | SHADER_OPT_PS_RT_MASK | flag, .ps_rt_chan_mask = psLiveRtChanMask(e)};
-      if (isDualSourceBlend(e)) popt.flags |= SHADER_OPT_DUAL_SOURCE_BLEND;
-      D3D12_SHADER_BYTECODE ps = {lz->blob[1], lz->blob_len[1]};
-      hr = stage(d, p, 1, SHADER_STAGE_PIXEL, &ps, NULL, &popt, 0, lz->um, lz->sm, &ns[1], W);
-    }
-    if (hr == S_OK) {
-      D3D12_SHADER_BYTECODE vs = {lz->blob[0], lz->blob_len[0]};
-      hr = stage(d, p, 0, p->mesh ? SHADER_STAGE_MESH : SHADER_STAGE_VERTEX, &vs, NULL, &vopt, want_rect, 0, 0, &ns[0], W);
-    }
-  }
-  if (hr != S_OK) { snprintf(why2, 160, "stage rebuild failed"); return 0; }
-  ExecPipelineDesc e2 = *e;
-  e2.layers_lib = NULL; e2.layers_bytes = 0;   // gridLayersStage's library is of the stages before this rebuild
-  e2.geometry_lib = ns[0].lib; e2.geometry_bytes = ns[0].bytes;
-  e2.pixel_lib = ns[1].lib; e2.pixel_bytes = ns[1].bytes;
-  e2.compute_lib = ns[2].lib; e2.compute_bytes = ns[2].bytes;
-  attachStageBindSlots(&e2, ns, p->compute);
-  return execPipelineEx(d->exec, &e2, pipe_out, why2);
-}
-// The read-through variant of a pipeline failed to build (the runtime compiler's "Internal compiler error" on ~1 MB mesh
-// shaders, 10_RT_GPU.md section 12; the rtice probe shows the always_inline helpers build). Retry: the same form with
-// always_inline site helpers (checked; these pipelines pay ~3.5x compile time). There is no unchecked fallback (owner
-// bar: everything compiles and checks): a pipeline whose retry fails too is NOT built, a hard FAIL, logged and counted.
-// A poison-form retry is not offered in the bitmap form: its sites check only bytes the executor poisoned.
-static _Atomic uint32_t g_rt_inlined, g_rt_failed;
-static ExecHandle rtInlineRetry(GfxDevice *d, GfxPso *p, GfxPsoLazy *lz, int want_rect, const ShaderCompileOpts *vopt0, Stage st[3],
-                                ExecPipelineDesc *e, ExecPipeOutcome *pipe_out, char why[160], const char *W) {
-  char why2[160] = "";
-  Stage ns[3] = {{0}};
-  ExecHandle h = rtRetryOnce(d, p, lz, want_rect, vopt0, ns, e, pipe_out, SHADER_OPT_READTHROUGH_INLINE, why2, W);
-  if (h) {
-    fprintf(stderr, "[RT] pipeline built with inline read-through helpers (#%u; first error: %.100s)\n", atomic_fetch_add(&g_rt_inlined, 1) + 1, why);
-    for (int i = 0; i < 3; i++) { if (ns[i].lib) { stageFreeSlots(&st[i]); st[i] = ns[i]; } else { stageFreeSlots(&ns[i]); } }
-    return h;
-  }
-  for (int i = 0; i < 3; i++) stageFreeSlots(&ns[i]);
-  fprintf(stderr, "[RT] FAIL: pipeline NOT built, read-through variant and inline retry failed (#%u; first error: %.100s; inline: %.100s)\n",
-          atomic_fetch_add(&g_rt_failed, 1) + 1, why, why2);
-  return 0;
-}
 static int isDualSourceBlend(const ExecPipelineDesc *e) {
   if (!e->targets || !e->blend[0][0]) return 0;
   const uint32_t slots[4] = {1, 2, 4, 5};
@@ -2491,7 +2333,7 @@ static const char *pipeOutcomeName(uint32_t o) {
   }
 }
 
-// Pure leaf X11 ring store (safe under lz->mu or unlocked; pso_log_mu is a strict leaf lock).
+// Take the log lock last.
 // Callers print [PSO_X11] via psoLogX11() after releasing any outer locks and notifying waiters.
 static void psoRecordX11(GfxDevice *d, GfxPso *p, GfxPsoX11Rec *rec) {
   if (!d || !p || !rec) return;
@@ -2531,7 +2373,7 @@ static void psoLogX11(const GfxPsoX11Rec *rec, int log_pso) {
 static void psoLogBufPush(GfxPsoLogBuf *lb, const GfxPsoDeferredLog *ent) {
   if (!lb || !ent) return;
   if (ent->tag == GFX_PSO_LOG_TAG_TIMEOUT) {
-    // Dedicated timeout slot: NEVER crowded out by X11 USE/WAIT entries or OOM.
+    // Reserve this slot so other events cannot hide a timeout.
     lb->timeout_entry = *ent;
     lb->has_timeout = 1;
     return;
@@ -2596,13 +2438,7 @@ void gfxPsoFlushLogBuf(GfxDevice *d, void *raw_buf) {
   lb->dropped = 0u;
 }
 
-// ---- R86-3 (P4): sibling variant prewarm ----
-// Declared graphics PSOs (live budget on) are indexed by their interned VS/MS blob (slot 0) and PS blob (slot 1): an
-// interned blob pointer is its content identity (R86-2A), so no hashing. Buckets are intrusive doubly linked lists
-// (GfxPso.sib_next / sib_pprev: O(1) unlink at psoDestroy); a lookup scans at most SIB_SCAN entries per chain.
-// At a PSO's first use, up to SIB_MAX never-used, uncompiled siblings with p's exact RT/DSV formats and sample count
-// go to the R85-2 idle queue (UTILITY QoS, runs only while no demand compile is active), as vodka's adaptive
-// prewarm queues a first-drawn pipeline's stage siblings during smooth frames.
+// On first use, queue pipelines with matching shaders, formats and sample counts for idle workers.
 enum { SIB_BUCKETS = 4096u, SIB_SCAN = 64u, SIB_MAX = 8u };
 static pthread_mutex_t g_sib_mu = PTHREAD_MUTEX_INITIALIZER;
 static GfxPso *g_sib[2][SIB_BUCKETS];
@@ -2689,10 +2525,7 @@ static void sibPrewarmFor(GfxDevice *d, GfxPso *p) {
   }
 }
 
-// ---- R86-3 (P4): automatic hint harvest ----
-// Work keys of this session's demand cold compiles of unhinted PSOs ([PSO_HINT] lines with hinted=0 that a demand or
-// live path, not the speculative idle prewarm, compiled), appended to the --prewarm-pso file at exit so the next
-// launch prewarms them (vodka note_drawn / note_hitch).
+// Save keys of pipelines compiled on demand so the next launch can prepare them early.
 static void autoHintNote(uint64_t key) {
   if (!key || !__atomic_load_n(&g_auto.on, __ATOMIC_ACQUIRE) || xnProfSpecCompile()) return;
   pthread_mutex_lock(&g_auto.mu);
@@ -3026,7 +2859,6 @@ void gfxPsoNoteFirstUseDeferred(GfxDevice *d, GfxPso *p, uint32_t is_rect, uint6
     }
   }
   pthread_mutex_unlock(&d->pso_log_mu);
-  // R86-3 (P4): a sibling prewarm that was compiled before its first use is a hit; then queue p's own siblings.
   if (first && p->lazy && !p->compute) {
     if (atomic_load_explicit(&p->lazy->sib_queued, memory_order_acquire) &&
         !atomic_load_explicit(&p->lazy_pending, memory_order_acquire))
@@ -3149,6 +2981,20 @@ static void wireStage(GfxDevice *d, GfxPso *p, GfxPsoLazy *lz, int want_rect, co
   stageFreeSlots(&c);
 }
 
+// Use the first colour for blend factors that ask for a missing second colour.
+static int singleSourceBlend(ExecPipelineDesc *e) {
+  int changed = 0;
+  const uint32_t slots[4] = {1, 2, 4, 5};
+  for (uint32_t i = 0; i < e->targets && i < 8; i++) {
+    if (!e->blend[i][0]) continue;
+    for (int k = 0; k < 4; k++) {
+      uint8_t *bf = &e->blend[i][slots[k]];
+      if (*bf >= 15 && *bf <= 18) { *bf -= 13; changed = 1; }
+    }
+  }
+  return changed;
+}
+
 // Unified lazy PSO compiler (caller holds lz->mu). Compiles PS first so VS/MS receives
 // exact attr_read_{a,l,h} masks upfront (zero [RETRY_ATTR] churn), and serves both normal and RECTLIST variants.
 static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *out_h, GfxPsoX11Rec *out_x11, int *out_log_pso,
@@ -3156,7 +3002,7 @@ static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *
   GfxPsoLazy *lz = p->lazy;
   *out_h = 0;
   if (cls) memset(cls, 0, sizeof *cls);
-  int need_class = 0;   // R86-68B: a .classes specialisation to load once h is published (PsoClassDefer)
+  int need_class = 0;
   if (out_x11) memset(out_x11, 0, sizeof *out_x11);
   if (out_log_pso) *out_log_pso = 0;
   uint64_t work_key = wlRecord(&g_wl_used, p, lz, want_rect);
@@ -3288,26 +3134,13 @@ static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *
           fprintf(stderr, "[RETRY_UNCOMPACT] rect=%d h=%u why=%s\n", want_rect, h, why);
         }
       }
-      // If a graphics PSO specifies dual-source SRC1_* blending but the PS doesn't export index(1),
-      // downgrade SRC1_* (15..18) to SRC_* (2..5) and retry so Metal 4 accepts the pipeline cleanly.
-      int patched_src1 = 0;
-      if (!h && !p->compute && strstr(why, "index(1)")) {
-        for (uint32_t ti = 0; ti < e.targets && ti < 8; ti++) {
-          if (!e.blend[ti][0]) continue;
-          const uint32_t slots[4] = {1, 2, 4, 5};
-          for (int k = 0; k < 4; k++) {
-            uint8_t bf = e.blend[ti][slots[k]];
-            if (bf >= 15 && bf <= 18) { e.blend[ti][slots[k]] = (uint8_t)(bf - 13); patched_src1 = 1; }
-          }
-        }
-      }
-      if (patched_src1) {
+      if (!h && !p->compute && strstr(why, "index(1)") && singleSourceBlend(&e)) {
         xnAlarmLooked(XN_ALARM_REPLACED_AT_CREATION, 1);
         xnAlarmBad(XN_ALARM_REPLACED_AT_CREATION, "pipeline: blend with a second colour made ordinary", 1, "%u targets", e.targets);
         why[0] = '\0';
         h = execPipelineEx(d->exec, &e, &pipe_out, why);
       }
-      if (!h && (shaderEnvFlags() & SHADER_OPT_READTHROUGH)) h = rtInlineRetry(d, p, lz, want_rect, &vopt, st, &e, &pipe_out, why, W);
+      if (!h) (void)shaderEnvFlags();
       if (!h) hr = gfxRefuse(d, E_INVALIDARG, W, "execPipeline: %s", why);
     }
     uint64_t t2_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -3316,13 +3149,12 @@ static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *
         fprintf(stderr, "[PSO_HINT] %016llx stage_ms=%.1f pipe_ms=%.1f age_ms=%.1f source=%s f=%llu hinted=%d outcome=%d h=%u\n",
                 (unsigned long long)work_key, (t1_ns - t0_ns) * 1e-6, (t2_ns - t1_ns) * 1e-6,
                 (t0_ns - p->created_ns) * 1e-6, W, (unsigned long long)xnProf3dFrame(), lz->prewarm, pipe_out, h);
-      atomic_store_explicit(&p->pipe_outcome[want_rect && !p->rect ? 1 : 0], (uint8_t)pipe_out, memory_order_relaxed);   // R86-36
+      atomic_store_explicit(&p->pipe_outcome[want_rect && !p->rect ? 1 : 0], (uint8_t)pipe_out, memory_order_relaxed);
       if (want_rect == p->rect) {
         atomic_store_explicit(&p->build_at_ns, t0_ns, memory_order_relaxed);
         atomic_store_explicit(&p->build_stage_us, (uint32_t)((t1_ns - t0_ns) / 1000ull), memory_order_relaxed);
         atomic_store_explicit(&p->build_pipe_us, (uint32_t)((t2_ns - t1_ns) / 1000ull), memory_order_relaxed);
       }
-      // R86-3 (P4): the declared work key (set whenever hints are installed) equals this one (same PSO and rect).
       if (pipe_out == EXEC_PIPE_OUTCOME_COMPILED && want_rect == p->rect && !lz->format_variant && !lz->prewarm && !tls_live)
         autoHintNote(work_key ? work_key : lz->work_key);
       if (want_rect == p->rect && !lz->format_variant) firstPlayNote(p, lz->work_key, t2_ns, t2_ns - t0_ns);
@@ -3382,13 +3214,11 @@ static HRESULT buildVariant(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *
     const char *hex = p->compute ? st[2].sc_hex : st[0].sc_hex;
     snprintf(out_x11->sc_hex, sizeof out_x11->sc_hex, "%s", hex ? hex : "");
   }
-  // R85-2: a failed attempt (stage or pipeline) is guest-visible wall time too: count it in pso_ms (a success
-  // was counted above, with its handle).
+  // Failed compiles also make the guest wait.
   if (!h) psoNoteProfCompile(p, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0_ns);
   e.layers_lib = NULL; e.layers_bytes = 0;   // gridLayersStage: exec has made its layered pipeline; the copy of e below outlives st_layers
   if (h) {
-    // R86-68B: hand the class point (and, if a .classes load is due, the desc + stages) to the caller, which runs it
-    // after psoPublishReadyAndNotify + unlock. No caller (or the test-only revert): run it here, as before R86-68B.
+    // Let the caller load the optional pipeline after waking waiters and releasing the lock.
     PsoClassDefer local, *c = cls;
     const int inline_run = !cls || (atomic_load_explicit(&g_gfx_r8668b_legacy, memory_order_relaxed) & GFX_R8668B_LEGACY_CLASS);
     if (inline_run) { memset(&local, 0, sizeof local); c = &local; }
@@ -3438,8 +3268,7 @@ static int isTransientCompilerErr(const char *why) {
          containsCI(why, "service busy");
 }
 
-// Section 7.2 item 2: one bounded 50ms retry when compile fails due to a transient compiler-service
-// interruption; deterministic compile errors fail immediately with zero delay.
+// Retry once after a transient compiler service error.
 static HRESULT buildVariantWithRetry(GfxDevice *d, GfxPso *p, int want_rect, ExecHandle *out_h, GfxPsoX11Rec *out_x11,
                                      int *out_log_pso, const char *W, PsoClassDefer *cls) {
   HRESULT hr = buildVariant(d, p, want_rect, out_h, out_x11, out_log_pso, W, cls);
@@ -3495,9 +3324,7 @@ void gfxPsoJobFinished(GfxDevice *d, int completed) {
   atomic_fetch_sub_explicit(&d->async_pso_inflight, 1, memory_order_release);
 }
 
-// R85-8a: the background idle boot-CS hydration (gfx_cmdlist.c g_pw_idle_cs_q). Kept out of async_pso_inflight so
-// the HUD only ever shows shaders something is waiting for. A finish without a matching queue is counted (never
-// wrapped below zero) so the tests can prove the accounting leak- and underflow-free.
+// Exclude idle compute jobs from the count of outstanding requests.
 void gfxPsoIdleJobQueued(GfxDevice *d) {
   atomic_fetch_add_explicit(&d->idle_prewarm_inflight, 1, memory_order_release);
 }
@@ -3592,8 +3419,7 @@ int gfxPsoWaitAllDeferred(GfxDevice *d, GfxPsoWaitItem *items, uint32_t count,
     if (!counted) {
       atomic_fetch_add_explicit(&d->pso_waiters, 1, memory_order_acq_rel);
       counted = 1;
-      // MC2-CUTOVER (D-LEAD): name the wait in the mc2 trace, so a frame gap from a cold pipeline build reads as a
-      // PSO wait, not a coherence hang. Not under pso_wait_mu (a lossless emit may wait for the drain): re-check after.
+      // Release the lock before recording because the trace may block, then check again.
       if (xnrecOn()) {
         pthread_mutex_unlock(&d->pso_wait_mu);
         xnrecU64x2(XNREC_PSO_WAIT, XNREC_PSOW_BEGIN, count);
@@ -3626,7 +3452,7 @@ int gfxPsoWaitAllDeferred(GfxDevice *d, GfxPsoWaitItem *items, uint32_t count,
   if (counted) {
     atomic_fetch_add_explicit(&d->pso_wait_count, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&d->pso_wait_total_ns, wait_ns, memory_order_relaxed);
-    xnProfAddPsoGate(wait_ns);   // W22-D (B0): per-frame gate wait (frames.tsv pso_gate_ms)
+    xnProfAddPsoGate(wait_ns);
     atomicMaxU64(&d->pso_wait_max_ns, wait_ns);
     if (timed_out) {
       atomic_fetch_add_explicit(&d->pso_wait_timeouts, 1, memory_order_acq_rel);
@@ -3678,11 +3504,7 @@ int gfxPsoWaitAll(GfxDevice *d, GfxPsoWaitItem *items, uint32_t count,
   return gfxPsoWaitAllDeferred(d, items, count, start_ns, timeout_ms, out, NULL);
 }
 
-// R86-14: a hinted PSO whose hint file names its LEGACY companion (lz->prewarm_legacy) gets that fallback compiled on a
-// pipeline worker once its base pipeline exists, whoever built the base. Before, only gfxPsoTryPrewarm's own success
-// did it: a base the demand path built first (gfxPsoEnsure), or one the prewarm found already built, silently dropped
-// the companion, and the first native-bind miss compiled the legacy MSL synchronously on the exec thread (seconds).
-// gfxQueueLiveVariant dedups while queued; nbFallbackCb returns an already-installed fallback at once.
+// Queue a requested fallback once the base is ready, regardless of which worker finished it.
 static void psoQueueLegacyPrewarm(GfxDevice *d, GfxPso *p) {
   if (!d || !p || !p->lazy || (!p->lazy->prewarm_legacy && !(p->compute && gfxRtOwnFallback(p->lazy->desc.guest_hash[2]))) || p->dropped || !p->h || !gfxNativeBindEnabled()) return;
   (void)gfxQueueLiveVariant(d, p, VARIANT_LEGACY | (p->rect ? VARIANT_RECT : 0u));
@@ -3708,7 +3530,7 @@ HRESULT gfxPsoEnsure(GfxDevice *d, GfxPso *p, const char *W) {
     GfxRefusal rf = gfxLastRefusal(d);
     fprintf(stderr, "[PSO_FAILED] %s blob=%zu/%zu/%zu hr=%08x %s\n", p->compute ? "CS" : p->mesh ? "MS" : "VS", lz->blob_len[0], lz->blob_len[1], lz->blob_len[2], (unsigned)hr, rf.why);
     xnAuditPsoFailed(lz->desc.guest_hash, p->compute ? XN_AUDIT_ST_CS : p->mesh ? XN_AUDIT_ST_MS : XN_AUDIT_ST_GFX,
-                     0u, (uint32_t)hr, rf.why);   // R86-45
+                     0u, (uint32_t)hr, rf.why);
   }
   // Free shader blobs once no additional variant can be requested (unless native-bind retains them for
   // on-demand legacy fallback & async fact specialization; psoDestroy frees them on release).
@@ -3719,17 +3541,17 @@ HRESULT gfxPsoEnsure(GfxDevice *d, GfxPso *p, const char *W) {
   psoRecordX11(d, p, &x11);
   psoPublishReadyAndNotify(d, p, p->rect ? 1u : 0u, 0);
   pthread_mutex_unlock(&lz->mu);
-  psoClassRun(d, p, p->rect, &cls);   // R86-68B: after the waiters are released and lz->mu is free
+  psoClassRun(d, p, p->rect, &cls);
   psoLogX11(&x11, log_pso);
   if (hr == S_OK) liveNote(p);
-  if (hr == S_OK) psoQueueLegacyPrewarm(d, p);   // R86-14: demand built the base first
+  if (hr == S_OK) psoQueueLegacyPrewarm(d, p);
   return hr;
 }
 
 HRESULT gfxPsoTryPrewarm(GfxDevice *d, GfxPso *p) {
   if (p->dropped) return S_OK;
   if (!atomic_load_explicit(&p->lazy_pending, memory_order_acquire)) {
-    psoQueueLegacyPrewarm(d, p);   // R86-14: the base was already built (by demand): still warm its legacy companion
+    psoQueueLegacyPrewarm(d, p);
     return S_OK;
   }
   GfxPsoLazy *lz = p->lazy;
@@ -3737,7 +3559,7 @@ HRESULT gfxPsoTryPrewarm(GfxDevice *d, GfxPso *p) {
   if (pthread_mutex_trylock(&lz->mu) != 0) return S_OK; // demand thread owns it; never block demand
   if (p->dropped || !atomic_load_explicit(&p->lazy_pending, memory_order_acquire)) {
     pthread_mutex_unlock(&lz->mu);
-    psoQueueLegacyPrewarm(d, p);   // R86-14: as above (demand finished between the two checks)
+    psoQueueLegacyPrewarm(d, p);
     return S_OK;
   }
   ExecHandle h = 0;
@@ -3760,7 +3582,7 @@ HRESULT gfxPsoTryPrewarm(GfxDevice *d, GfxPso *p) {
   psoRecordX11(d, p, &x11);
   psoPublishReadyAndNotify(d, p, p->rect ? 1u : 0u, 0);
   pthread_mutex_unlock(&lz->mu);
-  psoClassRun(d, p, p->rect, &cls);   // R86-68B: after the waiters are released and lz->mu is free
+  psoClassRun(d, p, p->rect, &cls);
   liveNote(p);
   psoLogX11(&x11, log_pso);
   // The normal pipeline is published. The version without native binding goes to the worker of its own: built here, it
@@ -3777,8 +3599,7 @@ ExecHandle gfxPsoHandle(GfxDevice *d, GfxPso *p, int want_rect, const char *W) {
     }
     return p->h;
   }
-  // H2: rect variant must never silently fall back to base triangle p->h on compile failure so
-  // ready-at-record and pending-at-record paths fail consistently via K3.
+  // A failed rectangle compile must never draw triangles in its place.
   if (atomic_load_explicit(&p->rect_done, memory_order_acquire)) return p->h_rect;
   GfxPsoLazy *lz = p->lazy;
   if (!lz) return p->h; // non-lazy PSO has no retained blobs for an on-demand rect variant
@@ -3801,14 +3622,14 @@ ExecHandle gfxPsoHandle(GfxDevice *d, GfxPso *p, int want_rect, const char *W) {
       GfxRefusal rf = gfxLastRefusal(d);
       fprintf(stderr, "[PSO_FAILED] RECT blob=%zu/%zu hr=%08x %s\n",
               lz->blob_len[0], lz->blob_len[1], (unsigned)hr, rf.why);
-      xnAuditPsoFailed(lz->desc.guest_hash, p->mesh ? XN_AUDIT_ST_MS : XN_AUDIT_ST_GFX, 1u, (uint32_t)hr, rf.why);   // R86-45
+      xnAuditPsoFailed(lz->desc.guest_hash, p->mesh ? XN_AUDIT_ST_MS : XN_AUDIT_ST_GFX, 1u, (uint32_t)hr, rf.why);
     }
   }
   if (have_x11) psoRecordX11(d, p, &x11);
   ExecHandle r = p->h_rect;
   psoPublishReadyAndNotify(d, p, 1u, 1);
   pthread_mutex_unlock(&lz->mu);
-  psoClassRun(d, p, 1, &cls);   // R86-68B: after the waiters are released and lz->mu is free
+  psoClassRun(d, p, 1, &cls);
   if (have_x11) psoLogX11(&x11, log_pso);
   return r;
 }
@@ -3856,7 +3677,6 @@ typedef struct {
   float bias;
 } Full;
 
-// ---- D3D12 -> ExecPipelineDesc encodings (Metal raw values; REPORT.md assumption list) ----
 static int blendFactor(UINT f, int alpha, uint8_t *o) {
   static const uint8_t t[22] = {0, 0, 1, 2, 3, 4, 5, 8, 9, 6, 7, 10, 0, 0, 11, 12, 15, 16, 17, 18, 13, 14};
   if (f < 1 || f > 21 || f == 12 || f == 13) return 0;
@@ -3903,7 +3723,6 @@ static GfxPso *newTargetVariant(GfxPso *base, const uint32_t formats[8]) {
   GfxPso *v = calloc(1, sizeof *v);
   GfxPsoLazy *lz = calloc(1, sizeof *lz);
   if (!v || !lz) { free(v); free(lz); return NULL; }
-  // R86-2A: share the base's interned stages (a reference each) instead of copying them.
   for (int i = 0; i < 2; ++i) if (src->blob_len[i] && src->blob[i]) {
     lz->blob[i] = gfxBlobRetain(src->blob[i]);
     lz->blob_len[i] = src->blob_len[i];
@@ -4080,8 +3899,7 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
       if (f->depth.DepthFunc < 1 || f->depth.DepthFunc > 8 || f->depth.DepthWriteMask > 1) FAIL(E_INVALIDARG, "depth state");
       e.depth[0] = 1; e.depth[1] = (uint8_t)f->depth.DepthWriteMask; e.depth[2] = (uint8_t)(f->depth.DepthFunc - 1);
     } else e.depth[2] = 7;
-    // R86-91A (Wave W5-A): In D3D12 / console Scarlett, StencilEnable=TRUE without a stencil plane
-    // (D32_FLOAT, D16_UNORM, or DXGI_FORMAT_UNKNOWN) is valid and stencil test/write is a no-op.
+    // Without a stencil plane the stencil test and writes have no effect.
     const int stencil_on = f->depth.StencilEnable && has_stencil;
     if (stencil_on) {
       e.depth[3] = 1; e.depth[4] = f->depth.StencilReadMask; e.depth[5] = f->depth.StencilWriteMask;
@@ -4150,7 +3968,6 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     const D3D12_SHADER_BYTECODE *bs[3] = {b0, b1, b2};
     for (int i = 0; i < 3; i++) {
       if (bs[i] && bs[i]->pShaderBytecode && bs[i]->BytecodeLength) {
-        // R86-2A: one shared copy per distinct blob (content-addressed, refcounted).
         lz->blob[i] = gfxBlobIntern(bs[i]->pShaderBytecode, bs[i]->BytecodeLength);
         if (!lz->blob[i]) {
           for (int j = 0; j < i; j++) gfxBlobRelease(lz->blob[j]);
@@ -4174,7 +3991,7 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     if (d->cfg.packed_shader || missedOn()) {
       { const void *gb[3] = {lz->blob[0], lz->blob[1], lz->blob[2]};
         const size_t gl[3] = {lz->blob_len[0], lz->blob_len[1], lz->blob_len[2]};
-        gfxPsoSetGuestHashes(&lz->desc, gb, gl); }   // R86-36: shared with wlWorker
+        gfxPsoSetGuestHashes(&lz->desc, gb, gl); }
       for (int i = 0; d->cfg.packed_shader && i < 3; ++i) if (lz->blob[i] && lz->blob_len[i]) {
         uint64_t hash = lz->desc.guest_hash[i];
         // Warm packed stages as soon as the descriptor exists. Live eligibility
@@ -4203,9 +4020,7 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     int used_uav = geom_used_uav || ps_used_uav;
     p->async_eligible &= (ps_raster && !used_uav);
     p->live_raster &= ps_raster;
-    // R86-3 (P1, live_class_vodka): only depth-tested scene geometry (DSV, >= 1 RT, no image/UAV store) may
-    // be skipped while cold. Depth-only/shadow casters and no-depth colour passes (possibly one-shot or carried
-    // caches) become strict: P4 prewarm covers them.
+    // This test mode only skips depth-tested color draws without image stores.
     if (d->live_class_vodka && p->live_raster && !(p->depth_enable && p->dsv && p->nrt > 0 && !used_uav))
       p->live_raster = 0;
     if ((d->kept_draws && p->nrt > 0 && !(p->depth_enable && p->dsv)) || (d->kept_draws >= 2 && !p->nrt && p->dsv == 55u)) {   // GfxDevice.kept_draws
@@ -4219,9 +4034,7 @@ static HRESULT build(GfxDevice *d, const Full *f, REFIID id, void **out, const c
     atomic_store_explicit(&p->lazy_pending, 1, memory_order_release);
     // The declared worklist: every pipeline the game creates, drawn with or not (buildVariant records the used one).
     lz->work_key = wlRecord(&g_wl_declared, p, lz, p->rect);
-    // R85-2: boot compute PSOs go to the idle prewarm, which dedups by work key (and root signature): compute it
-    // even with no worklist or hints (one hash of the CS blob per declaration).
-    // R85-10: likewise for a graphics PSO the idle queue will take (gfxBgPsoGfxPrewarmWanted).
+    // The idle queue uses the work key to identify duplicate requests.
     if (d->live_pso_budget && !lz->work_key &&
         (compute || (!lz->prewarm && !lz->hinted && gfxBgPsoGfxPrewarmWanted(xnProf3dFrame() < 90)))) {
       XnWorkItemHdr wh; lz->work_key = wlHashPso(p, lz, p->rect, &wh);
@@ -4313,15 +4126,15 @@ done:
     psoLogX11(&eager_x11, psoLogForDev(d));
   }
   if (d->cfg.lazy_pso && p->lazy) {
-    if (!p->compute && d->live_pso_budget) sibIndex(p);   // R86-3 (P4)
+    if (!p->compute && d->live_pso_budget) sibIndex(p);
     gfxBgPsoPrewarm(d, p);
     firstPlayAhead(d, p);
     if (p->compute) missedAhead(d, p);
     if (p->compute && d->live_pso_budget && !p->lazy->prewarm)
       gfxBgPsoDeferComputePrewarm(d, p);
-    else if (!p->compute && d->live_pso_budget && !p->lazy->prewarm && !p->lazy->hinted)   // R85-10: graphics
+    else if (!p->compute && d->live_pso_budget && !p->lazy->prewarm && !p->lazy->hinted)
       gfxBgPsoDeferGfxPrewarm(d, p, xnProf3dFrame() < 90,     // (a hinted duplicate keeps the hint's first-draw path)
-                              gfxPsoStrictReason(p) != GFX_STRICT_QUERY);   // R86-23 (WP-D A): strict first
+                              gfxPsoStrictReason(p) != GFX_STRICT_QUERY);
     if (!p->compute) missedAhead(d, p);   // last: once it stands in the ordinary queue, the line above no longer gives it a place at the front, and in a burst nobody takes from the ordinary one
   }
   return gfxObjOut(&p->o, id, out);
@@ -4605,12 +4418,12 @@ typedef struct {
   _Atomic uint32_t refused;
   _Atomic uint32_t fail;
   uint64_t t0_ns;
-  _Atomic int *cancel;      // R86-27: polled before each item
-  struct WlProgS *prog;     // R86-27: progress reporter (NULL-safe)
+  _Atomic int *cancel;
+  struct WlProgS *prog;
   int packed;               // a shader pack is loaded
   int stages_only;          // XNATIVE_PRECOMPILE_STAGES_ONLY=1: populate atomic stage cache only (safe multi-process)
   _Atomic uint32_t spare_fail;   // items built without their spare for draws whose native binding is refused
-  _Atomic uint32_t pack_items;   // R86-36: items whose base pipeline took a pack stage
+  _Atomic uint32_t pack_items;
   WlBusy *busy;                  // one a thread, under busy_mu; NULL: not watched
   uint32_t nbusy;
   _Atomic uint32_t next_busy, watch_end;
@@ -4672,7 +4485,6 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
     Sha s; shaInit(&s); uint32_t v = CONST_READS_VER;
     shaAdd(&s, "XN_READS:", 9); shaAdd(&s, &v, sizeof v); shaAdd(&s, dig, sizeof dig); shaEnd(&s, dig);
   }
-  // R86-31: unset/empty resolves to the production default, so unset hashes byte-identically to the explicit value.
   const char *g2 = gpuc2Mode();
   if (g2 && g2[0] && strcmp(g2, "0") != 0) {
     Sha s; shaInit(&s);
@@ -4702,7 +4514,7 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
     shaAdd(&s, XN_MSC_BUILD_ID, strlen(XN_MSC_BUILD_ID));
     shaEnd(&s, dig);
   }
-  uint32_t r61_off = shaderGpucR61KeyMask();   // R86-61: as stageKey (production defaults hash nothing)
+  uint32_t r61_off = shaderGpucR61KeyMask();
   if (r61_off) {
     Sha s; shaInit(&s);
     shaAdd(&s, "XN_GPUC_R61_OFF:", 16);
@@ -4710,7 +4522,7 @@ static void wlShaderFingerprintHex(char out_hex[65], uint32_t base_flags) {
     shaAdd(&s, &r61_off, sizeof r61_off);
     shaEnd(&s, dig);
   }
-  uint32_t r69_off = shaderGpucR69OffMask();   // R86-69: as stageKey (production defaults hash nothing)
+  uint32_t r69_off = shaderGpucR69OffMask();
   if (r69_off) {
     Sha s; shaInit(&s);
     shaAdd(&s, "XN_GPUC_R69_OFF:", 16);
@@ -4977,7 +4789,6 @@ static int wlWriteManifestJson(const char *manifest_path, const char *shader_fp,
   return ok;
 }
 
-// ---- R86-27: auto-precompile freshness stamp ----
 // The flags gfxWorklistPrecompile compiles with (resolved), shared with the auto-precompile fingerprint.
 static uint32_t wlBaseFlags(void) {
   uint32_t base_flags = SHADER_OPT_ENGINE_ABI | shaderEnvFlags();
@@ -5002,8 +4813,7 @@ void gfxCurrentAutoPrecompileFp(char out_hex[65]) {
   shaAddStr(&s, num);
   shaAddStr(&s, "toolchain="); shaAddStr(&s, tc ? tc : ""); shaAddStr(&s, "\n");
   shaAddStr(&s, "shader_fp="); shaAddStr(&s, shader_fp); shaAddStr(&s, "\n");
-  // R86-31: hash the resolved value (unset/empty = production default), so a zero-env process matches a cache
-  // stamped with the explicit astra63 profile.
+  // Resolve defaults before hashing so explicit and implicit defaults match.
   const char *const envs[][2] = {
     {"XNATIVE_GPUC2", gpuc2Mode()},
     {"XNATIVE_MSC_CS", mscMode(SHADER_STAGE_COMPUTE)},
@@ -5102,8 +4912,7 @@ static void slotFactsFingerprint(const char *pack_sha, char out_hex[65]) {
   hexEncode32(out_hex, dig);
 }
 
-// R86-36: pack.json pins every .metallib (sha256), stock_sha256, abi_sha256 and rb_slot_mark of the pack, so its digest
-// changes with any pack content change. Hashing it is pure file I/O (the launcher uses it with no Metal device).
+// The manifest lists every library digest, so it can identify the pack without a Metal device.
 int gfxShaderPackFingerprint(const char *shader_pack_dir, char out_hex[65]) {
   out_hex[0] = '\0';
   if (!shader_pack_dir || !*shader_pack_dir) { snprintf(out_hex, 65, "none"); return 1; }
@@ -5136,7 +4945,7 @@ int gfxPrecompileWriteStamp(const char *cache_dir, const char *worklist_path, ui
   return gfxPrecompileWriteStampEx(cache_dir, worklist_path, worklist_bytes, expected, compiled, refused, failed, NULL);
 }
 
-// R86-41: built-in worklist candidates in <cache_dir>, highest priority first (see gfx_front.h).
+// Try the built-in worklists in order of priority.
 enum { PC_BUILTIN_WL_N = 3 };
 static const char *const kPcBuiltinWl[PC_BUILTIN_WL_N] = {"worklist.xnw", "worklist_prewarm.xnw", "worklist_combined.xnw"};
 // Rank of a stamp's worklist_path by basename among kPcBuiltinWl, -1 when it is none of them (or absent).
@@ -5149,7 +4958,7 @@ static int pcBuiltinWlRank(const char *path) {
   return -1;
 }
 
-// R86-41: wl_path (optional, NULL = not wanted): the stamp's "worklist_path" ("" when absent or longer than wl_cap - 1).
+// An absent worklist or a path too long for the buffer returns an empty string.
 static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65], char fp[65], uint32_t *stage_ver,
                        char pack_sha[65], int *stock_covered, char *wl_path, size_t wl_cap, char *facts_sha);
 int gfxPrecompileWriteStampEx(const char *cache_dir, const char *worklist_path, uint64_t worklist_bytes,
@@ -5168,8 +4977,7 @@ int gfxPrecompileWriteStampEx(const char *cache_dir, const char *worklist_path, 
   if (has_pack) {
     char pg[65], pm[65], pf[65], pp[65], cf[65], pw[1024]; uint32_t pv = 0; int psc = 0;
     gfxCurrentAutoPrecompileFp(cf);
-    // R86-41: ... and not across two different built-in worklists (a pack precompile of worklist.xnw on a stamp that
-    // covered worklist_prewarm.xnw leaves the stock pipelines of its extra records unbuilt).
+    // Carry coverage forward only for the same worklist.
     const int new_rank = pcBuiltinWlRank(worklist_path);
     if (pcReadStamp(path, pg, pm, pf, &pv, pp, &psc, pw, sizeof pw, NULL) && !strcmp(pg, XN_GPUC_BUILD_ID) &&
         !strcmp(pm, XN_MSC_BUILD_ID) && pv == STAGE_CACHE_VER && !strcmp(pf, cf) &&
@@ -5353,18 +5161,18 @@ static int pcReadStamp(const char *stamp_path, char gpuc_id[65], char msc_id[65]
       long n = pcStr(&j, dst, 65);
       if (n <= 0 || n > 64) goto out;
       if (dst == gpuc_id) have_g = 1; else if (dst == msc_id) have_m = 1; else have_f = 1;
-    } else if (!strcmp(key, "pack_sha256")) {   // R86-36 (optional): "none" or 64 hex
+    } else if (!strcmp(key, "pack_sha256")) {
       long n = pcStr(&j, pack_sha, 65);
       if (n <= 0 || n > 64) goto out;
       have_pack = 1;
     } else if (!strcmp(key, "facts_sha256") && facts_sha) {   // optional: absent = "none"
       long n = pcStr(&j, facts_sha, 65);
       if (n <= 0 || n > 64) goto out;
-    } else if (!strcmp(key, "worklist_path") && wl_path && wl_cap) {   // R86-41 (optional): which worklist it covered
+    } else if (!strcmp(key, "worklist_path") && wl_path && wl_cap) {
       long n = pcStr(&j, wl_path, wl_cap);
       if (n < 0) goto out;
       if ((size_t)n >= wl_cap) wl_path[0] = '\0';   // too long to compare: treated as absent
-    } else if (!strcmp(key, "stock_covered")) {   // R86-36 (optional) boolean
+    } else if (!strcmp(key, "stock_covered")) {
       if (pcLit(&j, "true")) sc_val = 1;
       else if (pcLit(&j, "false")) sc_val = 0;
       else goto out;
@@ -5433,9 +5241,7 @@ int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, c
   gfxCurrentAutoPrecompileFp(out->cur_fp);
   if (!pcStampPath(cache_dir, out->stamp_path, sizeof out->stamp_path)) return -1;
 
-  // R86-41: the full session worklist (worklist.xnw: every pipeline any play built, appended each session) before the
-  // short benchmark lists. interactive_play_r86_40: worklist_prewarm.xnw (2821 records) won while worklist.xnw held
-  // 8249, including all 35 compute pipelines that froze open-world driving for 3.5-11.7 s at their first Dispatch.
+  // Prefer the full session worklist over the smaller startup list.
   char cand[4][1024] = {{0}};
   int nc = 0;
   if (override_worklist && *override_worklist) snprintf(cand[nc++], sizeof cand[0], "%s", override_worklist);
@@ -5465,7 +5271,6 @@ int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, c
     snprintf(out->reason, sizeof out->reason, "shader compiler changed");
     return 0;
   }
-  // R86-36: the pack is its own stamp field (auto_fingerprint never covers it).
   if (!pack_ok) {
     out->need = XN_PC_STALE_PACK;
     snprintf(out->reason, sizeof out->reason, "shader pack.json unreadable");
@@ -5481,9 +5286,7 @@ int gfxPrecompileCheckEx(const char *cache_dir, const char *override_worklist, c
   } else {
     out->need = XN_PC_FRESH;
   }
-  // R86-41: a stamp that covered only a lower-priority built-in worklist (e.g. worklist_prewarm.xnw) does not cover the
-  // one picked now (worklist.xnw): precompile it (incremental: what the stamp covered is archive hits). Growth of the
-  // same worklist never invalidates (its new records were built, and archived, by the plays that appended them).
+  // Switching worklists can require a new compile, but entries added to the same list are already archived.
   if (out->need == XN_PC_FRESH && picked >= (nc - PC_BUILTIN_WL_N)) {
     const int pick_rank = picked - (nc - PC_BUILTIN_WL_N);
     const int prev_rank = pcBuiltinWlRank(prev_wl);
@@ -5682,7 +5485,7 @@ static ExecHandle wlRebuild(WlCtx *w, WlItem *it, const ExecPipelineDesc *e0, ui
       e.geom_bind_plan_hash = e.pixel_bind_plan_hash = 0;
       e.geom_msc_abi = e.msc_abi = NULL;
       e.geom_msc_abi_bytes = e.msc_abi_bytes = 0;
-    } else {   // R86-36: this variant's own stages' ABIs (not e0's), as the runtime variant builder attaches them
+    } else {
       const void *abi[3] = {so[0].msc_abi, so[1].msc_abi, so[2].msc_abi};
       const uint32_t ab[3] = {so[0].msc_abi_bytes, so[1].msc_abi_bytes, so[2].msc_abi_bytes};
       gfxPsoSetMscAbis(&e, h->kind == 2u, abi, ab);
@@ -5694,15 +5497,6 @@ static ExecHandle wlRebuild(WlCtx *w, WlItem *it, const ExecPipelineDesc *e0, ui
     snprintf(failure, 160, "%.159s", msg);
   }
   for (int i = 0; i < 3; i++) shaderFree(&so[i]);
-  return ph;
-}
-
-// The precompile side of rtInlineRetry uses the same inline site helpers.
-static ExecHandle wlRtInlineRetry(WlCtx *w, WlItem *it, const ExecPipelineDesc *e0, uint32_t flags, uint32_t idx, const char *why0) {
-  char why[160] = "";
-  ExecHandle ph = wlRebuild(w, it, e0, flags, why);
-  fprintf(stderr, "[PRECOMPILE RT-INLINE #%u kind=%u] %s (first error: %.100s)%s%.100s\n", idx, it->h.kind,
-          ph ? "built" : "NOT built: FAIL (no unchecked fallback)", why0, ph ? "" : "; inline: ", ph ? "" : why);
   return ph;
 }
 
@@ -5847,9 +5641,7 @@ int gfxStageAskForTest(int place, ShaderStage want, const void *code, size_t len
   return asked->flags != 0u;
 }
 
-// R86-55: subst (xnPackClassSpecStages) names the stages that get a .st.classes build; the rest stay base's own because
-// their pack row runs. E.g. rec 2049 (ms:3f3ccb17 + packed ps:b5d1cfb1) writes the MS .st.classes the gold row targets,
-// and its hybrid alt re-applies the PS pack row.
+// Specialize only stages that the pack leaves unchanged.
 static void wlCompileClasses(Exec *exec, const ExecPipelineDesc *base, const ShaderOutput so[3],
                              const WlItem *it, const ShaderCompileOpts *geom_opt, const ShaderCompileOpts *class_opt,
                              unsigned subst) {
@@ -5948,7 +5740,7 @@ static void *wlWorker(void *arg) {
     WlItem *it = &w->items[idx];
     const XnWorkItemHdr *h = &it->h;
     ExecPipelineDesc e = {0};
-    {   // R86-36: as lazy PSO creation does
+    {
       const void *gb[3] = {it->blob[0], it->blob[1], it->blob[2]};
       const size_t gl[3] = {h->blob_len[0], h->blob_len[1], h->blob_len[2]};
       gfxPsoSetGuestHashes(&e, gb, gl);
@@ -6101,21 +5893,15 @@ static void *wlWorker(void *arg) {
         e.npixel_bind_slots = so[1].nbind_slots;
         e.pixel_bind_plan_hash = so[1].bind_plan_hash;
       }
-      // R86-36: the MSC ABIs as attachStageBindSlots sets them at run time. Exec keys only the shader-pack match on
-      // them (abi_sha256 / slot count), never the stock pipeline, so stock archive keys are unchanged.
+      // Use the same stage layouts as the runtime for pack lookups.
       { const void *abi[3] = {so[0].msc_abi, so[1].msc_abi, so[2].msc_abi};
         const uint32_t ab[3] = {so[0].msc_abi_bytes, so[1].msc_abi_bytes, so[2].msc_abi_bytes};
         gfxPsoSetMscAbis(&e, h->kind == 2u, abi, ab); }
       ph = execPipeline(w->exec, &e, why);
       if (!ph && h->kind != 2u && strstr(why, "index(1)")) {
-        for (uint32_t ti = 0; ti < e.targets && ti < 8; ti++) {
-          if (!e.blend[ti][0]) continue;
-          const uint32_t slots[4] = {1, 2, 4, 5};
-          for (int k = 0; k < 4; k++) if (e.blend[ti][slots[k]] >= 15 && e.blend[ti][slots[k]] <= 18) e.blend[ti][slots[k]] -= 13;
-        }
+        singleSourceBlend(&e);
         ph = execPipeline(w->exec, &e, why);
       }
-      if (!ph && (base_flags & SHADER_OPT_READTHROUGH)) ph = wlRtInlineRetry(w, it, &e, base_flags | SHADER_OPT_READTHROUGH_INLINE, idx, why);  // no unchecked fallback
       // If an MSC vertex shader fails pipeline link/compile, transparently fall back to legacy MSL VS
       // (keeping MSC PS intact) and persist the legacy VS under the MSC stage-cache key so runtime hits archive with 0 cold compiles.
       if (!ph && h->kind == 0u && so[0].msc_abi != NULL) {
@@ -6184,8 +5970,6 @@ static void *wlWorker(void *arg) {
       if (ph) {
         const ExecObject *po = execObject(ph);
         if (po && (po->pack_stage[0] || po->pack_stage[1])) atomic_fetch_add(&w->pack_items, 1);
-        // R86-28 / R86-36 / R86-55: build .st.classes for every stage whose base pack row does not run (the same keep
-        // mask loadClassPipelines applies), keeping packed stage(s) as base's own in the warmed hybrid pipeline.
         const int is_cs = h->kind == 2u;
         const unsigned cand = is_cs ? 1u : ((so[0].msc_abi ? 1u : 0u) | (so[1].msc_abi ? 2u : 0u));
         const unsigned subst = cand ? xnPackClassSpecStages(execPackClassSpecKeepMask(w->exec, ph, is_cs), is_cs, cand) : 0u;
@@ -6461,8 +6245,7 @@ static int wlPrecompileRun(void *mtl_device, const char *worklist_path, const ch
       wlFreeItems(items, count);
       return 1;
     }
-    // R86-36: load the same shader pack gameplay's --shader-pack loads, so execPipeline archives the packed replacement
-    // pipelines (stock ones stay archive hits: their keys never depend on the pack).
+    // Load the same shader pack as the game so the archive includes its replacements.
     ExecConfig ec = {.queues = 2, .view_rows = 256, .sampler_rows = 64, .archive = archive_dir,
                      .shader_pack_dir = shader_pack_dir};
     ExecErr ee = EXEC_OK;
@@ -6705,7 +6488,7 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
     e.plain_pixel_lib = plain.lib; e.plain_pixel_bytes = plain.bytes;
     e.compute_lib = st[2].lib; e.compute_bytes = st[2].bytes;
     if (!force_no_nb) attachStageBindSlots(&e, st, p->compute);
-    else stagesSetLegacyLsBits(&e, st, p->compute);   // R86-24b (L5): the fallback's own legacy stages
+    else stagesSetLegacyLsBits(&e, st, p->compute);
     e.atomic64 = stagesAtomic64(st, p->compute);
     if (!(variant & VARIANT_STIPPLE)) gridLayersStage(d, p, lz, want_rect, &vopt, vp0, force_no_nb, &e, &st_layers, W);   // a grid pipeline has no fade mask; one that had would keep the usual way
     char why[160] = "";
@@ -6713,22 +6496,13 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
     if (!h && !p->compute && strstr(why, "index(1)")) {
       xnAlarmLooked(XN_ALARM_REPLACED_AT_CREATION, 1);
       xnAlarmBad(XN_ALARM_REPLACED_AT_CREATION, "pipeline: blend with a second colour made ordinary", 1, "%u targets", e.targets);
-      for (uint32_t ti = 0; ti < e.targets && ti < 8; ti++) {
-        if (!e.blend[ti][0]) continue;
-        const uint32_t slots[4] = {1, 2, 4, 5};
-        for (int k = 0; k < 4; k++) {
-          uint8_t bf = e.blend[ti][slots[k]];
-          if (bf >= 15 && bf <= 18) e.blend[ti][slots[k]] = (uint8_t)(bf - 13);
-        }
-      }
+      singleSourceBlend(&e);
       why[0] = '\0';
       h = execPipelineEx(d->exec, &e, &pipe_out, why);
     }
   }
   const uint64_t t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  // R85-2: variant builds (stipple, legacy fallback, specialized) block their caller like any compile: count every
-  // attempt, failed or not, in pso_ms, and print a harvestable [PSO_HINT] for a real compile. Stipple and legacy
-  // carry the companion domain tags the hint file reads at declaration (lz->prewarm_stipple / prewarm_legacy).
+  // Include time spent on failed variants and save hints for variants that compiled.
   psoNoteProfCompile(p, t2 - t0);
   const int log_pso = psoLogForDev(d);
   if (h && (pipe_out == EXEC_PIPE_OUTCOME_COMPILED || log_pso) && !!want_rect == !!p->rect && !lz->format_variant) {
@@ -6741,9 +6515,7 @@ static ExecHandle buildNbVariantInternal(GfxDevice *d, GfxPso *p, int variant,
       fprintf(stderr, "[PSO_HINT] %016llx stage_ms=%.1f pipe_ms=%.1f age_ms=%.1f source=%s f=%llu hinted=%d outcome=%d h=%u variant=%s\n",
               (unsigned long long)key, (t1 - t0) * 1e-6, (t2 - t1) * 1e-6, (t0 - p->created_ns) * 1e-6, W,
               (unsigned long long)xnProf3dFrame(), lz->prewarm, pipe_out, h, vname);
-      // R86-3 (P4): harvest the companion key. R86-14: gated on the COMPANION's own prewarm flag, not the base's (a
-      // hinted base, lz->prewarm = 1, used to suppress it, so a demanded legacy / stipple variant of a hinted PSO was
-      // never written to the hint file and cold-compiled on demand every launch: 3.2-4.1 s hinted=1 legacy stalls).
+      // Each companion has its own startup hint.
       const int companion_prewarmed = (variant & VARIANT_STIPPLE) ? lz->prewarm_stipple : lz->prewarm_legacy;
       if (pipe_out == EXEC_PIPE_OUTCOME_COMPILED && !companion_prewarmed) autoHintNote(key);
     }

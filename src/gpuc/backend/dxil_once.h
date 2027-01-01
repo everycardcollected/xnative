@@ -7,7 +7,6 @@
 //   - a read that does not count gives 0 whatever it brought; its place is kept inside the 1 GB buffer by a mask, as before.
 // Several reads in a row share one branch: the first one brings the later ones of its block along (dxOnceBatch), up to anything that writes, waits or reads coherently, and as long as their
 // own numbers are known. Any of them odd: all go the old way, which is right for every descriptor. A read that comes earlier by that sees the same memory: nothing in between may order it.
-// Constant reads (dxEmitCbLoad) the same way, and moving the arithmetic of later reads up so that more of them share a branch, were no faster (gap-eleven-2).
 // Where: the nearest block that comes before all reads of the group. Everything there is arithmetic and one look into the heap, so it may also run when no read follows.
 typedef struct {
   V2Val key[6];                 // the four words, the index, the scalar offset

@@ -1384,6 +1384,15 @@ void xnativeDStorageSetDefaultHostOps(const XnDStorageHostOps *ops) {
   pthread_mutex_unlock(&g_ds_cfg_mu);
 }
 
+void xnativeDStorageClearDefaultHostOps(void *ctx) {
+  pthread_mutex_lock(&g_ds_cfg_mu);
+  if (g_ds_default_ops.ctx == ctx) {
+    memset(&g_ds_default_ops, 0, sizeof(g_ds_default_ops));
+    g_ds_default_ops_set = 0;
+  }
+  pthread_mutex_unlock(&g_ds_cfg_mu);
+}
+
 HRESULT DStorageSetConfiguration(const DSTORAGE_CONFIGURATION *configuration) {
   if (!configuration) return E_INVALIDARG;
   pthread_mutex_lock(&g_ds_cfg_mu);

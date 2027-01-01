@@ -116,28 +116,6 @@ static inline uint8_t xnBarXaMaskForHits(int want_xa, uint64_t mg, uint64_t mf, 
   return (uint8_t)((mg ? xa_geom : 0u) | (mf ? xa_frag : 0u) | (md ? xa_disp : 0u) | (mb ? xa_blit : 0u));
 }
 
-// Per-stage SharedLinear dirty masks (`slEncDirty`, `slPrevDirtyForDisp`, `slPrevDirtyForRender`). A VIS barrier clears exactly the
-// stages it flushed, so an unflushed stage does not hold unrelated ones.
-static inline uint64_t xnBarSlClearStages(uint64_t mask, uint64_t flushed_after, int is_vis) {
-  return is_vis ? (mask & ~flushed_after) : mask;
-}
-// Per-consumer SharedLinear dirty check, in the encoder and across encoders. Mirrors xnBarAliasDirtyForBarEx, so a Dispatch-only VIS
-// clears only slEncDirtyForDisp and keeps slEncDirtyForBlit / slEncDirtyForRender.
-static inline int xnBarSlTouchedForBarEx(uint64_t after, uint32_t before_cls, uint32_t kind, int queue_scope,
-                                         uint64_t sl_enc_disp, uint64_t sl_enc_blit, uint64_t sl_enc_render,
-                                         uint64_t sl_prev_disp, uint64_t sl_prev_blit, uint64_t sl_prev_render) {
-  uint64_t dirty = 0ull;
-  const int want_render = (kind == XN_BV_K_FR || (before_cls & XN_BV_RASTER) != 0u);
-  const int want_disp   = ((before_cls & (XN_BV_DISP | XN_BV_AS)) != 0u);
-  const int want_blit   = ((before_cls & XN_BV_BLIT) != 0u);
-  if (want_render) dirty |= sl_enc_render | (queue_scope ? sl_prev_render : 0ull);
-  if (want_disp)   dirty |= sl_enc_disp   | (queue_scope ? sl_prev_disp   : 0ull);
-  if (want_blit)   dirty |= sl_enc_blit   | (queue_scope ? sl_prev_blit   : 0ull);
-  if (!want_render && !want_disp && !want_blit)
-    dirty |= (sl_enc_disp | sl_enc_blit | sl_enc_render) |
-             (queue_scope ? (sl_prev_disp | sl_prev_blit | sl_prev_render) : 0ull);
-  return (after & dirty) != 0ull ? 1 : 0;
-}
 static inline int xnBarSlTouchedForNoteEx(uint64_t ma, int before_disp, int before_blit, int before_render,
                                           uint64_t sl_enc_disp, uint64_t sl_enc_blit, uint64_t sl_enc_render,
                                           uint64_t sl_prev_disp, uint64_t sl_prev_blit, uint64_t sl_prev_render) {
@@ -242,12 +220,11 @@ static inline uint8_t xnBarXaMaskSettle(uint8_t xa_mask,
   return xa_mask;
 }
 
-// Per-stage alias-dirty masks (`encAliasDirty`, `prevAliasDirtyFor{Disp,Blit,Render}`), so that a Dispatch-only wait clears its own
-// stages and an unflushed Blit does not hold the rest.
-static inline uint64_t xnBarAliasClearStages(uint64_t mask, uint64_t flushed_after, int is_vis) {
+// A visibility barrier clears only the stages it flushed for this consumer.
+static inline uint64_t xnBarClearStages(uint64_t mask, uint64_t flushed_after, int is_vis) {
   return is_vis ? (mask & ~flushed_after) : mask;
 }
-static inline int xnBarAliasDirtyForBarEx(uint64_t after, uint32_t before_cls, uint32_t kind, int queue_scope,
+static inline int xnBarDirtyForBarEx(uint64_t after, uint32_t before_cls, uint32_t kind, int queue_scope,
                                           uint64_t enc_disp, uint64_t enc_blit, uint64_t enc_render,
                                           uint64_t prev_disp, uint64_t prev_blit, uint64_t prev_render) {
   uint64_t dirty = 0ull;
@@ -353,7 +330,7 @@ static inline int xnBarCopyPostAliasTaint(int dst_aliased, int in_rt_or_jobs, in
 
 // Whether note_barrier() checks non-SharedLinear memory for aliases (xnBarRangesAliased). Not for:
 // - EXEC_BARRIER_TEX_ONLY: private MTLTextures are never backed by m->window[], and the guest VA of a private texture gives false hits
-//   (placed heaps, unmapped GPU-only textures, streaming pools). SharedLinear, RT_ALIAS_SHARE and explicit aliasing are tracked elsewhere
+//   (placed heaps, unmapped GPU-only textures, streaming pools). SharedLinear and explicit aliasing are tracked elsewhere
 //   (EXEC_BARRIER_SL_TEX, d->rtaTrack, xaMask).
 // - EXEC_BARRIER_WAR_ONLY / EXEC_BARRIER_RAR: a producer that only read leaves no dirty cache lines, so ordering is enough.
 static inline int xnBarShouldCheckNonSlAlias(uint32_t after, uint32_t tex_only_flag,
@@ -514,9 +491,9 @@ enum {
   XN_BV_AD_COPY_POST = 2u, // EXEC_OP_COPY / copy() post-copy aliased dst
   XN_BV_AD_CLEAR     = 3u, // clear_buf_body / clear() aliased dst
   XN_BV_AD_LABEL     = 4u, // label() / resolve() aliased dst
-  XN_BV_AD_TJOBS     = 5u, // t_jobs_live / rt_poison / export_jobs
+  XN_BV_AD_TJOBS     = 5u, // t_jobs_live / export_jobs
   XN_BV_AD_SPARSE    = 6u, // sparse_ensure_mapped / promote_sparse_to_dense
-  XN_BV_AD_RTA       = 7u, // RT_ALIAS_SHARE (rtaTrack / rta_sync_share_gen)
+  XN_BV_AD_RTA       = 7u,
   XN_BV_AD_RESET     = 8u, // hw_reset_barriers / t_open reset
   XN_BV_AD_OTHER     = 9u, // RT AS/blit / transfer4444 / upgrades / total-order / present
   XN_BV_AD_SITE_N    = 10u

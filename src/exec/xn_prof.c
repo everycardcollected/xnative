@@ -1,5 +1,6 @@
 // xn_prof.c: lock-free per-frame stall profiler and the Mach phys_footprint query.
 #include "xn_prof.h"
+#include "exec_gpu_span.h"
 #include "xn_tm_cost.h"
 #include <mach/mach.h>
 #include <malloc/malloc.h>
@@ -38,7 +39,6 @@ static _Atomic uint64_t g_mem_precise_hw0_skip = 0, g_mem_precise_hw0_wait = 0;
 static _Atomic uint64_t g_frame_no = 0, g_3d_frame = 0;
 
 enum { GPU_SPAN_MAX = 512 };
-typedef struct { double s, e; } GpuSpan;
 static pthread_mutex_t g_span_lock = PTHREAD_MUTEX_INITIALIZER;
 static GpuSpan g_spans[GPU_SPAN_MAX];
 static uint32_t g_nspans = 0;
@@ -55,7 +55,6 @@ static _Atomic uint32_t g_ex_f[XN_EX_FRAMES][XN_EX_ALL];   // ns; only the exec 
 bool g_xn_tm_again;
 void (*g_exec_store_note)(const uint64_t (*phys)[2], uint32_t n, uint32_t flags, uint32_t shader);
 void (*g_exec_convert_note)(const void *jobs, uint32_t n);
-void (*g_exec_row_note)(uint32_t row, uint32_t gen, uint32_t levels, uint32_t shader, uint32_t stage, uint64_t work);
 const XnTmCost *_Atomic g_xn_tm_cost;
 enum { ST_EXCPU = XN_ST_N + XN_EX_N, ST_ALL };   // ST_EXCPU: the exec thread's own CPU time
 static _Atomic uint64_t g_st_ns[ST_ALL], g_st_n[ST_ALL], g_st_max[ST_ALL];
@@ -270,27 +269,25 @@ void xnProfAddReadback(uint64_t ns, uint64_t va, uint32_t access) {
 }
 
 // Run totals split by how the CPU fault got its bytes (never reset by xnProfSnapshotFrame).
-static _Atomic uint64_t g_rb_eager_ns = 0, g_rb_eager_cnt = 0, g_rb_sync_ns = 0, g_rb_sync_cnt = 0;
+static _Atomic uint64_t g_rb_sync_ns = 0, g_rb_sync_cnt = 0;
 static _Atomic int g_rb_split_reported = 0;
 // Per-frame (reset by xnProfSnapshotFrame) readback split.
-static _Atomic uint64_t g_f_rb_eager_ns = 0, g_f_rb_eager_cnt = 0, g_f_rb_sync_ns = 0, g_f_rb_sync_cnt = 0;
-void xnProfAddReadbackKind(uint64_t ns, uint64_t va, uint32_t access, int kind) {
+static _Atomic uint64_t g_f_rb_sync_ns = 0, g_f_rb_sync_cnt = 0;
+void xnProfAddReadbackKind(uint64_t ns, uint64_t va, uint32_t access) {
   xnProfAddReadback(ns, va, access);
-  atomic_fetch_add_explicit(kind ? &g_rb_eager_ns : &g_rb_sync_ns, ns, memory_order_relaxed);
-  atomic_fetch_add_explicit(kind ? &g_rb_eager_cnt : &g_rb_sync_cnt, 1, memory_order_relaxed);
-  atomic_fetch_add_explicit(kind ? &g_f_rb_eager_ns : &g_f_rb_sync_ns, ns, memory_order_relaxed);
-  atomic_fetch_add_explicit(kind ? &g_f_rb_eager_cnt : &g_f_rb_sync_cnt, 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_rb_sync_ns, ns, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_rb_sync_cnt, 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_f_rb_sync_ns, ns, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_f_rb_sync_cnt, 1, memory_order_relaxed);
 }
 size_t xnProfReadbackSplitLine(char *out, size_t max) {
   if (!out || !max) return 0;
   const uint64_t f = atomic_load_explicit(&g_frame_no, memory_order_relaxed);
   const double per = f ? 1.0 / (double)f : 1.0;
-  // Kind 1 ("eager") never happens: always 0. The field stays for the scripts that parse this line. SharedLinear waits are [SHARED_LIN]
-  // read_wait_ms / write_wait_ms.
+  // Keep the eager columns for scripts that read the report.
   const int k = snprintf(out, max, "frames=%llu readback_eager_ms=%.3f/f (n=%llu) readback_sync_ms=%.3f/f (n=%llu)",
                          (unsigned long long)f,
-                         (double)atomic_load_explicit(&g_rb_eager_ns, memory_order_relaxed) / 1e6 * per,
-                         (unsigned long long)atomic_load_explicit(&g_rb_eager_cnt, memory_order_relaxed),
+                         0.0, 0ull,
                          (double)atomic_load_explicit(&g_rb_sync_ns, memory_order_relaxed) / 1e6 * per,
                          (unsigned long long)atomic_load_explicit(&g_rb_sync_cnt, memory_order_relaxed));
   return k > 0 ? ((size_t)k < max ? (size_t)k : max - 1) : 0;
@@ -417,8 +414,7 @@ void xnProfSnapshotFrame(XnFrameProf *out) {
   out->conv_back_jobs = atomic_exchange_explicit(&g_conv_back_n, 0, memory_order_relaxed);
   out->rb_sync_ns = atomic_exchange_explicit(&g_f_rb_sync_ns, 0, memory_order_relaxed);
   out->rb_sync_cnt = atomic_exchange_explicit(&g_f_rb_sync_cnt, 0, memory_order_relaxed);
-  out->rb_eager_ns = atomic_exchange_explicit(&g_f_rb_eager_ns, 0, memory_order_relaxed);
-  out->rb_eager_cnt = atomic_exchange_explicit(&g_f_rb_eager_cnt, 0, memory_order_relaxed);
+  out->rb_eager_ns = out->rb_eager_cnt = 0;
   out->pso_exec_ns = atomic_exchange_explicit(&g_pso_exec_ns, 0, memory_order_relaxed);
   out->pso_exec_cnt = atomic_exchange_explicit(&g_pso_exec_cnt, 0, memory_order_relaxed);
   out->pso_gate_ns = atomic_exchange_explicit(&g_pso_gate_ns, 0, memory_order_relaxed);
@@ -438,21 +434,9 @@ void xnProfSnapshotFrame(XnFrameProf *out) {
       while (j > 0 && sp[j - 1].s > cur.s) { sp[j] = sp[j - 1]; j--; }
       sp[j] = cur;
     }
-    double min_s = sp[0].s, max_e = sp[0].e;
-    double cs = sp[0].s, ce = sp[0].e, u = 0.0;
-    for (uint32_t i = 1; i < ns; i++) {
-      if (sp[i].e > max_e) max_e = sp[i].e;
-      if (sp[i].s <= ce) {
-        if (sp[i].e > ce) ce = sp[i].e;
-      } else {
-        u += (ce - cs);
-        cs = sp[i].s;
-        ce = sp[i].e;
-      }
-    }
-    u += (ce - cs);
-    out->gpu_union_ns = (uint64_t)(u * 1e9);
-    out->gpu_span_ns = (uint64_t)((max_e - min_s) * 1e9);
+    double span;
+    out->gpu_union_ns = (uint64_t)(gpu_span_union(sp, ns, &span) * 1e9);
+    out->gpu_span_ns = (uint64_t)(span * 1e9);
   }
 
   pthread_mutex_lock(&g_rb_lock);

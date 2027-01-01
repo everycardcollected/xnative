@@ -208,7 +208,7 @@ fn test_uav_owner_tag_survives_releasing_until_exec_row_freed() {
         let vd = XnRaViewDesc { base_level: 3, levels: 1, base_slice: 2, slices: 5, ..c_vd() };
         let mut fx = [XnRaEffect::default(); 8];
         let mut out = XnRaOut::default();
-        assert_eq!(xn_ra_create_texture(ra, &k, 1, 0, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
+        assert_eq!(xn_ra_create_texture(ra, &k, 1, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
         let tid = out.tex_id;
         xn_ra_out_free(&mut out);
 
@@ -251,7 +251,7 @@ fn test_ffi_overflow() {
         let vd = c_vd();
         let mut fx = [XnRaEffect::default(); 2]; // small, so that the effects spill into a Box
         let mut out = XnRaOut::default();
-        assert_eq!(xn_ra_create_texture(ra, &k, 0, 0, 0, fx.as_mut_ptr(), 2, &mut out), XN_RA_OK);
+        assert_eq!(xn_ra_create_texture(ra, &k, 0, fx.as_mut_ptr(), 2, &mut out), XN_RA_OK);
         let tid = out.tex_id;
         xn_ra_out_free(&mut out);
 
@@ -925,7 +925,6 @@ fn test_coh_tex_all_abi_and_emit_jobs_dual_plane_and_tail() {
 #[test]
 fn test_coherence_sync_one_fast_skip_invariants() {
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
 
     let make_layout = |va: u64, bytes: u64| CohLayout {
         va,
@@ -1063,7 +1062,7 @@ fn test_coherence_sync_one_fast_skip_invariants() {
     coh.unpin_stor(rt_sid);
     assert!(coh.gpu_wrote_ep(rt_tid, 1, 0).is_empty(), "already all Gpu: 0 marks");
     for p in 0..4usize {
-        let res = coh.touch_begin_page_ex(200, p, false, true, false, 0, 0, false, true, false, None, None);
+        let res = coh.touch_begin_page_ex(200, p, false, true, false, 0, 0, false, false, None, None);
         let items = match res {
             crate::core::coherence::TouchBeginResult::Readback { items } => items,
             other => panic!("expected Readback, got {:?}", other),
@@ -1112,7 +1111,7 @@ fn test_coherence_diff_merge_word_skip_exact() {
         coh.unpin_stor(sid);
 
         let snap = [0x5Au8; 16384];
-        let _ = coh.touch_begin_page_ex(1, 0, true, true, false, va, 4, false, false, false, Some(&snap), None);
+        let _ = coh.touch_begin_page_ex(1, 0, true, true, false, va, 4, false, false, Some(&snap), None);
         let mut ch = Vec::new();
         let mut mk = Vec::new();
         coh.sync_begin(&mut ch, &mut mk);
@@ -1223,7 +1222,6 @@ fn test_demat_unmapped_ro_and_wr_plus_remap_rematerialize() {
     };
 
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
 
     // 1. A read-only texture at VA1 on page 10, synced to Both.
     let va_ro = 0x1_0000_0000u64;
@@ -1311,7 +1309,6 @@ fn test_demat_superseded_stale_alias_grace_and_no_gpu_drop() {
     };
 
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
 
     // T1 (writable target) owns physical page 500 in PartState::Gpu.
     let (tid1, sid1, _) = coh
@@ -1517,7 +1514,6 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
     // A byte store makes every view of the touched host page dirty but leaves neighbouring pages protected, even with
     // two aliases of the page.
     let mut shared = Coherence::new();
-    shared.set_explicit_write(true);
     let mut views = Vec::new();
     for i in 0..2 {
         let va = 0x6_0000_0000 + i * MEM_PAGE;
@@ -1533,7 +1529,7 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
         shared.unpin_stor(sid);
         views.push(sid);
     }
-    let result = shared.touch_begin_page_ex(400, 1, true, true, true, 0x6_0000_4000, 1, true, false, false, None, None);
+    let result = shared.touch_begin_page_ex(400, 1, true, true, true, 0x6_0000_4000, 1, true, false, None, None);
     assert!(matches!(result, TouchBeginResult::Done { grant_mask: 0b0010, .. }));
     for sid in views {
         let st = shared.stor(sid).unwrap();
@@ -1544,7 +1540,6 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
     // 1) A 64 KiB read-only texture in Both: a write fault on part 0 grants all 4 parts and makes them Cpu, so the next
     // sync uploads them.
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
     let va0 = 0x6_0000_0000u64;
     let (_, sid0, _) = coh.add(make_layout(va0, MEM_PAGE), None, 1001, 0, false, &[400]).unwrap();
     let _ = coh.current_begin(sid0, false);
@@ -1552,7 +1547,7 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
     coh.unpin_stor(sid0);
 
     let page_bytes = [0x3Cu8; 65536];
-    match coh.touch_begin_page_ex(400, 0, true, true, false, va0, 4, false, false, false, None, Some(&page_bytes)) {
+    match coh.touch_begin_page_ex(400, 0, true, true, false, va0, 4, false, false, None, Some(&page_bytes)) {
         TouchBeginResult::Done { grant_mask, .. } => {
             assert_eq!(grant_mask, 0b1111, "all 4 safe sibling parts must batch-grant in one fault");
         }
@@ -1569,7 +1564,7 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
     let _ = coh.current_finish(sid1, PartState::Both, &[]);
     coh.unpin_stor(sid1);
 
-    match coh.touch_begin_page_ex(401, 0, true, true, false, va1, 4, false, false, false, None, Some(&page_bytes)) {
+    match coh.touch_begin_page_ex(401, 0, true, true, false, va1, 4, false, false, None, Some(&page_bytes)) {
         TouchBeginResult::Done { grant_mask, .. } => {
             assert_eq!(grant_mask, 0b1111);
         }
@@ -1597,14 +1592,14 @@ fn test_coherence_batched_64k_fault_grants_soundness() {
     coh.unpin_stor(sid_c);
 
     // Read fault on part 0.
-    match coh.touch_begin_page_ex(402, 0, false, true, false, va2, 4, false, false, false, None, Some(&page_bytes)) {
+    match coh.touch_begin_page_ex(402, 0, false, true, false, va2, 4, false, false, None, Some(&page_bytes)) {
         TouchBeginResult::Done { grant_mask, .. } => {
             assert_eq!(grant_mask, 0b0111, "READ must not grant live Gpu part 3");
         }
         other => panic!("expected Done, got {:?}", other),
     }
     // Write fault on part 0.
-    match coh.touch_begin_page_ex(402, 0, true, true, false, va2, 4, false, false, false, None, Some(&page_bytes)) {
+    match coh.touch_begin_page_ex(402, 0, true, true, false, va2, 4, false, false, None, Some(&page_bytes)) {
         TouchBeginResult::Done { grant_mask, .. } => {
             assert_eq!(grant_mask, 0b0011, "WRITE must not grant unrelated Both Tex B (part 2) or live Gpu Tex C (part 3)");
         }
@@ -1626,7 +1621,7 @@ fn test_row_safe_demat_unmapped_ro_wr_superseded_stale_and_concurrent_row_free()
         xn_coh_revive_prepare, xn_coh_set_explicit_write, xn_coh_sync_begin,
         xn_coh_u32_list_free, xn_coh_unpin_stor, XnCohChange, XnCohChangeList,
         XnCohDematSweepCand, XnCohDematSweepCandList, XnCohLayout, XnCohMark, XnCohMarkList,
-        XnCohOldItem, XnCohOldItemList, XnCohU32List, XN_COH_DEMAT_ALLOW_UAV_ROWS,
+        XnCohOldItem, XnCohOldItemList, XnCohU32List,
         XN_COH_DEMAT_ALLOW_WRITTEN, XN_COH_DEMAT_REQUIRE_IDLE, XN_COH_DEMAT_ROWLESS,
     };
     use crate::core::coherence::MEM_NONE;
@@ -1735,7 +1730,7 @@ fn test_row_safe_demat_unmapped_ro_wr_superseded_stale_and_concurrent_row_free()
             k.bytes = bytes;
             let mut fx_l = [XnRaEffect::default(); 8];
             let mut out_l = XnRaOut::default();
-            assert_eq!(xn_ra_create_texture(ra, &k, u8::from(wr), 0, 0, fx_l.as_mut_ptr(), 8, &mut out_l), XN_RA_OK);
+            assert_eq!(xn_ra_create_texture(ra, &k, u8::from(wr), fx_l.as_mut_ptr(), 8, &mut out_l), XN_RA_OK);
             let ra_tid = out_l.tex_id;
             xn_ra_out_free(&mut out_l);
             assert_eq!(xn_ra_set_user_data(ra, ra_tid, tid, 0), XN_RA_OK);
@@ -1929,7 +1924,7 @@ fn test_row_safe_demat_unmapped_ro_wr_superseded_stale_and_concurrent_row_free()
             xn_coh_demat_sweep_cands_free(&mut slist);
         }
 
-        let _ = (uwr_row, uwr_gen, sro_row, sro_gen, XN_COH_DEMAT_ALLOW_UAV_ROWS);
+        let _ = (uwr_row, uwr_gen, sro_row, sro_gen);
         assert_eq!(xn_ra_assert_invariants(ra), XN_RA_OK);
         xn_ra_destroy(ra);
     }
@@ -2019,7 +2014,7 @@ fn aliased_rt_gpu_wrote_stale_and_zombie_remap() {
             k.bytes = bytes;
             let mut fx_l = [XnRaEffect::default(); 8];
             let mut out_l = XnRaOut::default();
-            assert_eq!(xn_ra_create_texture(ra, &k, u8::from(wr), 0, 0, fx_l.as_mut_ptr(), 8, &mut out_l), XN_RA_OK);
+            assert_eq!(xn_ra_create_texture(ra, &k, u8::from(wr), fx_l.as_mut_ptr(), 8, &mut out_l), XN_RA_OK);
             let ra_tid = out_l.tex_id;
             xn_ra_out_free(&mut out_l);
             assert_eq!(xn_ra_set_user_data(ra, ra_tid, tid, 0), XN_RA_OK);
@@ -2370,7 +2365,6 @@ fn cold_readback_coalesce() {
     };
 
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
     let va = 0x6_0000_0000u64;
     let bytes = 2 * MEM_PAGE; // 128 KiB = 2 slots = 8 parts
     let (_tid, sid, _) = coh.add(make_layout(va, bytes), Some(Box::new(make_all(bytes))), 950, 0, true, &[400, 401]).unwrap();
@@ -2379,7 +2373,7 @@ fn cold_readback_coalesce() {
     coh.unpin_stor(sid);
 
     // 1) A CPU read with coalesce=true exports all 8 parts of both pages in one job.
-    let res = coh.touch_begin_page_ex(400, 0, false, true, false, va, 4, false, true, true, None, None);
+    let res = coh.touch_begin_page_ex(400, 0, false, true, false, va, 4, false, true, None, None);
     let items = match res {
         TouchBeginResult::Readback { items } => items,
         other => panic!("expected Readback, got {:?}", other),
@@ -2394,11 +2388,11 @@ fn cold_readback_coalesce() {
     coh.assert_invariants();
 
     // Then touching page 0 and page 1 again is Done at once with grant_mask=0xF.
-    match coh.touch_begin_page_ex(400, 0, false, false, false, va, 4, false, true, true, None, None) {
+    match coh.touch_begin_page_ex(400, 0, false, false, false, va, 4, false, true, None, None) {
         TouchBeginResult::Done { grant_mask, .. } => assert_eq!(grant_mask, 0xF),
         other => panic!("expected Done grant_mask=0xF on page 0, got {:?}", other),
     }
-    match coh.touch_begin_page_ex(401, 0, false, true, false, va + MEM_PAGE, 4, false, true, true, None, None) {
+    match coh.touch_begin_page_ex(401, 0, false, true, false, va + MEM_PAGE, 4, false, true, None, None) {
         TouchBeginResult::Done { grant_mask, .. } => assert_eq!(grant_mask, 0xF),
         other => panic!("expected Done grant_mask=0xF on page 1, got {:?}", other),
     }
@@ -2409,7 +2403,7 @@ fn cold_readback_coalesce() {
     let _ = coh.current_begin(sid2, true);
     let _ = coh.current_finish(sid2, PartState::Gpu, &[]);
     coh.unpin_stor(sid2);
-    let witems = match coh.touch_begin_page_ex(402, 0, true, true, false, va2, 4, false, true, true, None, None) {
+    let witems = match coh.touch_begin_page_ex(402, 0, true, true, false, va2, 4, false, true, None, None) {
         TouchBeginResult::Readback { items } => items,
         other => panic!("expected Readback on write fault, got {:?}", other),
     };
@@ -2444,7 +2438,7 @@ fn readback_scope_epoch_and_fallbacks() {
     };
     // Cold read of page 400 part 0: (items as (stor, write_gen), items as quads for readback_done).
     let read_items = |coh: &mut Coherence, va: u64| -> Vec<(StorId, u32, usize, u64)> {
-        match coh.touch_begin_page_ex(400, 0, false, true, false, va, 4, false, true, true, None, None) {
+        match coh.touch_begin_page_ex(400, 0, false, true, false, va, 4, false, true, None, None) {
             TouchBeginResult::Readback { items } => items.iter().map(|it| (it.stor_id, it.slot_idx, it.part as usize, it.write_gen)).collect(),
             other => panic!("expected Readback, got {:?}", other),
         }
@@ -2678,7 +2672,6 @@ fn gpu_co_page_byhand_burst_stays_sound() {
         dim: 2, width: 8, height: 8, depth: 1, levels: 1, slices: 1, format: 28,
     };
     let mut coh = Coherence::new();
-    coh.set_explicit_write(true);
     let (_, sid, _) = coh.add(layout, None, 4001, 0, true, &[700]).unwrap();
     let _ = coh.current_begin(sid, true);
     let _ = coh.current_finish(sid, PartState::Gpu, &[]);
@@ -2694,7 +2687,7 @@ fn gpu_co_page_byhand_burst_stays_sound() {
                                   (0x84, 4), (0x88, 4), (0x8c, 8), (0x9c, 8), (0xac, 8), (0xdc, 8)];
     for i in 0..800usize {
         let (o, w) = offs[i % offs.len()];
-        let r = coh.touch_begin_page_ex(700, part, true, true, true, base + 0xf000 + o, w, true, true, false, None, None);
+        let r = coh.touch_begin_page_ex(700, part, true, true, true, base + 0xf000 + o, w, true, false, None, None);
         assert!(matches!(r, TouchBeginResult::ByHand), "store {i} at +{o:#x}: {r:?}");
     }
     let st = coh.stor(sid).unwrap();
@@ -2703,7 +2696,7 @@ fn gpu_co_page_byhand_burst_stays_sound() {
     coh.assert_invariants();
 
     // A store over the texture's bytes needs a readback, never a silent grant.
-    let r = coh.touch_begin_page_ex(700, part, true, true, true, tex_va + 16, 8, true, true, false, None, None);
+    let r = coh.touch_begin_page_ex(700, part, true, true, true, tex_va + 16, 8, true, false, None, None);
     assert!(!matches!(r, TouchBeginResult::ByHand | TouchBeginResult::Done { .. }), "overlapping store: {r:?}");
 }
 
@@ -2811,7 +2804,7 @@ fn unmap_eviction_sparse_partial_safety_and_defer() {
             k.mips = 4;
             let mut fx = [XnRaEffect::default(); 8];
             let mut out = XnRaOut::default();
-            assert_eq!(xn_ra_create_texture(ra, &k, writable, 0, 0, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
+            assert_eq!(xn_ra_create_texture(ra, &k, writable, fx.as_mut_ptr(), 8, &mut out), XN_RA_OK);
             let tid = out.tex_id;
             xn_ra_out_free(&mut out);
             assert_eq!(xn_ra_set_user_data(ra, tid, tag, ptr), XN_RA_OK);

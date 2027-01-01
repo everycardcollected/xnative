@@ -221,9 +221,7 @@ static void made_on_drawn(void) {
 static void view_of_drawn(void) {
   begin("view_of_drawn");
   o->surface(g, SURF, VA, 4 * PAGE); make(); submit(); draw(); hush();
-#ifdef XN_TM_HOME
   o->home(g, tex_id, UINT32_MAX);
-#endif
   CHECK(at('R') && brought == 16, "a new view does not bring the surface's bytes home");
   submit();
   CHECK(!at('X') && at('U'), "not converted from the bytes that came home");
@@ -273,9 +271,7 @@ static _Atomic int early;
 static void *second(void *x) {
   (void)x;
   for (int i = 0; i < 100000; i++) { pthread_mutex_lock(&mu); const int open = reads_open; pthread_mutex_unlock(&mu); if (open) break; usleep(10); }
-#ifdef XN_TM_HOME
   o->home(g, tex_id, UINT32_MAX);
-#endif
   pthread_mutex_lock(&mu); atomic_store(&early, reads_open); pthread_mutex_unlock(&mu);
   return NULL;
 }
@@ -311,15 +307,11 @@ static void drawn_meanwhile(void) {
 // execute()'s loop over one list, as gfx_queue.c has it.
 static void run(const ExecStream *s) {
   o->hold(g, &tex_id, 1); o->sync(g);
-#ifdef XN_TM_CUT
   for (uint32_t from = 0, to; from < s->nops; from = to) {
     to = o->copied_next(g, &tex_id, 1, s, from, s->nops);
     say('S'); o->copied_into(g, 0, &tex_id, 1, s, from, to);
   }
   o->copied(g, 0, &tex_id, 1, s, arrivals);
-#else
-  say('S'); o->copied_into(g, 0, &tex_id, 1, s, 0, s->nops);
-#endif
   o->let_go(g, &tex_id, 1);
 }
 // A refusal, then a copy into the same bytes, then somebody reads them: the copy is the newest and must survive.

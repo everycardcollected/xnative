@@ -1,11 +1,11 @@
 // airfence.h: a barrier within the group in place of a fence for the whole device, on the bitcode of a finished library (airlib.h).
 // Apple's converter makes every group barrier that also orders buffers and pictures into two calls: air.atomic.fence(7, 4, 3), a fence for the whole device, and air.wg.barrier(0, 1), which orders nothing.
 // Swapping the first argument of the two gives fence(0, 4, 3), which orders nothing, and wg.barrier(7, 1): buffers, group memory and pictures, among the threads of the group. That is all s_barrier promises.
-// Only for a program that doesn't talk to other groups (the caller knows). 264c5807: .0345 ms to .0295 (gap-teach-t3, 30 Dec 2026). Not understood: 0, and nothing is changed.
+// Use this only when groups do not communicate.
 #pragma once
 #include "airmesh.h"
 static int airFenceSwap(AirMesh *m) {   // how many pairs, or -1
-  const AirItem *names = airIn(&m->a->top, AIR_B_STRTAB); if (!names || !names->nin || !names->in[names->nin - 1u].blob) return airNo(m, "names") - 1;
+  const AirItem *names = aCutIn(&m->a->top, AIR_B_STRTAB); if (!names || !names->nin || !names->in[names->nin - 1u].blob) return airNo(m, "names") - 1;
   names = &names->in[names->nin - 1u];
   uint32_t nglob = 0, nfn = 0, body = 0; int done = 0; uint8_t *kind = airGet(m->a, m->nval + 1u); const AirItem **fn = airGet(m->a, (m->nval + 1u) * sizeof *fn); if (!kind || !fn) return airNo(m, "memory") - 1;
   static const char kFence[] = "air.atomic.fence", kBar[] = "air.wg.barrier";

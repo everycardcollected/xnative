@@ -1,11 +1,4 @@
-// exec_rb_slots.h: per-ticket slots for the rows a shader wrote (UAV-dirty bits). Pure C (no Metal) so exec_metal.m and the unit tests
-// share it.
-// The device keeps EXEC_RB_SLOTS bitsets of EXEC_RB_SLOT_BYTES each (one bit per view row, the layout of the global d->uavDirty) beside
-// the global one. A ticket takes a free slot (before its first op that may write an image, exec_rb_slot_op_needs; XNATIVE_RB_SLOT_LAZY=0:
-// at begin) or NOSLOT (the global bitset); its MSC shaders' dynamic-row marks (uw[116]), its legacy shaders' env.tag slot marks and its
-// completion-handler static-row OR go to that slot only (legacy shaders also mark the global bitset), and gfxEnded(T) drains it after T
-// completed. So a slot's bits are exactly T's own UAV rows: gfx stamps them with tk_max[T] (execTicketArrivalHi), not the arrival counter
-// now.
+// Each ticket records dirty image rows in its own slot when available and uses the global bitset otherwise.
 // Life of slot k (every call under the caller's lock; the bit words themselves are atomics):
 // free (owner 0) --acquire(T)--> owned (owner T, done 0) --done(k, T)--> done (no shader of T runs any more)
 // owned/done --drain(T) final chunk / release(T)--> free
@@ -20,8 +13,7 @@
 #include <string.h>
 
 enum { EXEC_RB_SLOTS = 64u, EXEC_RB_SLOT_BYTES = 32768u, EXEC_RB_SLOT_WORDS = EXEC_RB_SLOT_BYTES / 8u };
-// 64 slots are 2 MiB; with 32, 10% of tickets found none in bursty frames. Slots are scanned by index, never held in a bitmask, so the
-// count is not bounded by a mask width; MSC rows 1056..1056+EXEC_RB_SLOTS-1 are sized from it.
+// Each slot has a corresponding MSC row starting at 1056.
 #define EXEC_RB_NOSLOT 0xffffffffu
 
 typedef struct {

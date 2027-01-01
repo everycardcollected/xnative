@@ -20,27 +20,27 @@ int shaderNoMetalTools(void);   // compile/metal.c
 enum {
   DXOP_SET_MESH_OUTPUT_COUNTS = 168, DXOP_EMIT_INDICES = 169, DXOP_STORE_VERTEX_OUTPUT = 171,
   DXOP_LOAD_INPUT = 4, DXOP_STORE_OUTPUT = 5,
-  DXOP_FABS = 6, DXOP_SATURATE = 7, DXOP_ISNAN = 8, DXOP_ISINF = 9, DXOP_ISFINITE = 10,
+  DXOP_FABS = 6, DXOP_SATURATE = 7,
   DXOP_COS = 12, DXOP_SIN = 13, DXOP_EXP = 21, DXOP_FRC = 22, DXOP_LOG = 23,
   DXOP_SQRT = 24, DXOP_RSQRT = 25, DXOP_ROUND_NE = 26, DXOP_ROUND_NI = 27,
   DXOP_ROUND_PI = 28, DXOP_ROUND_Z = 29,
   DXOP_BFREV = 30, DXOP_COUNTBITS = 31, DXOP_FIRSTBIT_LO = 32, DXOP_FIRSTBIT_HI = 33, DXOP_FIRSTBIT_SHI = 34,
   DXOP_FMAX = 35, DXOP_FMIN = 36, DXOP_IMAX = 37, DXOP_IMIN = 38, DXOP_UMAX = 39, DXOP_UMIN = 40,
-  DXOP_FMAD = 46, DXOP_FMA = 47, DXOP_IMAD = 48, DXOP_UMAD = 49, DXOP_IBFE = 51, DXOP_UBFE = 52, DXOP_BFI = 53,
+  DXOP_FMAD = 46, DXOP_FMA = 47, DXOP_IBFE = 51, DXOP_UBFE = 52,
   DXOP_CB_LOAD_LEGACY = 59,
   DXOP_SAMPLE = 60, DXOP_SAMPLE_BIAS = 61, DXOP_SAMPLE_LEVEL = 62, DXOP_SAMPLE_GRAD = 63,
   DXOP_SAMPLE_CMP = 64, DXOP_SAMPLE_CMP_LZ = 65,
-  DXOP_TEX_LOAD = 66, DXOP_TEX_STORE = 67, DXOP_BUF_LOAD = 68, DXOP_BUF_STORE = 69,
+  DXOP_TEX_LOAD = 66, DXOP_TEX_STORE = 67,
   DXOP_GET_DIMS = 72, DXOP_TEX_GATHER = 73, DXOP_TEX_GATHER_CMP = 74,
   DXOP_ATOMIC_BINOP = 78, DXOP_ATOMIC_CMPXCHG = 79,
   DXOP_BARRIER = 80, DXOP_CALC_LOD = 81, DXOP_DISCARD = 82,
   DXOP_DERIV_COARSEX = 83, DXOP_DERIV_COARSEY = 84,
-  DXOP_DERIV_FINEX = 85, DXOP_DERIV_FINEY = 86, DXOP_COVERAGE = 91,
-  DXOP_THREAD_ID = 93, DXOP_GROUP_ID = 94, DXOP_TID_IN_GROUP = 95, DXOP_FLAT_TID_IN_GROUP = 96,
-  DXOP_WAVE_LANE_IDX = 111, DXOP_WAVE_ANY_TRUE = 113, DXOP_WAVE_ALL_TRUE = 114,
+  DXOP_COVERAGE = 91,
+  DXOP_GROUP_ID = 94, DXOP_FLAT_TID_IN_GROUP = 96,
+  DXOP_WAVE_LANE_IDX = 111, DXOP_WAVE_ANY_TRUE = 113,
   DXOP_WAVE_BALLOT = 116, DXOP_WAVE_READ_LANE = 117, DXOP_WAVE_READ_FIRST = 118,
   DXOP_WAVE_ACTIVE_OP = 119, DXOP_WAVE_ACTIVE_BIT = 120, DXOP_QUAD_READ_LANE = 122, DXOP_QUAD_OP = 123,
-  DXOP_F32_TO_F16 = 130, DXOP_F16_TO_F32 = 131, DXOP_WAVE_PREFIX_CNT = 136,
+  DXOP_F32_TO_F16 = 130, DXOP_F16_TO_F32 = 131,
   DXOP_RAW_BUF_LOAD = 139, DXOP_RAW_BUF_STORE = 140,
   DXOP_ANNOTATE_HANDLE = 216, DXOP_CREATE_HANDLE_BINDING = 217, DXOP_CREATE_HANDLE_HEAP = 218,
   DXOP_IS_HELPER_LANE = 221,
@@ -95,7 +95,7 @@ typedef struct {
   int32_t  *mres_idx;  // V2Val -> index in mres[] (-1 if none)
   uint32_t  nmres, cap_mres;
 
-  // Dynamic slot PHIs (for PHI-of-descriptors like WL 1240 inst=3431)
+  // A descriptor selected at a join can have a different slot on each incoming path.
   struct {
     DxVal    phi_val;
     DxVal    vcls_phi; // DX_VAL_NONE unless comp_cls == 3u (DX_COMP_ANY)
@@ -130,7 +130,6 @@ typedef struct {
   DxVal     flat_tid;
 
   // Carry companion map: V2Inst index of CARRY_ADD/SUB -> carry bool DxVal
-  DxVal    *inst_carry;
   uint8_t  *v_is_rodata_wb; // 1 if LOAD_WB produced a .rodata (0xc500) base
 
   // Optional .rodata & groupshared LDS state
@@ -232,12 +231,12 @@ typedef struct {
   DxVal     ps_cov_slot;
   DxVal     ps_valid_slot, ps_covered;
 
-  int       alloc_atom64;  // R86-26: dxAllocResIdxEx called from the 64-bit image atomic arm
-  int       alloc_atom32;  // R86-69: dxAllocResIdxEx called from the 32-bit image atomic arm
-  uint8_t   uav_non_atom32[DXIL_MAX_RES_HEAP]; // R86-69: 1 if DX_BIND_UAV has any non-atom32 use (e.g. image_store)
-  int       native_f16;    // R86-69B: XNATIVE_GPUC_NATIVE_F16 (default 1)
+  int       alloc_atom64;  // The current resource request comes from a 64-bit image atomic.
+  int       alloc_atom32;  // The current resource request comes from a 32-bit image atomic.
+  uint8_t   uav_non_atom32[DXIL_MAX_RES_HEAP]; // The UAV has a use other than a 32-bit atomic.
+  int       native_f16;    // Native half precision is enabled by default.
   uint8_t   exact_rcp;     // SHADER_FORM_RCP: 1/x without the flags that let Apple's compiler take its quick one
-  uint32_t  fp_fmf;        // R86-69B: XNATIVE_GPUC_DXIL_FMF (default 0x18u; UnsafeAlgebra/NoNaNs/NoInfs strictly OFF)
+  uint32_t  fp_fmf;        // Fast math allows only NoSignedZeros and AllowReciprocal (0x18).
 
   struct DxOnce_ *once;     // LEAN_ONCE: descriptors worked out once (dxil_once.h), or NULL
 
@@ -269,10 +268,9 @@ enum {
   LEAN_F64 = 2048,         // 64-bit float addition in whole numbers (dxil_f64.h); without it such a program stays on the old text
   // A group question (is anyone here, the first lane's value) hears helper pixels too. DXIL leaves them out unless told otherwise. Then a part only a helper pixel
   // needs is skipped, and its covered neighbour reads a value that was never worked out (ds_swizzle, slopes): the edges of the ground's triangles.
-  LEAN_PAIRS = 262144,        // not read here: build2.c (b2ResolveInterpF32), native interpolation for pairs behind a loop
   LEAN_HELPERS = 65536,
   LEAN_QUAD_MESH = 524288,    // LEAN_QUAD in mesh shaders: the ground's tessellation reads its neighbours 105 to 118 times; with a computed lane Apple's compiler runs out of registers there (1,296 bytes a lane in memory, 176 with this)
-  LEAN_QUAD_GROUP = 131072,   // "is anyone here" asks the four pixels of a quad, the group size of our Metal text (pixel.c), not the chip's group: the same picture, as fast (runs/wreck/q/ground-groups)
+  LEAN_QUAD_GROUP = 131072,   // Test the four pixels of a quad together as the Metal shader does.
   LEAN_DEPTH = 32768,      // pixel stage: a depth that is always min(something, the pixel's own depth) is declared as such, so hidden pixels can be thrown away before they are drawn
   LEAN_HALF = 16384,       // pixel stage: texture reads that return half numbers (d16) take this route too, instead of sending the whole shader to the Metal text
   LEAN_ONE_LANE = 1048576,    // mesh and compute stage: every thread is one console lane that asks only itself, instead of 64 threads with two (mesh) and questions to the group
@@ -282,7 +280,7 @@ enum {
   LEAN_INSIDE = 16777216,     // no check of an address in group memory that cannot leave it (dxil_range.h)
   LEAN_ROUNDS = 134217728,    // compute stage: a barrier in a loop that every wave of the group leaves at a time of its own (dxilCountRetiredWaves); without it such a program goes to the Metal text
   LEAN_OWN_PIXEL = 536870912, // pixel stage: LEAN_OWN's idea with the proof of alone2.c: a lane answers "does any lane need this" for itself wherever v2Alone proves that nobody can tell
-  LEAN_TURNS = 4096,          // PARKED, in no set of forms: compute stage, a 64-lane wave alone in its group: a yes/no or mask question of the wave meets once, not twice, and each half writes one word (dxilAskOnce)
+  LEAN_TURNS = 4096,          // A 64-lane wave can share a mask with one barrier when no other wave uses the group.
   LEAN_TABLE = 67108864,      // compute stage: a buffer format known only at run time is looked up in a constant table (each component's place and width, the kind of number) and only the wanted components are decoded or encoded
   LEAN_ONCE = 268435456,      // compute stage: a descriptor out of memory is worked out once for all reads through it (dxil_once.h)
   LEAN_STRAIGHT = 128      // a picture read that may find no picture reads the stand-in and drops the result, without a branch
@@ -293,7 +291,7 @@ enum { kShortPixelForms = LEAN_RANGE | LEAN_HANDLE | LEAN_QUAD | LEAN_BAND | LEA
 enum { kProvenForms = LEAN_RANGE | LEAN_HANDLE | LEAN_BAND | LEAN_STRAIGHT | LEAN_CLASS | LEAN_ALONE | LEAN_INSIDE | LEAN_GATHER };
 // Pixel programs with GPU_F_PROVEN: the same promise.
 enum { kProvenPixelForms = LEAN_QUAD | LEAN_OWN_PIXEL };   // and what opt2.c does for optProvenPixel
-_Static_assert(kShortPixelForms == 246710, "the forms that were compared: 197558 bit for bit (runs/research/shader-factory/bary); LEAN_HALF and LEAN_DEPTH change only 8d865fbe among the short shaders (runs/research/fire/halfsame.py)");
+_Static_assert(kShortPixelForms == 246710, "Unexpected short pixel forms");
 static _Thread_local unsigned t_dx_lean;   // for the program this thread translates now, set by gpuc2EmitDxilEx
 static unsigned dxLeanFor(const gpuProgram *p) {
   static int v = -1;
@@ -316,9 +314,7 @@ static unsigned dxLeanFor(const gpuProgram *p) {
 }
 static inline unsigned dxLean(void) { return t_dx_lean; }
 
-// Reads of a neighbour in the pixel quad (DPP, ds_swizzle; samples[0]: picture reads that find their own sharpness) whose value may never have been worked out there: something
-// it is made of stands in a block that does not lie on every way to the read. Without LEAN_HELPERS that block is skipped when only a helper pixel wants it, and the covered pixel beside
-// it reads what was in the register: broken (NaN) pixels at the edge of painted road lines, 03f39c0f440a2ce3, 27 Dec 2026. Programs with such reads belong into xn_helper_pixels.h.
+// A neighbor may read a stale register if a helper pixel skips the block that computes its value.
 unsigned gpuc2NeighbourGaps(const V2Func *fn, unsigned *samples) {
   unsigned gaps = 0;
   if (samples) *samples = 0;
@@ -528,8 +524,7 @@ static uint32_t dxAllocResIdxEx(DxEmit *e, uint16_t bp_slot, uint16_t uw, uint32
         ((bp_slot != 0xfffeu && re->bp_slot == bp_slot) ||
          (bp_slot == 0xfffeu && re->bp_slot == 0xfffeu && re->user_word == uw && re->first_byte == fbyte))) {
       idx = i;
-      // R86-26: a DX_ATOM_U64 view is RWTexture2D<uint64_t> on MSC. Any other use of the same entry would annotate
-      // the same heap slot with another element type: refuse the stage (it runs legacy) instead.
+      // Refuse a second element type for a slot already used by a 64-bit texture atomic.
       if (kind == DX_BIND_UAV && (re->atomic_u32 == DX_ATOM_U64) != (e->alloc_atom64 != 0)) {
         dxFail(e, "img atomic64 shared view (res %u bp %u)", i, (unsigned)bp_slot); return UINT32_MAX;
       }
@@ -750,10 +745,6 @@ static DxVal dxGetResHandleEx(DxEmit *e, uint16_t bp_slot, uint16_t uw, uint32_t
   return h;
 }
 
-static DxVal dxGetResHandle(DxEmit *e, uint16_t bp_slot, uint8_t kind, uint8_t dim, uint8_t comp_cls) {
-  return dxGetResHandleEx(e, bp_slot, 0xffffu, 0u, kind, dim, comp_cls);
-}
-
 static DxVal dxGetSampHandle(DxEmit *e, uint8_t kind, uint16_t bp_slot, const uint32_t w[4], uint8_t cmp) {
   uint32_t idx = UINT32_MAX;
   for (uint32_t i = 0; i < e->abi->n_samp_heap; i++) {
@@ -810,7 +801,7 @@ static DxVal dxGetUserWord(DxEmit *e, uint32_t dword_idx) {
       e->user_cb_handle = dxilCall(e->m, DX_FN_ANNOTATE_HANDLE, ah_args, 3u);
       dxilSetBlock(e->m, saved_bb);
     } else {
-      e->user_cb_handle = dxGetResHandle(e, 0xffffu, DX_BIND_USER_CB, 0u, 0u);
+      e->user_cb_handle = dxGetResHandleEx(e, 0xffffu, 0xffffu, 0u, DX_BIND_USER_CB, 0u, 0u);
     }
   }
   uint32_t saved_bb = dxilCurBlock(e->m);
@@ -861,7 +852,7 @@ static DxVal dxGroupListWord(DxEmit *e, uint32_t which) {
   DxilMod *m = e->m;
   DxVal own[3] = {dxGetGroupId(e, 0), dxGetUserWord(e, XN_GROUP_LIST_EM), dxGetUserWord(e, XN_GROUP_LIST_REC)};
   DxVal lo = dxGetUserWord(e, 104), hi = dxGetUserWord(e, 105);
-  DxVal h = dxGetResHandle(e, 0xffffu, DX_BIND_MESH_GRID, 0, 0);
+  DxVal h = dxGetResHandleEx(e, 0xffffu, 0xffffu, 0u, DX_BIND_MESH_GRID, 0, 0);
   uint32_t saved_bb = dxilCurBlock(m);
   dxilSetBlock(m, e->prologue_bb);
   DxVal zero = dxilConstI32(m, 0), on = dxilCmp(m, DX_ICMP_NE, dxilBinop(m, DX_TY_I32, DX_BIN_OR, lo, hi, 0), zero);
@@ -1158,7 +1149,7 @@ static DxVal dxApplyFloatOutMods(DxEmit *e, DxVal f, uint16_t flags) {
   return f;
 }
 
-// IEEE/GCN v_mul_legacy_f32: (a == 0 || b == 0) ? +0.0f : a * b, discharged via optMulLegacy ml (0..3)
+// Legacy multiplication returns positive zero if either operand is zero, unless the optimizer proves the check redundant.
 static DxVal dxMulLegacyF32Ex(DxEmit *e, DxVal fa, DxVal fb, unsigned ml) {
   DxVal prod = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_MUL, fa, fb, e->fp_fmf);
   if (ml == 1u || (dxLean() & LEAN_CEILING_ZERO)) return prod;
@@ -1171,9 +1162,6 @@ static DxVal dxMulLegacyF32Ex(DxEmit *e, DxVal fa, DxVal fb, unsigned ml) {
     return dxilSelect(e->m, DX_TY_FLOAT, za, fz, dxilSelect(e->m, DX_TY_FLOAT, zb, fz, prod));
   DxVal anyz = dxilBinop(e->m, DX_TY_I1, DX_BIN_OR, za, zb, 0u);
   return dxilSelect(e->m, DX_TY_FLOAT, anyz, fz, prod);
-}
-static DxVal dxMulLegacyF32(DxEmit *e, DxVal fa, DxVal fb) {
-  return dxMulLegacyF32Ex(e, fa, fb, 0u);
 }
 
 #include "dxil_class.h"
@@ -1702,7 +1690,7 @@ static DxVal dxEmitValu(DxEmit *e, const V2Inst *in) {
       const V2PkRow *pr = &v2PkRows[pk];
       unsigned sel = in->aux1 & 7u, selHi = (in->aux1 >> 3) & 7u, neg = (in->aux1 >> 6) & 7u, negHi = (in->aux1 >> 9) & 7u;
       int clamp = (in->flags & V2_F_CLAMP) != 0u;
-      if (pk <= 4u && e->native_f16) { // R86-69B: native DX_TY_HALF packed half2 (add, mul, fma, min, max)
+      if (pk <= 4u && e->native_f16) { // Use native half precision for both components.
         DxVal hlo[3], hhi[3];
         for (int k = 0; k < pr->n; k++) {
           DxVal u = dxGetVal(e, av[k]);
@@ -1955,7 +1943,7 @@ static DxVal dxEmitValu(DxEmit *e, const V2Inst *in) {
     else if (!strcmp(nm, "v_sub_f32")) fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_SUB, op[0], op[1], e->fp_fmf);
     else if (!strcmp(nm, "v_subrev_f32")) fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_SUB, op[1], op[0], e->fp_fmf);
     else if (!strcmp(nm, "v_mul_f32")) fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_MUL, op[0], op[1], e->fp_fmf);
-    else if (!strcmp(nm, "v_mul_legacy_f32")) fres = dxMulLegacyF32(e, op[0], op[1]);
+    else if (!strcmp(nm, "v_mul_legacy_f32")) fres = dxMulLegacyF32Ex(e, op[0], op[1], 0u);
     else if (!strcmp(nm, "v_fma_f32") || !strcmp(nm, "v_fmac_f32") || !strcmp(nm, "v_fmaak_f32"))
       fres = dxCallTerF32(e, DXOP_FMA, op[0], op[1], op[2]);
     else if (!strcmp(nm, "v_fmamk_f32"))
@@ -1967,7 +1955,7 @@ static DxVal dxEmitValu(DxEmit *e, const V2Inst *in) {
       fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_ADD, prod, op[mk ? 1 : 2], e->fp_fmf);
     }
     else if (!strcmp(nm, "v_mad_legacy_f32") || !strcmp(nm, "v_mac_legacy_f32"))
-      fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_ADD, dxMulLegacyF32(e, op[0], op[1]), op[2], e->fp_fmf);
+      fres = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_ADD, dxMulLegacyF32Ex(e, op[0], op[1], 0u), op[2], e->fp_fmf);
     else if (!strcmp(nm, "v_min_f32")) fres = dxCallBinF32(e, DXOP_FMIN, op[0], op[1]);
     else if (!strcmp(nm, "v_max_f32")) fres = dxCallBinF32(e, DXOP_FMAX, op[0], op[1]);
     else if (!strcmp(nm, "v_min3_f32")) fres = dxCallBinF32(e, DXOP_FMIN, dxCallBinF32(e, DXOP_FMIN, op[0], op[1]), op[2]);
@@ -2318,11 +2306,6 @@ have_band:;
   *out_h = dxilCall(e->m, DX_FN_ANNOTATE_HANDLE, ah_args, 3u);
 }
 
-static void dxGuestBandHandle(DxEmit *e, DxVal ea64, int is_write, int non_uniform,
-                              DxVal *out_h, DxVal *out_boff, DxVal *out_in_ap) {
-  dxGuestBandHandleEx(e, ea64, is_write, non_uniform, 0, out_h, out_boff, out_in_ap);
-}
-
 static void dxGuestBandResolveCached(DxEmit *e, V2Val k_lo, V2Val k_hi, V2Val k_dyn, int32_t off,
                                      int is_write, int non_uniform, uint8_t key_kind,
                                      DxVal ea_actual,
@@ -2395,7 +2378,7 @@ static void dxGuestRawLoadAt(DxEmit *e, DxVal h, DxVal boff, DxVal ea64_ro, unsi
 
 static void dxGuestRawLoad(DxEmit *e, DxVal ea64, unsigned cnt, int non_uniform, DxVal *out_parts) {
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 0, non_uniform, &h, &boff, NULL);
+  dxGuestBandHandleEx(e, ea64, 0, non_uniform, 0, &h, &boff, NULL);
   dxGuestRawLoadAt(e, h, boff, ea64, cnt, out_parts);
 }
 
@@ -2415,7 +2398,7 @@ static DxVal dxGuestSubLoadAt(DxEmit *e, DxVal h, DxVal boff, DxVal ea64_ro, int
 
 static DxVal dxGuestSubLoad(DxEmit *e, DxVal ea64, int wide, int sgn, int non_uniform) {
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 0, non_uniform, &h, &boff, NULL);
+  dxGuestBandHandleEx(e, ea64, 0, non_uniform, 0, &h, &boff, NULL);
   return dxGuestSubLoadAt(e, h, boff, ea64, wide, sgn);
 }
 
@@ -2470,7 +2453,7 @@ static void dxGuestRawStoreAt(DxEmit *e, DxVal h, DxVal boff, DxVal in_ap, const
 static void dxGuestRawStore(DxEmit *e, DxVal ea64, const DxVal *vals, unsigned cnt, int non_uniform,
                             V2Val exec_v, DxVal extra_cond, uint32_t v2_bb) {
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE, in_ap = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 1, non_uniform, &h, &boff, &in_ap);
+  dxGuestBandHandleEx(e, ea64, 1, non_uniform, 0, &h, &boff, &in_ap);
   dxGuestRawStoreAt(e, h, boff, in_ap, vals, cnt, exec_v, extra_cond, v2_bb);
 }
 
@@ -2493,7 +2476,7 @@ static void dxGuestSubStoreAt(DxEmit *e, DxVal h, DxVal boff, DxVal in_ap, DxVal
 static void dxGuestSubStore(DxEmit *e, DxVal ea64, DxVal val, int is16, int non_uniform,
                             V2Val exec_v, DxVal extra_cond, uint32_t v2_bb) {
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE, in_ap = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 1, non_uniform, &h, &boff, &in_ap);
+  dxGuestBandHandleEx(e, ea64, 1, non_uniform, 0, &h, &boff, &in_ap);
   dxGuestSubStoreAt(e, h, boff, in_ap, val, is16, exec_v, extra_cond, v2_bb);
 }
 
@@ -2551,7 +2534,7 @@ static void dxGuestRawAtomic(DxEmit *e, DxVal ea64, uint32_t dx_aop, int is_cas,
                              DxVal val0, DxVal val1, int non_uniform, V2Val exec_v, DxVal extra_cond,
                              int has_ret, V2Val dst_v, uint32_t v2_bb) {
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE, in_ap = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 1, non_uniform, &h, &boff, &in_ap);
+  dxGuestBandHandleEx(e, ea64, 1, non_uniform, 0, &h, &boff, &in_ap);
   if (is_sub) val0 = dxilBinop(e->m, DX_TY_I32, DX_BIN_SUB, dxilConstI32(e->m, 0u), val0, 0u);
   DxVal cond = in_ap;
   if (!dxExecAlways(e, exec_v, v2_bb)) cond = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, dxGetVal(e, exec_v), cond, 0u);
@@ -2686,9 +2669,7 @@ static DxVal dxSext8(DxEmit *e, DxVal u) {
   return dxilBinop(e->m, DX_TY_I32, DX_BIN_ASHR, dxilBinop(e->m, DX_TY_I32, DX_BIN_SHL, u, c24, 0u), c24, 0u);
 }
 
-// R86-24a T1-1: the packed 32-bit buffer formats (10_11_11, 11_11_10, 10_10_10_2, 2_10_10_10) and SCALED numbers,
-// decoded exactly as src/gpuc/compile/formats.metal (g_split, g_decode1, g_small; tests/unit/test_typed_fmt_dxil.c).
-// formats.metal g_ratio: x / d rounded once (the refinement dxUnpackUnorm uses for 8 and 16 bits).
+// Match the Metal decoder for packed and scaled formats, including its single rounding of the quotient.
 static DxVal dxRatioF32(DxEmit *e, DxVal x, float d) {
   DxVal r = dxilConstF32(e->m, 1.0f / d);
   DxVal q = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_MUL, x, r, 0u);
@@ -2762,8 +2743,7 @@ static DxVal dxFmtToMode(DxEmit *e, DxVal fmt) {
   return res;
 }
 
-// E_MTBUF compile-time formats: dxFmtDescribe / dxFmtLegacyMode (dxil_fmt.h). R86-24a T1-1: the former constant
-// lookup here returned mode 0 (one raw dword, y..w = 0) for every format it did not list (2_10_10_10 mesh tangents).
+// Use the format description for layouts outside the fixed set of modes.
 
 static unsigned dxTypedModeEb(unsigned mode) {
   uint32_t bit = (mode < 31u) ? (1u << mode) : 0u;
@@ -3112,10 +3092,7 @@ static void dxUnpackTypedRaw(DxEmit *e, DxVal mode, unsigned cnt, DxVal sub_idx,
   dxArmsJoin(e, &a, cnt < 4u ? cnt : 4u, parts);
 }
 
-// ---- R86-24a T1-1: dynamic V# buffer_load_format_* / buffer_store_format_* (the format and DST_SEL are V# fields) ----
-// The legacy modes above cover the formats msc_map_typed_raw_mode knows. A V# may name any GFX10 format and selector,
-// so these sites now decode exactly as formats.metal g_fetch / g_put: SCALED, the packed 32-bit layouts, no element,
-// a missing w (1 / 1.0f), DST_SEL (0, 1, X..W) and its inverse on stores.
+// Dynamic buffer accesses decode the descriptor format and channel selectors using the same rules as the Metal code.
 enum { DXFS_LEGACY, DXFS_SCALED, DXFS_SSCALED, DXFS_PACKED, DXFS_INT, DXFS_FOUR };
 static void dxFmtSetMask(unsigned kind, uint32_t m[4]) {
   m[0] = m[1] = m[2] = m[3] = 0u;
@@ -3263,7 +3240,6 @@ static void dxEmitDynFormatLoad(DxEmit *e, const DxVal w[4], const DxBufInfo *bi
   uint32_t fb = dxilAddBlock(e->m), sb = dxilAddBlock(e->m), jb = dxilAddBlock(e->m);
   dxilCondBr(e->m, fast, fb, sb);
 
-  // Legacy (unchanged arithmetic): the R86-24a fast path.
   dxilSetBlock(e->m, fb);
   DxVal raw[4] = { c0, c0, c0, c0 }, pf[4];
   unsigned nraw = (cnt == 1u) ? 1u : (cnt == 2u) ? 2u : 4u;
@@ -3415,7 +3391,7 @@ static DxVal dxEncodePackedDyn(DxEmit *e, const DxPackedSel *p, const DxVal x[4]
   return acc;
 }
 
-// R86-69: Static CB/BUF minimum-length specialization helpers (.st.classes, XNATIVE_GPUC_MIN_BUF_SIZE).
+// A proven minimum buffer size lets a specialized shader skip bounds checks.
 static uint32_t dxMinBufBytes(DxEmit *e, uint32_t ridx) {
   if (!e->vp || e->vp->specialize != VARIANT_MSC_SLOT_CLASSES) return 0u;
   if (shaderGpucR69OffMask() & V2_R69_MIN_BUF_SIZE) return 0u;
@@ -3498,7 +3474,7 @@ static void dxEmitCbLoad(DxEmit *e, const V2Inst *in) {
     if (ridx == UINT32_MAX) return;
     DxVal h = (bp_slot == 0xfffeu)
       ? dxGetResHandleEx(e, 0xfffeu, e->v_raw_uw[hval], e->v_raw_off[hval], DX_BIND_CB, 0u, 0u)
-      : dxGetResHandle(e, (uint16_t)bp_slot, DX_BIND_CB, 0u, 0u);
+      : dxGetResHandleEx(e, (uint16_t)bp_slot, 0xffffu, 0u, DX_BIND_CB, 0u, 0u);
     uint32_t min_b = dxMinBufBytes(e, ridx);
     int elide = (min_b > 0u && raw_off64 <= 0x3fffff00ull && end64 > 0ull && end64 <= (uint64_t)min_b);
     DxVal cb_bytes = elide ? DX_VAL_NONE : dxGetBufSize(e, ridx);
@@ -3529,7 +3505,7 @@ static void dxEmitCbLoad(DxEmit *e, const V2Inst *in) {
     if (ridx == UINT32_MAX) return;
     DxVal h = (bp_slot == 0xfffeu)
       ? dxGetResHandleEx(e, 0xfffeu, e->v_raw_uw[hval], e->v_raw_off[hval], DX_BIND_CB_RAW, 0u, 0u)
-      : dxGetResHandle(e, (uint16_t)bp_slot, DX_BIND_CB_RAW, 0u, 0u);
+      : dxGetResHandleEx(e, (uint16_t)bp_slot, 0xffffu, 0u, DX_BIND_CB_RAW, 0u, 0u);
     DxVal cb_bytes = dxGetBufSize(e, ridx);
     DxVal c0 = dxilConstI32(e->m, 0u);
     DxVal u = dxilConstUndef(e->m, DX_TY_I32);
@@ -3712,7 +3688,7 @@ static void dxEmitCoherentRawBufLoad(DxEmit *e, uint32_t ridx, DxVal h, DxVal of
 
 static void dxGuestCoherentLoad1(DxEmit *e, DxVal ea64, V2Val exec_v, DxVal extra_cond, V2Val dst_v, uint32_t v2_bb) {
   DxVal hw = DX_VAL_NONE, boff = DX_VAL_NONE, in_ap = DX_VAL_NONE;
-  dxGuestBandHandle(e, ea64, 1, 1, &hw, &boff, &in_ap);
+  dxGuestBandHandleEx(e, ea64, 1, 1, 0, &hw, &boff, &in_ap);
   DxVal ok = (extra_cond != DX_VAL_NONE) ? extra_cond : dxilConstI1(e->m, true);
   if (exec_v != V2_VAL_NONE && !dxExecAlways(e, exec_v, v2_bb))
     ok = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, ok, dxGetVal(e, exec_v), 0u);
@@ -3762,7 +3738,7 @@ static void dxEmitDynBufDwordOld(DxEmit *e, const DxVal w[4], DxVal vidx, DxVal 
   } else {
     uint32_t pre_bb = dxilCurBlock(e->m);
     DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE;
-    dxGuestBandHandle(e, bi.at64, 0, 1, &h, &boff, NULL);
+    dxGuestBandHandleEx(e, bi.at64, 0, 1, 0, &h, &boff, NULL);
     uint32_t lin_bb = dxilAddBlock(e->m), sw_bb = dxilAddBlock(e->m), join_bb = dxilAddBlock(e->m);
     dxilCondBr(e->m, bi.is_swiz, sw_bb, lin_bb);
     dxilSetBlock(e->m, lin_bb);
@@ -3829,7 +3805,7 @@ static void dxEmitDynBufDwordStore(DxEmit *e, const DxVal w[4], DxVal vidx, DxVa
   }
   uint32_t pre_bb = dxilCurBlock(e->m);
   DxVal h = DX_VAL_NONE, boff = DX_VAL_NONE, in_ap = DX_VAL_NONE;
-  dxGuestBandHandle(e, bi.at64, 1, 1, &h, &boff, &in_ap);
+  dxGuestBandHandleEx(e, bi.at64, 1, 1, 0, &h, &boff, &in_ap);
   DxVal fast = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND,
                          dxilBinop(e->m, DX_TY_I1, DX_BIN_XOR, bi.is_swiz, dxilConstI1(e->m, true), 0u),
                          dxilCmp(e->m, DX_ICMP_ULE, dxilConstI32(e->m, cnt * 4u), bi.room), 0u);
@@ -4766,7 +4742,7 @@ static void dxEmitTypedStoreCommon(DxEmit *e, DxVal h, const DxBufInfo *bi, DxVa
   DxVal gh = h, gboff = DX_VAL_NONE;
   if (bi) {
     DxVal in_ap = DX_VAL_NONE;
-    dxGuestBandHandle(e, bi->at64, 1, 1, &gh, &gboff, &in_ap);
+    dxGuestBandHandleEx(e, bi->at64, 1, 1, 0, &gh, &gboff, &in_ap);
     DxVal inb = dxilBinop(e->m, DX_TY_I1, DX_BIN_OR, bi->first, dxilCmp(e->m, DX_ICMP_NE, bi->room, c0), 0u);
     base_cond = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, in_ap, inb, 0u);
   } else if (num_rec != DX_VAL_NONE) {
@@ -5101,7 +5077,7 @@ static void dxEmitTableLoad(DxEmit *e, const DxVal w[4], const DxBufInfo *bi, un
 static void dxEmitTableStore(DxEmit *e, const DxVal w[4], const DxBufInfo *bi, const DxVal src[4], V2Val exec_v, uint32_t v2_bb) {
   DxVal c0 = DXK(0u), u = dxilConstUndef(e->m, DX_TY_I32), h, boff, in_ap, x[4], c[4], v[4], bits[4], pos[4], mask[4];
   DxFmtRow r = dxFmtRow(e, w[3]);
-  dxGuestBandHandle(e, bi->at64, 1, 1, &h, &boff, &in_ap);
+  dxGuestBandHandleEx(e, bi->at64, 1, 1, 0, &h, &boff, &in_ap);
   DxVal go = dxilBinop(e->m, DX_TY_I1, DX_BIN_OR, bi->first, dxilCmp(e->m, DX_ICMP_NE, bi->room, c0), 0u);
   go = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, in_ap, go, 0u), r.exists, 0u);
   if (!dxExecAlways(e, exec_v, v2_bb)) go = dxilBinop(e->m, DX_TY_I1, DX_BIN_AND, dxGetVal(e, exec_v), go, 0u);
@@ -5277,8 +5253,7 @@ static void dxEmitBufStore(DxEmit *e, const V2Inst *in, uint32_t iid, uint32_t v
       dxTbTap(typed ? GPUC2_TB_MTBUF : GPUC2_TB_DYN, typed ? instField(inst, 19, 7) : GPUC2_TB_FMT_RUNTIME, cnt, 1);
       DxBufInfo bi = dxDecodeBufDesc(e, w, vidx, voff, soff, imm_off);
       if (typed) {
-        // Legacy modes only (none of the title's MTBUF stores is SCALED or packed: R86-24a census). formats.metal
-        // writes nothing for no element; any other format fails closed instead of storing one raw dword.
+        // Skip stores with no element and reject unsupported formats.
         uint32_t tf = instField(inst, 19, 7);
         DxFmtDesc fd;
         int known = dxFmtDescribe(tf, &fd);
@@ -5964,7 +5939,7 @@ static DxVal dxGetViewHandle(DxEmit *e, V2Val view_v, uint8_t bind_kind, uint8_t
     return dxGetDynViewHandle(e, dxGetVal(e, view_v), bind_kind, dim, comp_cls, non_unif);
   }
   if (v_bp == 0xfffeu) return dxGetResHandleEx(e, 0xfffeu, e->v_raw_uw[view_v], e->v_raw_off[view_v], bind_kind, dim, comp_cls);
-  if (v_bp < 0xfffffffeu) return dxGetResHandle(e, (uint16_t)v_bp, bind_kind, dim, comp_cls);
+  if (v_bp < 0xfffffffeu) return dxGetResHandleEx(e, (uint16_t)v_bp, 0xffffu, 0u, bind_kind, dim, comp_cls);
   if (v_bp == 0xfffffffeu && e->v_phi_inst[view_v] < e->fn->ninst) {
     DxVal phi_idx = dxGetSlotPhi(e, e->v_phi_inst[view_v], bind_kind, dim, comp_cls, NULL);
     if (e->failed) return DX_VAL_NONE;
@@ -6135,11 +6110,7 @@ static void dxEmitImgOp(DxEmit *e, const V2Inst *in, uint32_t iid, uint32_t v2_b
                ((is_or && c->p->stage == GPU_PIXEL) || (is_add && c->p->stage == GPU_COMPUTE));
   int lane_min = is_umin && c->p->stage == GPU_COMPUTE && in->type == V2_T_VOID && dmask == 1u && !a16;
   if (V2_IMG_IS_ATOM64(nm, in->aux1)) {
-    // R86-26: 64-bit image atomic (R86-20b-1 V2_IMG_ATOM64: args view, addr..., lo, hi, exec) as a void
-    // dx.op.atomicBinOp.i64 on RWTexture2D<uint64_t>. MSC 4.0.4 lowers exactly this (result unused) to
-    // air.atomic_{max,min}_explicit_texture_2d.u.v4i64 (R86-20b-1 T3b); the returning form it refuses, and so does
-    // this arm (the stage then runs legacy, where 2875's glc form is refused / opt-in approximated). The static UAV is
-    // a DX_ATOM_U64 entry: exec binds it only to an RG32Uint view over RG32Uint + ShaderAtomic storage (Apple9).
+    // The converter accepts 64-bit texture atomics only when the shader discards the result.
     if (in->type != V2_T_VOID || dim != 1u || (!is_umin && strcmp(nm, "image_atomic_umax"))) {
       dxFail(e, "img atomic64 %s dim=%u ret=%u", nm, dim, in->type != V2_T_VOID ? 1u : 0u); return;
     }
@@ -6164,7 +6135,7 @@ static void dxEmitImgOp(DxEmit *e, const V2Inst *in, uint32_t iid, uint32_t v2_b
                                      : dxilConstI32(m, idx);
     DxVal ch[4] = {dxilConstI32(m, DXOP_CREATE_HANDLE_HEAP), hidx, dxilConstI1(m, false), dxilConstI1(m, false)};
     DxVal h0 = dxilCall(m, DX_FN_CREATE_HANDLE_HEAP, ch, 4u);
-    // RWTexture2D<uint64_t>: kind Texture2D | UAV, element U64 x 1 (the T3b module's exact properties).
+    // The writable texture has one unsigned 64-bit component.
     DxVal ah[3] = {dxilConstI32(m, DXOP_ANNOTATE_HANDLE), h0,
                    dxilConstResProps(m, dxResPropsKind(DX_BIND_UAV, (uint8_t)dim), DXCT_U64 | (1u << 8))};
     DxVal h = dxilCall(m, DX_FN_ANNOTATE_HANDLE, ah, 3u);
@@ -6202,10 +6173,7 @@ static void dxEmitImgOp(DxEmit *e, const V2Inst *in, uint32_t iid, uint32_t v2_b
     if (e->abi->res_heap[idx].comp_ty != 1u && e->abi->res_heap[idx].comp_ty != 3u) {
       dxFail(e, "atomic UAV class"); return;
     }
-    // A store may have already registered the same UAV as polymorphic.
-    // Request a uint handle and require a non-null atomic R32Uint view at bind.
-    // R86-69: if this UAV is used exclusively by DXOP_GET_DIMS (is_null)-guarded 32-bit image atomics,
-    // mark DX_ATOM_U32_ONLY so null slots bind textureViewID 0 cleanly without falling back.
+    // A null view is safe only when all uses are guarded 32-bit atomics.
     if (!(shaderGpucR69OffMask() & V2_R69_ATOM_U32_ONLY) && !e->uav_non_atom32[idx])
       e->abi->res_heap[idx].atomic_u32 = DX_ATOM_U32_ONLY;
     else
@@ -6825,8 +6793,7 @@ static void dxEmitImgOp(DxEmit *e, const V2Inst *in, uint32_t iid, uint32_t v2_b
         *grad[i] = dxilBinop(e->m, DX_TY_FLOAT, DX_BIN_MUL, *grad[i], scale, e->fp_fmf);
     }
 
-    // Match MSL emit2.c:1954-1960: when dynamic view row == 0 or dynamic sampler row == 0,
-    // skip the sample/gather and return 0u (prevents sample_compare/white-border on dummyTex from returning 1.0f!).
+    // Return zero for a missing dynamic view or sampler so a dummy texture cannot contribute a border value.
     int need_dyn_guard = is_dyn_view || is_dyn_samp;
     uint32_t pre_bb = dxilCurBlock(e->m), ok_bb = pre_bb, out_bb = pre_bb;
     // Without a view the handle is that of the stand-in, without a sampler that of row 0, and both always exist. Compares and
@@ -7225,7 +7192,7 @@ static void dxVertexFetch(DxEmit *e, const V2Inst *in) {
   DxVal active = dxilBinop(m, DX_TY_I1, DX_BIN_AND, exec, dxilCmp(m, DX_ICMP_NE, table, nil), 0);
   // A bounded view of the draw's two base words, direct or indirect.
   e->abi->flags |= DXIL_ABI_F_VERTEX_FETCH;
-  DxVal h = dxGetResHandle(e, 0xffffu, DX_BIND_VS_BASES, 0, 0);
+  DxVal h = dxGetResHandleEx(e, 0xffffu, 0xffffu, 0u, DX_BIND_VS_BASES, 0, 0);
   DxVal args[] = {dxilConstI32(m, DXOP_RAW_BUF_LOAD), h, z, dxilConstUndef(m, DX_TY_I32),
                   dxilConstI8(m, 3), dxilConstI32(m, 4)};
   DxVal bases = dxilCall(m, DX_FN_RAW_BUF_LOAD_I32, args, 6);
@@ -8341,8 +8308,7 @@ static uint8_t dxPickClsFromVotes(const uint32_t v[4]) {
   return 0u; // F32 default
 }
 
-// A texture of whole numbers that the shader also samples as floats cannot have one kind: its fact is dropped, so that the other facts of the shader
-// still count (until 29 Dec 2026 the whole form was refused, dxEmitImgOp "integer view used in floating sample").
+// Drop just the integer format fact when the same texture is also sampled as floats.
 static void dxDropSampledInts(DxEmit *e, const uint8_t *skip_inst, VariantProof *vp) {
   const V2Func *fn = e->fn;
   for (uint32_t i = 0; i < fn->ninst; i++) {
@@ -8535,7 +8501,7 @@ static void dxTgSync(DxilMod *m) {
 // One physical lane owns (n, n+32). Keep a shared heap, control graph
 // and multi-result pool, with independent SSA maps and builtins.
 typedef struct {
-  DxVal *vmap, *inst_carry, *v_wb_lo, *v_wb_hi, *v_view_cls;
+  DxVal *vmap, *v_wb_lo, *v_wb_hi, *v_view_cls;
   DxVal (*v_cb_vd)[4];
   int32_t *mres_idx;
   DxVal flat_tid, tid[3];
@@ -8546,7 +8512,6 @@ static void dxFlipHalf(DxEmit *e, DxHalf *h) {
   e->band_cache_n = 0;
 #define SWAP_FIELD(field) do { __typeof__(h->field) tmp = h->field; h->field = e->field; e->field = tmp; } while (0)
   SWAP_FIELD(vmap);
-  SWAP_FIELD(inst_carry);
   SWAP_FIELD(v_wb_lo);
   SWAP_FIELD(v_wb_hi);
   SWAP_FIELD(v_view_cls);
@@ -8640,20 +8605,18 @@ static int dxPairExchangeHeavy(const V2Func *fn, unsigned live) {
 static int dxPairStart(DxEmit *e, DxHalf *h) {
   uint32_t nv = e->fn->nval + 1u;
   h->vmap = malloc(nv * sizeof *h->vmap);
-  h->inst_carry = malloc((e->fn->ninst + 1u) * sizeof *h->inst_carry);
   h->v_wb_lo = malloc(nv * sizeof *h->v_wb_lo);
   h->v_wb_hi = malloc(nv * sizeof *h->v_wb_hi);
   h->v_view_cls = malloc(nv * sizeof *h->v_view_cls);
   h->v_cb_vd = malloc(nv * sizeof *h->v_cb_vd);
   h->mres_idx = malloc(nv * sizeof *h->mres_idx);
-  if (!h->vmap || !h->inst_carry || !h->v_wb_lo || !h->v_wb_hi ||
+  if (!h->vmap || !h->v_wb_lo || !h->v_wb_hi ||
       !h->v_view_cls || !h->v_cb_vd || !h->mres_idx) return 0;
   for (uint32_t i = 0; i < nv; ++i) {
     h->vmap[i] = h->v_wb_lo[i] = h->v_wb_hi[i] = h->v_view_cls[i] = DX_VAL_NONE;
     h->mres_idx[i] = -1;
     for (uint32_t j = 0; j < 4; ++j) h->v_cb_vd[i][j] = DX_VAL_NONE;
   }
-  for (uint32_t i = 0; i < e->fn->ninst; ++i) h->inst_carry[i] = DX_VAL_NONE;
   h->tid[0] = h->tid[1] = h->tid[2] = DX_VAL_NONE;
   dxilSetBlock(e->m, e->prologue_bb);
   DxVal phys = dxGetFlatTid(e);
@@ -9047,7 +9010,7 @@ static DxVal dxMeshNumber(DxEmit *e) {
   dxilSetBlock(m, multi);
   dxilCondBr(m, dxilCmp(m, DX_ICMP_NE, addr, z), ind, calc);
   dxilSetBlock(m, ind);
-  DxVal h = dxGetResHandle(e, 0xffffu, DX_BIND_MESH_GRID, 0, 0);
+  DxVal h = dxGetResHandleEx(e, 0xffffu, 0xffffu, 0u, DX_BIND_MESH_GRID, 0, 0);
   DxVal args[] = {dxilConstI32(m, DXOP_RAW_BUF_LOAD), h, z, dxilConstUndef(m, DX_TY_I32),
                   dxilConstI8(m, 3), dxilConstI32(m, 4)};
   DxVal grid = dxilCall(m, DX_FN_RAW_BUF_LOAD_I32, args, 6);
@@ -9291,8 +9254,7 @@ static void dxMeshFinish(DxEmit *e, const DxHalf *high) {
   dxilRetVoid(m);
 }
 
-// R86-61 diagnostics (XNATIVE_GPUC_OPT_DIAG=1): DXIL selects attributed to the V2 instruction (and guest opcode) whose
-// lowering requested them. Stats only.
+// Attribute each DXIL select to the instruction that requested it.
 typedef struct { const char *nm[512]; uint32_t n[512]; uint32_t cnt; uint32_t by_kind[96]; uint32_t mark; int on; } DxSelDiag;
 static void dxSelDiagNote(DxSelDiag *d, const V2Func *fn, const V2Inst *in) {
   if (!d->on) return;
@@ -9610,7 +9572,6 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
   e.inst_bp_slot= (uint32_t *)malloc((fn->ninst + 1u) * sizeof(uint32_t));
   e.inst_raw_uw = (uint16_t *)malloc((fn->ninst + 1u) * sizeof(uint16_t));
   e.inst_raw_off= (uint32_t *)calloc(fn->ninst + 1u, sizeof(uint32_t));
-  e.inst_carry  = (DxVal *)malloc((fn->ninst + 1u) * sizeof(DxVal));
   e.v_is_rodata_wb = (uint8_t *)calloc(fn->nval + 1u, 1u);
   e.slot_comp_cls = (uint8_t *)calloc(bp->nslots ? bp->nslots : 1u, 1u);
   e.slot_agree = (uint8_t *)calloc(bp->nslots ? bp->nslots : 1u, 1u);
@@ -9622,7 +9583,7 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
   e.v_view_cls  = (DxVal *)malloc((fn->nval + 1u) * sizeof(DxVal));
   e.bp_uav_buf  = (uint8_t *)calloc(bp->nslots ? bp->nslots : 1u, 1u);
   uint8_t *skip_inst = (uint8_t *)calloc(fn->ninst + 1u, 1u);
-  if (!e.blk_entry || !e.blk_exit || !e.vmap || !e.v_bp_slot || !e.v_raw_uw || !e.v_raw_off || !e.v_phi_inst || !e.v_is_csamp || !e.mres_idx || !e.inst_bp_slot || !e.inst_raw_uw || !e.inst_raw_off || !e.inst_carry || !e.v_is_rodata_wb || !e.slot_comp_cls || !e.slot_agree || !e.inst_agree || !e.inst_comp_cls || !e.v_wb_lo || !e.v_wb_hi || !e.v_cb_vd || !e.v_view_cls || !e.bp_uav_buf || !skip_inst) {
+  if (!e.blk_entry || !e.blk_exit || !e.vmap || !e.v_bp_slot || !e.v_raw_uw || !e.v_raw_off || !e.v_phi_inst || !e.v_is_csamp || !e.mres_idx || !e.inst_bp_slot || !e.inst_raw_uw || !e.inst_raw_off || !e.v_is_rodata_wb || !e.slot_comp_cls || !e.slot_agree || !e.inst_agree || !e.inst_comp_cls || !e.v_wb_lo || !e.v_wb_hi || !e.v_cb_vd || !e.v_view_cls || !e.bp_uav_buf || !skip_inst) {
     dxFail(&e, "oom tables");
     goto cleanup;
   }
@@ -9632,7 +9593,7 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
     e.v_wb_lo[i] = e.v_wb_hi[i] = e.v_view_cls[i] = DX_VAL_NONE;
     e.v_cb_vd[i][0] = e.v_cb_vd[i][1] = e.v_cb_vd[i][2] = e.v_cb_vd[i][3] = DX_VAL_NONE;
   }
-  for (uint32_t i = 0; i < fn->ninst; i++) { e.inst_bp_slot[i] = UINT32_MAX; e.inst_raw_uw[i] = 0xffffu; e.inst_carry[i] = DX_VAL_NONE; }
+  for (uint32_t i = 0; i < fn->ninst; i++) { e.inst_bp_slot[i] = UINT32_MAX; e.inst_raw_uw[i] = 0xffffu; }
 
   // 1. Map BindPlan static slots -> V2Inst & V2Val
   for (uint32_t u = 0; u < bp->nuses; u++) {
@@ -9877,7 +9838,7 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
     uint32_t n_st_v = 0u;
     int has_any_st = 0, has_dyn_st = 0, has_lds_atomic = 0;
     int saw_real_bar = 0;
-    for (uint32_t bi = 0; bi < fn->nblock; bi++) {
+    for (uint32_t bi = 0; bi < fn->nrpo; bi++) {
       const V2Block *vb = &fn->blocks[fn->rpo[bi]];
       for (uint32_t ii = 0; ii < vb->ninst; ii++) {
         uint32_t i = vb->insts[ii];
@@ -9974,7 +9935,7 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
         e.has_tex_waw_bar = 1;
       } else {
         for (uint32_t bi = 0; bi < fn->nblock; bi++) rpos[bi] = UINT32_MAX;
-        for (uint32_t p = 0; p < fn->nblock; p++) rpos[fn->rpo[p]] = p;
+        for (uint32_t p = 0; p < fn->nrpo; p++) rpos[fn->rpo[p]] = p;
         for (uint32_t bi = 0; bi < fn->nblock && !e.has_tex_waw_bar; bi++) {
           uint32_t lat_pos = rpos[bi];
           if (lat_pos == UINT32_MAX) continue;
@@ -9984,7 +9945,7 @@ int gpuc2EmitDxilEx(const V2Func *fn, const BindPlan *bp, const VariantProof *vp
             if (sblk < fn->nblock && rpos[sblk] <= lat_pos) {
               uint32_t hdr_pos = rpos[sblk];
               int loop_bar = 0, loop_st = 0;
-              for (uint32_t p = hdr_pos; p <= lat_pos && p < fn->nblock; p++) {
+              for (uint32_t p = hdr_pos; p <= lat_pos && p < fn->nrpo; p++) {
                 const V2Block *lb = &fn->blocks[fn->rpo[p]];
                 for (uint32_t k = 0; k < lb->ninst; k++) {
                   uint32_t id = lb->insts[k];
@@ -10885,7 +10846,7 @@ emit_half:
   {
     uint8_t *dxbc = NULL;
     size_t dxbc_len = 0;
-    (void)dxilLocalCse(e.m, NULL);   // R86-47b: per-block value numbering (allocation failure leaves the module as is)
+    (void)dxilLocalCse(e.m, NULL);   // Allocation failure leaves the module unchanged.
     if (is_pixel && ((p->flags & GPU_F_HALF_PAIRS) || getenv("XNATIVE_HALVES"))) {   // XNATIVE_HALVES (measurements): 1 in any pixel program, 2 also tells how many
       const int n = dxilSplitHalves(e.m); if (getenv("XNATIVE_HALVES") && atoi(getenv("XNATIVE_HALVES")) > 1) fprintf(stderr, "[HALVES] %d\n", n);
     }
@@ -10952,7 +10913,6 @@ cleanup:
   dxilModFree(e.m);
   free(high.vmap);
   free(high.mres_idx);
-  free(high.inst_carry);
   free(high.v_wb_lo);
   free(high.v_wb_hi);
   free(high.v_cb_vd);
@@ -10970,7 +10930,6 @@ cleanup:
   free(e.inst_bp_slot);
   free(e.inst_raw_uw);
   free(e.inst_raw_off);
-  free(e.inst_carry);
   free(e.v_is_rodata_wb);
   free(e.slot_comp_cls); free(e.slot_agree); free(e.inst_agree);
   free(e.inst_comp_cls);
@@ -10982,10 +10941,4 @@ cleanup:
   free(skip_inst);
   free(e.tex_fence);
   return e.failed ? GPU2_FALLBACK : GPU2_OK;
-}
-
-int gpuc2EmitDxil(const V2Func *fn, const BindPlan *bp, const VariantProof *vp,
-                  uint8_t **out_mlib, size_t *out_mlib_len,
-                  DxilAbi *abi_out, char why[160]) {
-  return gpuc2EmitDxilEx(fn, bp, vp, NULL, out_mlib, out_mlib_len, abi_out, why);
 }

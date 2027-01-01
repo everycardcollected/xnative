@@ -1,6 +1,5 @@
 // Group memory and the barrier. Out of range reads 0 and writes nothing.
 #include "gpuc.h"
-static int ldsClass(const char *rest) { return !strncmp(rest, "read", 4) ? 1 : !strncmp(rest, "write", 5) ? 2 : 4; }
 static void ordered(C *c, int kind) {
   if (c->pass != PASS_TEXT && !c->trackSync) return;
   if (!c->ldsBoth) {

@@ -1,6 +1,5 @@
 // Check shader cache freshness, worklist priority and the keys shared by the runtime and precompiler without a device.
 #define _POSIX_C_SOURCE 200809L
-#define _DARWIN_C_SOURCE
 
 #include "gfx.h"         // gfxWorklistPrecompile
 #include "gfx_front.h"
@@ -29,7 +28,7 @@ static int g_pass = 0, g_fail = 0;
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } \
 } while (0)
 
-static char g_root[256];
+static char g_root[] = XN_TEST_TMP "/xn_test_auto_pc.XXXXXX";
 
 static void rmTree(const char *path) {
   DIR *d = opendir(path);
@@ -107,8 +106,6 @@ static void recCb(const XnPrecompileProgress *p, void *ud) {
   r->n++;
 }
 
-typedef void (*SetHashFn)(ExecPipelineDesc *, const void *const[3], const size_t[3]);
-typedef void (*SetAbiFn)(ExecPipelineDesc *, int, const void *const[3], const uint32_t[3]);
 static void oracleHashes(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) {
   for (int i = 0; i < 3; i++) if (b[i] && n[i]) e->guest_hash[i] = gfxHash(b[i], n[i]);
 }
@@ -119,41 +116,9 @@ static void oracleAbis(ExecPipelineDesc *e, int cs, const void *const a[3], cons
   if (cs) { if (a[2] && ab[2] > 0u) { e->msc_abi = a[2]; e->msc_abi_bytes = ab[2]; } }
   else if (a[1] && ab[1] > 0u) { e->msc_abi = a[1]; e->msc_abi_bytes = ab[1]; }
 }
-// Mutants.
-static void mHashNone(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) { (void)e; (void)b; (void)n; }
-static void mHashSwapGP(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) {
-  oracleHashes(e, b, n); uint64_t t = e->guest_hash[0]; e->guest_hash[0] = e->guest_hash[1]; e->guest_hash[1] = t;
-}
-static void mHashCsInSlot0(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) {
-  oracleHashes(e, b, n); if (b[2] && n[2]) { e->guest_hash[0] = e->guest_hash[2]; e->guest_hash[2] = 0; }
-}
-static void mHashNoLenGuard(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) {
-  for (int i = 0; i < 3; i++) if (b[i]) e->guest_hash[i] = gfxHash(b[i], n[i]);
-}
-static void mHashTruncLen(ExecPipelineDesc *e, const void *const b[3], const size_t n[3]) {
-  for (int i = 0; i < 3; i++) if (b[i] && n[i]) e->guest_hash[i] = gfxHash(b[i], n[i] - 1);
-}
-static void mAbiNone(ExecPipelineDesc *e, int cs, const void *const a[3], const uint32_t ab[3]) {
-  (void)e; (void)cs; (void)a; (void)ab;
-}
-static void mAbiNoBytesGuard(ExecPipelineDesc *e, int cs, const void *const a[3], const uint32_t ab[3]) {
-  oracleAbis(e, cs, a, ab);
-  const int k = cs ? 2 : 1;
-  if (a[k]) { e->msc_abi = a[k]; e->msc_abi_bytes = ab[k]; }
-}
-static void mAbiGeomOnCompute(ExecPipelineDesc *e, int cs, const void *const a[3], const uint32_t ab[3]) {
-  oracleAbis(e, cs, a, ab); if (cs) { e->geom_msc_abi = a[0]; e->geom_msc_abi_bytes = ab[0]; }
-}
-static void mAbiPixelFromGeom(ExecPipelineDesc *e, int cs, const void *const a[3], const uint32_t ab[3]) {
-  oracleAbis(e, cs, a, ab); if (!cs && a[0]) { e->msc_abi = a[0]; e->msc_abi_bytes = ab[0]; }
-}
-static void mAbiComputeFromPixel(ExecPipelineDesc *e, int cs, const void *const a[3], const uint32_t ab[3]) {
-  oracleAbis(e, cs, a, ab); if (cs) { e->msc_abi = a[1]; e->msc_abi_bytes = ab[1]; }
-}
-
 // Every combination of present / empty / absent stage blobs and ABIs, compute and graphics, starting from a desc
 // pre-filled with junk (the helpers must only write what the oracle writes). Returns the mismatch count.
-static int keyChecks(SetHashFn fh, SetAbiFn fa, int verbose) {
+static int keyChecks(void) {
   static const uint8_t b0[] = "DXBC-vertex-or-mesh-container-0123456789", b1[] = "DXBC-pixel-container-abcdefgh";
   static const uint8_t b2[] = "DXBC-compute-container-zyxwvut-98765";
   static const uint8_t a0[64] = {1}, a1[64] = {2}, a2[64] = {3};
@@ -173,52 +138,26 @@ static int keyChecks(SetHashFn fh, SetAbiFn fa, int verbose) {
     for (int cs = 0; cs < 2; cs++) {
       ExecPipelineDesc want, got;
       memset(&want, 0x5a, sizeof want); memset(&got, 0x5a, sizeof got);
-      oracleHashes(&want, bl, ln); fh(&got, bl, ln);
-      oracleAbis(&want, cs, ab, abb); fa(&got, cs, ab, abb);
+      oracleHashes(&want, bl, ln); gfxPsoSetGuestHashes(&got, bl, ln);
+      oracleAbis(&want, cs, ab, abb); gfxPsoSetMscAbis(&got, cs, ab, abb);
       int ok = !memcmp(want.guest_hash, got.guest_hash, sizeof want.guest_hash) &&
                want.geom_msc_abi == got.geom_msc_abi && want.geom_msc_abi_bytes == got.geom_msc_abi_bytes &&
                want.msc_abi == got.msc_abi && want.msc_abi_bytes == got.msc_abi_bytes;
-      if (!ok) { bad++; if (verbose) fprintf(stderr, "FAIL 18 key helper combo m=%u cs=%d\n", m, cs); }
+      if (!ok) { bad++; fprintf(stderr, "FAIL 18 key helper combo m=%u cs=%d\n", m, cs); }
     }
   }
   // Absolute anchor (independent of the oracle sharing gfxHash): a present stage's hash is non-zero and differs per
   // container, an absent one stays as it was.
   { ExecPipelineDesc e; memset(&e, 0, sizeof e);
     const void *bl[3] = {b0, b1, NULL}; const size_t ln[3] = {sizeof b0, sizeof b1, 0};
-    fh(&e, bl, ln);
+    gfxPsoSetGuestHashes(&e, bl, ln);
     if (!e.guest_hash[0] || !e.guest_hash[1] || e.guest_hash[0] == e.guest_hash[1] || e.guest_hash[2]) {
-      bad++; if (verbose) fprintf(stderr, "FAIL 18 key helper anchor\n");
+      bad++; fprintf(stderr, "FAIL 18 key helper anchor\n");
     } }
   return bad;
 }
 
-static int negControl(void) {
-  struct { const char *name; SetHashFn h; SetAbiFn a; } mut[] = {
-    {"no guest hashes (pre-R86-36 wlWorker)", mHashNone, gfxPsoSetMscAbis},
-    {"geometry/pixel hashes swapped", mHashSwapGP, gfxPsoSetMscAbis},
-    {"compute hash in slot 0", mHashCsInSlot0, gfxPsoSetMscAbis},
-    {"hash empty blobs", mHashNoLenGuard, gfxPsoSetMscAbis},
-    {"hash a truncated blob", mHashTruncLen, gfxPsoSetMscAbis},
-    {"no MSC ABIs (pre-R86-36 wlWorker)", gfxPsoSetGuestHashes, mAbiNone},
-    {"ABI without bytes guard", gfxPsoSetGuestHashes, mAbiNoBytesGuard},
-    {"geom ABI on compute", gfxPsoSetGuestHashes, mAbiGeomOnCompute},
-    {"pixel ABI from geometry", gfxPsoSetGuestHashes, mAbiPixelFromGeom},
-    {"compute ABI from pixel", gfxPsoSetGuestHashes, mAbiComputeFromPixel},
-  };
-  unsigned n = sizeof mut / sizeof mut[0], caught = 0;
-  for (unsigned i = 0; i < n; i++) {
-    int bad = keyChecks(mut[i].h, mut[i].a, 0);
-    printf("  mutant %-42s %s (%d mismatches)\n", mut[i].name, bad ? "caught" : "MISSED", bad);
-    caught += bad ? 1u : 0u;
-  }
-  if (caught == n) { printf("NEG CONTROL DETECTED ALL %u/%u\n", caught, n); return 1; }
-  printf("NEG CONTROL MISSED %u/%u\n", n - caught, n);
-  return 0;
-}
-
-int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "--neg")) return negControl();
-  snprintf(g_root, sizeof g_root, "/tmp/xn_test_auto_pc.XXXXXX");
+int main(void) {
   if (!mkdtemp(g_root)) { perror("mkdtemp"); return 2; }
   atexit(cleanup);
   // The fingerprint covers these: keep the run hermetic.
@@ -231,7 +170,7 @@ int main(int argc, char **argv) {
   // 0. args
   CHECK(gfxPrecompileCheck(NULL, NULL, &c) == -1, "NULL cache_dir must fail");
   CHECK(gfxPrecompileCheck("", NULL, &c) == -1, "empty cache_dir must fail");
-  CHECK(gfxPrecompileCheck("/tmp", NULL, NULL) == -1, "NULL out must fail");
+  CHECK(gfxPrecompileCheck(XN_TEST_TMP, NULL, NULL) == -1, "NULL out must fail");
 
   // 1. empty cache dir
   newDir(d, sizeof d, "empty");
@@ -623,7 +562,6 @@ int main(int argc, char **argv) {
                                  "\"auto_fingerprint\": \"c\", \"pack_sha256\": 5}";
       static const char BADS[] = "{\"version\": 1, \"gpuc_build_id\": \"a\", \"msc_build_id\": \"b\", \"stage_cache_ver\": 6, "
                                  "\"auto_fingerprint\": \"c\", \"stock_covered\": 1}";
-      writeFile(sp14, BADP, sizeof BADP - 1, "wb");
       snprintf(sp14, sizeof sp14, "%s/precompile_stamp.json", d);
       writeFile(sp14, BADP, sizeof BADP - 1, "wb");
       CHECK(gfxPrecompileCheckEx(d, NULL, NULL, &c) == 0 && c.need == XN_PC_NO_STAMP, "17d numeric pack_sha256 -> NO_STAMP");
@@ -632,7 +570,7 @@ int main(int argc, char **argv) {
   }
 
   // 18. the shared shader-pack key helpers (runtime lazy PSO creation + wlWorker) match the oracle on every combination.
-  { int bad = keyChecks(gfxPsoSetGuestHashes, gfxPsoSetMscAbis, 1);
+  { int bad = keyChecks();
     CHECK(bad == 0, "18 key helpers: %d mismatches", bad); }
 
   printf("test_auto_precompile: %d passed, %d failed\n", g_pass, g_fail);

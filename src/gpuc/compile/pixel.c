@@ -81,10 +81,10 @@ static int interp(C *c) {
     }
     int p2 = !strcmp(n, "v_interp_p2_f32"), mode = baryOf(c, src, p2);
     vop(c, dst);
-    if (c->pass == PASS_REGS) { execMask(c); return 1; }
+    if (c->pass == PASS_REGS) { rdM(c, R_EXEC); return 1; }
     if (a >= c->p->nattr || c->p->attr[a].flat) refuse(c, "bad interpolated attribute %u", a);
     if (!p2 && mode >= 0 && nativePair(c, dst, a, chan, mode)) {
-      execMask(c);
+      rdM(c, R_EXEC);
       c->written[dst >> 6] |= 1ull << (dst & 63);
       c->bary[dst] = 0;
       c->p1[dst] = key(a, chan, mode, 0);
@@ -109,9 +109,9 @@ static int interp(C *c) {
   int mode = baryOf(c, v - 256, p2);
   vop(c, dst);
   if (p2) vop(c, v2 - 256);
-  if (c->pass == PASS_REGS) { execMask(c); return 1; }
+  if (c->pass == PASS_REGS) { rdM(c, R_EXEC); return 1; }
   if (mode < 0) refuse(c, "barycentrics that are not the rasterizer's");
-  if (p1) { execMask(c); c->written[dst >> 6] |= 1ull << (dst & 63); c->p1[dst] = key(a, chan, mode, (int)half); return 1; }
+  if (p1) { rdM(c, R_EXEC); c->written[dst >> 6] |= 1ull << (dst & 63); c->p1[dst] = key(a, chan, mode, (int)half); return 1; }
   if (v2 < 256 || c->p1[v2 - 256] != key(a, chan, mode, (int)half)) refuse(c, "without its first half");
   int round = c->mode & 12;
   if (!modeKnown(c, 12) || (round && round != 12)) refuse(c, "f16 rounding mode");
@@ -121,8 +121,6 @@ static int interp(C *c) {
   else emitLane(c, "%s = (%s & 0xffff0000u) | uint(as_type<ushort>(%s));", vop(c, dst), vop(c, dst), hx);
   return 1;
 }
-static int isUint(const C *c, unsigned k) { return c->p->export_format[k] == 7 || ((c->uintTargets >> k) & 1u); }
-static int isSint(const C *c, unsigned k) { return c->p->export_format[k] == 8 || ((c->sintTargets >> k) & 1u); }
 static int export_(C *c) {
   if (c->now->i.row->enc != E_EXP) return 0;
   unsigned en = F_(0, 4), t = F_(4, 6), compr = F_(10, 1), vm = F_(12, 1), r[4];
@@ -140,15 +138,15 @@ static int export_(C *c) {
       for (unsigned k = 0; k < 4; k++) if (en >> k & 1) x[k] = vop(c, r[k]);
     }
     if (!compr && en == 0xfu) {
-      emitLane(c, isUint(c, t) ? "o%u_ = uint4(%s, %s, %s, %s);"
-                : isSint(c, t) ? "o%u_ = as_type<int4>(uint4(%s, %s, %s, %s));"
+      emitLane(c, isUintTarget(c, t) ? "o%u_ = uint4(%s, %s, %s, %s);"
+                : isSintTarget(c, t) ? "o%u_ = as_type<int4>(uint4(%s, %s, %s, %s));"
                                : "o%u_ = as_type<float4>(uint4(%s, %s, %s, %s));",
                t, x[0], x[1], x[2], x[3]);
     } else {
       for (unsigned k = 0; k < 4; k++)
         if (x[k]) emitLane(c, "o%u_.%c = %s;", t, "xyzw"[k], f == 4 ? tmp(c, "float(as_type<half>(ushort(%s)))", x[k]) : f == 5 ? tmp(c, "float(%s) / 65535.0f", x[k]) : f == 6 ? tmp(c, "max(float(as_type<short>(ushort(%s))) / 32767.0f, -1.0f)", x[k])
           : f == 7 ? x[k] : f == 8 ? tmp(c, "int(as_type<short>(ushort(%s)))", x[k])
-          : isUint(c, t) ? x[k] : isSint(c, t) ? tmp(c, "as_type<int>(%s)", x[k]) : tmp(c, "as_type<float>(%s)", x[k]));
+          : isUintTarget(c, t) ? x[k] : isSintTarget(c, t) ? tmp(c, "as_type<int>(%s)", x[k]) : tmp(c, "as_type<float>(%s)", x[k]));
     }
   } else if (t == 8) {
     if (compr) refuse(c, "halves to the depth target");
@@ -158,7 +156,7 @@ static int export_(C *c) {
     if (en & 4) c->coverageOut = 1, emitLane(c, "coverage_ = %s;", vop(c, r[2]));
   } else if (t != 9) refuse(c, "target %u", t);
   if (vm) {
-    const char *e = execMask(c);
+    const char *e = rdM(c, R_EXEC);
     if (c->pass == PASS_TEXT && !c->full[R_EXEC]) c->kills = 1;
     emit(c, "valid_ = %s;", e);
   }
@@ -275,7 +273,7 @@ void pixelPrologue(C *c, Text *t) {
   int dsb = c->dualSourceBlend && ((c->exported & 3u) == 3u);
   uint32_t exp_mask = c->exported;
   for (unsigned k = 0; k < 8; k++) if (exp_mask >> k & 1) {
-    const char *ty = isUint(c, k) ? "uint4" : isSint(c, k) ? "int4" : "float4";
+    const char *ty = isUintTarget(c, k) ? "uint4" : isSintTarget(c, k) ? "int4" : "float4";
     if (dsb && k <= 1) textAdd(t, "%s o%u_ [[color(0), index(%u)]];\n", ty, k, k);
     else textAdd(t, "%s o%u_ [[color(%u)]];\n", ty, k, k);
   }
@@ -317,7 +315,7 @@ void pixelPrologue(C *c, Text *t) {
           textAdd(t, "in_.a%u%s = in_raw_.a%u%s;\n", a, h == 0 ? "" : h == 1 ? "l" : "h", a, h == 0 ? "" : h == 1 ? "l" : "h");
       }
   }
-  for (unsigned k = 0; k < 8; k++) if (exp_mask >> k & 1) textAdd(t, "%s o%u_ = 0;\n", isUint(c, k) ? "uint4" : isSint(c, k) ? "int4" : "float4", k);
+  for (unsigned k = 0; k < 8; k++) if (exp_mask >> k & 1) textAdd(t, "%s o%u_ = 0;\n", isUintTarget(c, k) ? "uint4" : isSintTarget(c, k) ? "int4" : "float4", k);
   if (c->depthOut) textAdd(t, "float depth_ = 0.0f;\n");
   if (c->stencilOut) textAdd(t, "uint stencil_ = 0u;\n");
   if (c->coverageOut) textAdd(t, "uint coverage_ = ~0u;\n");

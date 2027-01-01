@@ -47,27 +47,32 @@ OsErr osTlsParse(const OsImage *m, OsTlsInfo *t, OsDiag *d) {
   return osOkay(d);
 }
 OsErr osTlsAssign(OsSpace *s, OsDiag *d) {
+  OsErr e = osTlsAssignSlots(s, VECTOR, d);
+  return e ? e : osOkay(d);
+}
+OsErr osTlsAssignSlots(OsSpace *s, uint32_t limit, OsDiag *d) {
   for (uint32_t i = 0; i < s->nmodules; i++) {
     OsModule *m = s->module[i]; OsErr e;
-    if (!m->tls.present || m->tls_assigned) continue;
-    if (s->ntls == VECTOR) return osFail(d, OS_E_TLS_LIMIT, 0, s->ntls, "more than %d modules with TLS", VECTOR);
+    if (!m || !m->tls.present || m->tls_assigned) continue;
+    if (s->ntls >= limit) return osFail(d, OS_E_TLS_LIMIT, 0, s->ntls, "more than %u modules with TLS", limit);
     uint32_t index = s->ntls;
     if ((e = osGuestWrite(&s->mem, m->base + m->tls.index_rva, &index, 4, d))) return e;
     m->tls_index = index; m->tls_assigned = 1; s->ntls++;
   }
-  return osOkay(d);
+  return OS_OK;
 }
-static OsErr region(OsSpace *s, uint64_t bytes, uint64_t *at, OsDiag *d) {
+OsErr osTlsRegion(OsSpace *s, uint64_t bytes, uint64_t *at, int late, OsDiag *d) {
   const OsMemOps *o = &s->mem; OsErr e; int me = o->reserve(o->ctx, 0, bytes, OS_MEM_PAGE, OS_MEM_LO, OS_MEM_HI, at);
   if (me) return osFail(d, OS_E_PLACEMENT, 0, (uint64_t)me, "no room for 0x%llx bytes: reserve error %d", LL(bytes), me);
   if ((me = o->commit(o->ctx, *at, bytes, OS_R | OS_W))) e = osFail(d, OS_E_MEM, *at, (uint64_t)me, "commit at 0x%llx: error %d", LL(*at), me);
+  else if (late) e = osGuestWriteSpan(o, *at, NULL, bytes, d);
   else e = osGuestWrite(o, *at, NULL, bytes, d);
   if (e && o->release(o->ctx, *at, bytes)) return osFail(d, OS_E_MEM, *at, 0, "reservation 0x%llx could not be released after a failure", LL(*at));
   return e;
 }
 OsErr osProcessInit(OsSpace *s, const OsModule *title, OsDiag *d) {
   if (s->peb || !title) return osFail(d, OS_E_ARG, s->peb, 0, "osProcessInit: already done, or no title");
-  uint64_t at; OsErr e = region(s, OS_MEM_PAGE, &at, d);
+  uint64_t at; OsErr e = osTlsRegion(s, OS_MEM_PAGE, &at, 0, d);
   if (e) return e;
   if ((e = osGuestWrite(&s->mem, at + OS_PEB_IMAGE_BASE, &title->base, 8, d)) == OS_OK) { s->peb = at; return osOkay(d); }
   s->mem.release(s->mem.ctx, at, OS_MEM_PAGE);
@@ -92,7 +97,7 @@ OsErr osThreadCreate(OsSpace *s, const OsThreadParams *p, OsThread *t, OsDiag *d
     if (x->align > MAX_ALIGN) return osFail(d, OS_E_TLS_ALIGN, x->align, 0, "TLS alignment %u", x->align);
   }
   t->reserved_bytes = up(n, OS_MEM_PAGE);
-  if ((e = region(s, t->reserved_bytes, &t->reservation, d))) return e;
+  if ((e = osTlsRegion(s, t->reserved_bytes, &t->reservation, 0, d))) return e;
   uint64_t teb = t->teb = t->reservation; t->tls_vector = teb + OS_TEB_BYTES;
   uint8_t head[0x70] = {0};
   memcpy(head + OS_TEB_STACK_BASE, &p->stack_base, 8); memcpy(head + OS_TEB_STACK_LIMIT, &p->stack_limit, 8);
