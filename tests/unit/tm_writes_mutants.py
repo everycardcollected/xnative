@@ -38,6 +38,14 @@ M = [  # name, file, text, what it becomes
     ("run_not_cut", T, "      if (behind) break;\n", "      (void)behind;\n"),
 ]
 
+# A step that another one covers: without it alone nothing is lost. So the other one is taken out in both runs, and the named case has to be
+# right with the step and wrong without it.
+# name: (file, text, what it becomes, case)
+COVERED = {
+    # The upload directly behind a write that waits at a fence (raw_uploads) covers the one in front of an export for a raw read.
+    "not_before_a_raw_read": (T, "(!held && !drawn_behind(b, j, end, k))", "!drawn_behind(b, j, end, k)", "raw_ran_before_export"),
+}
+
 def main():
     work, seeds = Path(sys.argv[1]).resolve(), int(sys.argv[2]) if len(sys.argv) > 2 else 400
     only = sys.argv[3] if len(sys.argv) > 3 else None
@@ -46,6 +54,9 @@ def main():
     tree.mkdir(parents=True)
     for d in ("src", "include", "tests"): shutil.copytree(ROOT / d, tree / d, symlinks=True)
     shutil.copy2(ROOT / "Makefile", tree)
+    def one(case):
+        r = subprocess.run([str(tree / "build/test_tm_writes"), "--case", case], capture_output=True, text=True)
+        return [l for l in r.stdout.splitlines() if l.startswith(case + ":")][-1][len(case) + 2:]
     build = lambda: subprocess.run(["make", "-C", str(tree), "-j4", "build/test_tm_writes"], capture_output=True, text=True)
     def run():
         r = subprocess.run([str(tree / "build/test_tm_writes")] + (["1", str(seeds)] if seeds != 400 else []), capture_output=True, text=True)
@@ -61,6 +72,20 @@ def main():
         f = tree / file
         text = f.read_text()
         if text.count(old) != 1: print(f"{name}: its text is there {text.count(old)} times"); bad += 1; continue
+        if name in COVERED:
+            file2, old2, new2, case = COVERED[name]
+            f2 = tree / file2
+            text2 = f2.read_text()
+            if text2.count(old2) != 1: print(f"{name}: the text of the step that covers it is there {text2.count(old2)} times"); bad += 1; continue
+            f2.write_text(text2.replace(old2, new2))
+            alone = one(case) if not build().returncode else "does not compile"
+            f.write_text(text.replace(old, new))
+            both = one(case) if not build().returncode else "does not compile"
+            good = alone == "no fault" and both.startswith(("LOST", "OLDER"))
+            print(f"{name}: " + (f"found: {case}, {both}" if good else f"NOT FOUND, {case}: with the step {alone}, without it {both}"), flush=True)
+            bad += not good
+            f.write_text(text); f2.write_text(text2)
+            continue
         f.write_text(text.replace(old, new))
         b = build()
         if b.returncode: print(f"{name}: does not compile\n{b.stderr[-1500:]}"); bad += 1

@@ -18,6 +18,8 @@ static int g_pass, g_fail;
 #define CHECKF(cond, ...) CHECK(cond, ([NSString stringWithFormat:__VA_ARGS__]))
 static NSString *g_tmp, *g_game, *g_save;
 static NSString *at(NSString *rel) { return [g_tmp stringByAppendingPathComponent:rel]; }
+// A folder from the settings or --set as the launcher passes it on: in Foundation's short form, so /private/tmp/x is /tmp/x. The shell and realpath go the other way: fixtures keep the full path.
+static NSString *told(NSString *path) { return path.stringByStandardizingPath; }
 static void put(NSString *path, NSString *text) {
   [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
   [text writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
@@ -48,7 +50,7 @@ static void testDefaults(void) {
   NSArray *want = @[@"/x/build/xnative_run", @"--perf-mode", @"balanced", @"--display-res", @"1920x1080", @"--fsr4", @"--frame-gen",
                     @"--cache", xlDefaultCacheDir(), @"--hw-rt", @"only",
                     @"--detach-residency", @"--async-pso", @"--live-pso-budget", @"--audio", @"--hud", @"compact", @"--window",
-                    [g_game stringByAppendingPathComponent:@"game_scarlett_master.exe"]];
+                    [told(g_game) stringByAppendingPathComponent:@"game_scarlett_master.exe"]];
   CHECK(p.ok && [p.launch.argv isEqual:want], ([NSString stringWithFormat:@"play argv: %@ %@", p.error, p.launch.argv]));
   CHECK([p.launch.env isEqual:@{@"XNATIVE_CONSOLE_MODE": @"seriesx"}], @"play env");
   XlPlan h = plan(XL_PROFILE_PLAY, @[@[@"hdr", @"on"]], nil, nil, nil), hb = plan(XL_PROFILE_BENCH, @[@[@"hdr", @"on"]], nil, nil, nil);
@@ -231,7 +233,7 @@ static void testRealRuns(void) {
   CHECK(([r.got containsString:[NSString stringWithFormat:@"pid %d\n", r.pid]]), @"the game keeps the caller's PID");
   CHECK([r.got containsString:@"fd open"], @"an inherited lock file stays open");
   CHECK(([r.got containsString:[NSString stringWithFormat:@"arg --frames-tsv\narg %@\n", at(@"f r.tsv")]] && [r.got containsString:@"arg --headless\n"] &&
-        [r.got containsString:[NSString stringWithFormat:@"arg --save-dir\narg %@\n", g_save]] && ![r.got containsString:@"--window"]), r.got);
+        [r.got containsString:[NSString stringWithFormat:@"arg --save-dir\narg %@\n", told(g_save)]] && ![r.got containsString:@"--window"]), r.got);
   CHECK(([r.got containsString:[NSString stringWithFormat:@"env XNATIVE_STOP_FILE=%@\n", at(@"stop")]] && [r.got containsString:@"env XNATIVE_CONTROL="] &&
         [r.got containsString:@"env XNATIVE_STREAM_GOVERNOR=0\n"]), r.got);
   CHECK([r.err containsString:@"argv: "] && [r.err containsString:@"bench differs from play only in:"] && !r.out.length, @"the full settings are printed on stderr");
@@ -368,7 +370,7 @@ static void testVersionFile(void) {
   CHECK(refused(xlPlan(rq, @"/x/build/xnative_run", @{}), @"needs a shader cache of its own"), @"a benchmark in the person's cache");
   rq.sets = @[@[@"game", g_game], @[@"cache_dir", in(@"caches/bench-99")]];
   p = xlPlan(rq, @"/x/build/xnative_run", @{});
-  CHECK((p.ok && [after(p, @"--cache") isEqual:in(@"caches/bench-99")]), p.error);
+  CHECK((p.ok && [after(p, @"--cache") isEqual:told(in(@"caches/bench-99"))]), p.error);
   for (NSString *line in @[@"", @"pack = \n", @"shader_pack = none\n", @"shader_pack = missing\n"]) {
     f = readText99([kHead stringByReplacingOccurrencesOfString:@"pack = none\n" withString:line], nil);
     CHECK(!f.error && [f.cache isEqual:in(@"caches/play-99")], f.error);

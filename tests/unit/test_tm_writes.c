@@ -1011,6 +1011,8 @@ static void raw_and_raw_read(void) { drawn(); submit_two((Cmd)RAW(17), (Cmd)READ
 // The surface is drawn whole behind the write, in the same list and in the next one of the submit: the draw keeps all.
 static void raw_then_draw_in_list(void) { drawn(); one_list(0, (Cmd[]){RAW(17), ROWS(0, SROWS)}, 2); cpu(16, 1, 0, 0); }
 static void raw_then_draw_in_submit(void) { drawn(); submit_two((Cmd)RAW(17), (Cmd)ROWS(0, SROWS)); cpu(16, 1, 0, 0); }
+// The write is uploaded by the sync of the submit that draws over it. The read in the next list must not upload it again.
+static void raw_then_draw_then_read(void) { drawn(); one_list(0, (Cmd[]){RAW(17)}, 1); submit_two((Cmd)ROWS(1, 1), (Cmd)READ(16)); settle(); cpu(17, 1, 0, 0); }
 // A write behind a wait runs after the reader's sync and before the export for it.
 static void now_it_runs(void) { W->synced = NULL; let_all_go(); settle(); }
 static void raw_ran_before_export(void) { drawn(); hold(1); one_list(1, (Cmd[]){RAW(17)}, 1); W->synced = now_it_runs; one_list(0, (Cmd[]){READ(16)}, 1); }
@@ -1034,6 +1036,19 @@ static void copy_held_then_view(void) {   // the write is a copy into a texture 
   uint32_t x = 0, y = 0;
   while (tm_at[y * 256 + x] != 17 * 1024) if (++x == 256) x = 0, y++;
   drawn(); cpu(16, 4, 0, 0); hold(0); one_list(0, (Cmd[]){{.kind = K_COPY, .x = x, .y = y, .w = 32, .h = 32}}, 1); one_list(1, (Cmd[]){RAW(120)}, 1); settle(); let_all_go(); settle(); add_surface(1, 0);
+}
+// Behind the fence a draw and a raw read follow the write, all before anybody hears that the write has run. The export for the read
+// takes the whole part: the surface needs the written bytes directly behind the write. In the first one the CPU stores to other bytes
+// of the part between the submit's sync and its lists, so that the surface is out of date just then.
+static void store_18(void) { W->synced = NULL; store_now(18); }
+static void raw_held_then_read(void) {
+  drawn(); cpu(16, 4, 0, 0); hold(0); W->synced = store_18;
+  one_list(0, (Cmd[]){RAW(17)}, 1); one_list(0, (Cmd[]){ROWS(0, 1)}, 1); one_list(0, (Cmd[]){READ(16)}, 1); settle(); let_all_go(); settle(); cpu(17, 1, 0, 0);
+}
+static void copy_held_then_read(void) {
+  uint32_t a = 0;
+  while (tm_at[a] != 17 * 1024) a++;
+  drawn(); cpu(16, 4, 0, 0); hold(0); one_list(0, (Cmd[]){{.kind = K_COPY, .x = a % 256, .y = a / 256, .w = 1, .h = 1}}, 1); one_list(0, (Cmd[]){ROWS(0, 1)}, 1); one_list(0, (Cmd[]){READ(16)}, 1); settle(); let_all_go(); settle(); cpu(17, 1, 0, 0);
 }
 // The same in one submit: the old engine hears of the write only when all lists of the submit are queued.
 static void raw_and_draw(void) {
@@ -1211,7 +1226,7 @@ static const struct { const char *name; void (*run)(void); uint32_t fault; int t
   {"raw_and_raw_read", raw_and_raw_read, 0, 0}, {"raw_then_draw_in_list", raw_then_draw_in_list, 0, 0}, {"raw_then_draw_in_submit", raw_then_draw_in_submit, 0, 0}, {"raw_ran_before_export", raw_ran_before_export, 0, 0}, {"raw_ran_before_draw", raw_ran_before_draw, 0, 0},
   {"export_then_cpu", export_then_cpu, HELD_EXPORT, 1}, {"export_then_raw", export_then_raw, HELD_EXPORT, 1}, {"export_in_front", export_in_front, 0, 1},
   {"draw_then_cpu", draw_then_cpu, HELD_DRAW, 1}, {"draw_then_view", draw_then_view, HELD_DRAW, 1}, {"draw_then_raw_read", draw_then_raw_read, HELD_DRAW, 1}, {"raw_held_then_draw", raw_held_then_draw, 0, 1},
-  {"raw_held_then_view", raw_held_then_view, 0, 1}, {"copy_held_then_view", copy_held_then_view, 0, 0}, {"raw_and_draw", raw_and_draw, 0, 1}, {"stale_draw_raw", stale_draw_raw, STALE_DRAW, 1},
+  {"raw_held_then_view", raw_held_then_view, 0, 1}, {"copy_held_then_view", copy_held_then_view, 0, 0}, {"raw_then_draw_then_read", raw_then_draw_then_read, 0, 1}, {"raw_held_then_read", raw_held_then_read, 0, 1}, {"copy_held_then_read", copy_held_then_read, 0, 0}, {"raw_and_draw", raw_and_draw, 0, 1}, {"stale_draw_raw", stale_draw_raw, STALE_DRAW, 1},
   {"removed_then_raw", removed_then_raw, 0, 1}, {"removed_then_edit", removed_then_edit, REMOVED_THEN_EDIT, 1},
   {"draw_behind_edit", draw_behind_edit, WRITE_BEHIND_EDIT, 1}, {"raw_behind_edit", raw_behind_edit, 0, 1}, {"copy_behind_edit", copy_behind_edit, 0, 0}, {"alias_then_view", alias_then_view, 0, 1}, {"alias_then_cpu", alias_then_cpu, 0, 1},
   {"copy_split", copy_split, 0, 0}, {"copy_after_fill", copy_after_fill, 0, 0},

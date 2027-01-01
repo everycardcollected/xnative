@@ -137,10 +137,11 @@ def judge(tag):
         c = re.findall(r"\[SHADER_ALT\] (set \d: \d+ copies in \S+)", log)
         if c: bad.append("ready-made copies played although no pack was asked for: " + "; ".join(c))
     # 5 a surface's bytes brought home without a wait, compared with the old way (HOME_ASYNC 2, game.sh)
-    c = re.search(r"\[HOME_ASYNC\] queued .*?checked (\d+)", log); d = re.search(r"\[HOME_ASYNC\] compared (\d+) parts, differing (\d+), skipped (\d+)", log)
+    c = re.search(r"\[HOME_ASYNC\] queued .*?checked (\d+)", log); n = re.search(r"\[HOME_ASYNC\] queued (\d+) ranges", log); d = re.search(r"\[HOME_ASYNC\] compared (\d+) parts, differing (\d+), skipped (\d+)", log)
     if d and c:
-        (bad if int(d[2]) else good).append(f"surface bytes brought home: {c[1]} cases, {d[1]} parts compared with the old way, {d[2]} differing, {d[3]} skipped")
+        (bad if int(d[2]) else good).append(f"surface bytes brought home: {n[1] if n else '?'} without a wait; {c[1]} cases, {d[1]} parts compared with the old way, {d[2]} differing, {d[3]} skipped")
         if int(d[2]): bad.extend("  " + x for x in re.findall(r"\[HOME_ASYNC\] byte .*", log))
+    elif n: (good if int(n[1]) else blind).append(f"surface bytes brought home without a wait: {n[1]} ranges, no comparison in this mode" + ("" if int(n[1]) else "; the case did not come up, so this game says nothing about it"))
     elif "[HOME_ASYNC]" in log: blind.append("surface bytes brought home: the game's last lines about them are missing")
     ref = reference(); P, _, H, no = ({}, {}, None, "") if packless else light(tag, out)
     if H is None and not packless: blind.append("lighting: " + no)
