@@ -171,6 +171,8 @@ void load_v32(comp *c, const x86_insn *in, int lo, int hi);
 void store_v(comp *c, const x86_insn *in, int size, int v);
 void store_v32(comp *c, const x86_insn *in, int lo, int hi);
 bool mem_ordered(comp *c);
+/* The code itself keeps x86's order (not: nobody does, or the processor does). */
+static inline bool soft_order(const cpu_aot *a) { return a->cfg.tso == CPU_TSO_ELIDED || a->cfg.tso == CPU_TSO_STRICT; }
 void set_canon(comp *c);
 int cond_of(comp *c, unsigned cc);
 void pf_to_reg(comp *c, int d);              /* d = 1 if odd parity (PF=0) */

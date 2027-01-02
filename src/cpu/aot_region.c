@@ -555,7 +555,7 @@ static cpu_status emit_region(comp *c, uint64_t entry) {
             const x86_insn *in = &c->in[ix];
             c->cur = in; c->live = c->fl_after[ix]; c->hi_live = c->hi_after[ix];
             c->cur_elide = c->elide[ix]; c->bad = false; c->vt = 0;
-            if (mem_real(in) && !in->lock) { c->st_mem++; c->st_elided += c->cur_elide || a->cfg.tso == CPU_TSO_NONE; }
+            if (mem_real(in) && !in->lock) { c->st_mem++; c->st_elided += c->cur_elide || !soft_order(a); }
             note_pc(c);
             if (is_term(in->op)) {
                 emit_term(c, b, in, next);

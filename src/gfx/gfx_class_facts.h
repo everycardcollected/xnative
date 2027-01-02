@@ -17,7 +17,7 @@
 // depends on checking the actual views at every bind.
 // A shader without plan slots has no plan hash: its line carries the hash of its code instead (classKey), with 0 slots.
 static uint64_t classKey(uint64_t plan, uint32_t count, uint64_t guest) { return count ? plan : guest; }
-static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi, VariantProof *out) {
+static int classProofFor(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi, int car, VariantProof *out) {
   if (!f || (!count && !hash) || count > VARIANT_MAX_SLOTS || !abi || abi->n_res_heap > DXIL_MAX_RES_HEAP ||
       (abi->flags & ~DXIL_ABI_CLASS_BASE_FLAGS)) return 0;
   char line[4096];
@@ -43,7 +43,7 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
     }
     if (!valid || col[1] != hash || col[2] != count || !col[3]) continue;
     VariantProof vp = {.specialize = VARIANT_MSC_SLOT_CLASSES};
-    for (uint32_t i = 0; i < abi->n_res_heap; i++) {
+    for (uint32_t i = 0; car != XN_CAR_BURNT && i < abi->n_res_heap; i++) {
       const DxilResEntry *r = &abi->res_heap[i];
       if (r->kind != DX_BIND_SRV && r->kind != DX_BIND_UAV) continue;
       uint32_t s = r->bp_slot;
@@ -68,7 +68,7 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
           unsigned long md = strtoul(e3 + 1, &e4, 10);
           if (!e4 || (*e4 != ',' && *e4 != '\t' && *e4 != '\n' && *e4 != '\0')) break;
           if (bp == V2_RAW_VIEW && md <= 2ul) {   // a texture without a plan slot: its kind of number
-            for (uint32_t i = 0; i < abi->n_res_heap; i++) {
+            for (uint32_t i = 0; car != XN_CAR_BURNT && i < abi->n_res_heap; i++) {
               const DxilResEntry *r = &abi->res_heap[i];
               if ((r->kind == DX_BIND_SRV || r->kind == DX_BIND_UAV) && r->bp_slot == 0xfffeu && r->comp_ty == 3u &&
                   r->user_word == (uint16_t)uw && r->first_byte == (uint32_t)fb) {
@@ -81,6 +81,7 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
             for (uint32_t i = 0; i < abi->n_res_heap; i++) {
               const DxilResEntry *r = &abi->res_heap[i];
               if ((r->kind != DX_BIND_TYPED_SRV && r->kind != DX_BIND_TYPED_UAV) || !dxTypedFixed(r->dim, (uint8_t)(md + 1u))) continue;
+              if (car == XN_CAR_BURNT && (r->kind != DX_BIND_TYPED_SRV || r->atomic_u32)) continue;
               if (r->bp_slot == (uint16_t)bp &&
                   (bp != 0xfffeul || (r->user_word == (uint16_t)uw && r->first_byte == (uint32_t)fb))) {
                 vproofMergeTb(&vp, (uint16_t)bp, (uint16_t)uw, (uint32_t)fb, (uint8_t)(md + 1u));
@@ -108,7 +109,7 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
             if (!e3 || *e3 != '=') break;
             unsigned long mb = strtoul(e3 + 1, &e4, 10);
             if (!e4 || (*e4 != ',' && *e4 != '\t' && *e4 != '\n' && *e4 != '\0')) break;
-            if (mb > 0ul && mb <= 0x7fffff00ul) {
+            if (!car && mb > 0ul && mb <= 0x7fffff00ul) {
               for (uint32_t i = 0; i < abi->n_res_heap; i++) {
                 const DxilResEntry *r = &abi->res_heap[i];
                 if (r->kind != DX_BIND_CB && r->kind != DX_BIND_CB_RAW &&
@@ -143,7 +144,7 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
             p = end;
           }
         }
-        if (nok) {
+        if (nok && car != XN_CAR_BURNT) {
           for (uint32_t i = 0; i < abi->n_res_heap; i++) {
             const DxilResEntry *r = &abi->res_heap[i];
             if (r->kind != DX_BIND_SRV) continue;
@@ -157,10 +158,15 @@ static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi
         }
       }
     }
+    // A row with no usable format can be followed by a learned row for the same plan.
+    if (car && !vp.enabled) continue;
     *out = vp;
     return vp.enabled;
   }
   return 0;
+}
+static int classProof(FILE *f, uint64_t hash, uint32_t count, const DxilAbi *abi, VariantProof *out) {
+  return classProofFor(f, hash, count, abi, 0, out);
 }
 
 // XNATIVE_FIXED_GUESS=1: what no line of the list knows is taken from the shader's own code (V2_GUESS_*), so that a shader nobody recorded gets a version with fixed
@@ -227,8 +233,8 @@ static int classLayersPick(int has_general, const ShaderOutput *vertex, const Sh
   return CLASS_LAYERS_OWN;
 }
 
-static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint64_t hash,
-                           const void *slots, uint32_t count) {
+static int classCompatibleFor(const ShaderOutput *so, const DxilAbi *general, uint64_t hash,
+                              const void *slots, uint32_t count, int car) {
   if (!so->ir_len || !so->ir_bytes || so->msc_abi_bytes != sizeof(DxilAbi) ||
       !so->msc_abi || !general || count > VARIANT_MAX_SLOTS || count != so->nbind_slots ||
       (count && (!slots || hash != so->bind_plan_hash || !so->bind_slots || memcmp(slots, so->bind_slots, count * sizeof(ExecBindSlot))))) return 0;
@@ -245,7 +251,7 @@ static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint6
       spec->n_samp_heap != general->n_samp_heap || spec->n_samp_heap > DXIL_MAX_SAMP_HEAP ||
       spec->gx != general->gx || spec->gy != general->gy || spec->gz != general->gz ||
       memcmp(spec->samp_heap, general->samp_heap, spec->n_samp_heap * sizeof(DxilSampEntry))) return 0;
-  unsigned j = 0, gains = 0, mb_gains = 0;
+  unsigned j = 0, gains = 0, mb_gains = 0, typed_reads = 0;
   for (unsigned i = 0; i < general->n_res_heap; ++i) {
     const DxilResEntry *a = &general->res_heap[i];
     if (a->kind == DX_BIND_USER_CB) continue;
@@ -272,6 +278,7 @@ static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint6
         a->atomic_u32 == 0u && dxTypedFixed(a->dim, b.atomic_u32)) {
       b.atomic_u32 = 0u;
       ++gains;
+      typed_reads += a->kind == DX_BIND_TYPED_SRV;
     }
     if ((a->kind == DX_BIND_CB || a->kind == DX_BIND_CB_RAW ||
          a->kind == DX_BIND_RAW_SRV || a->kind == DX_BIND_RAW_UAV) &&
@@ -284,7 +291,41 @@ static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint6
   }
   if (j < spec->n_res_heap && spec->res_heap[j].kind == DX_BIND_USER_CB) ++j;
   if ((spec->flags & DXIL_ABI_F_MIN_BUF_SIZE) && !mb_gains) return 0;
-  return j == spec->n_res_heap && (gains > 0u || once);
+  return j == spec->n_res_heap && (car == XN_CAR_BURNT ? typed_reads > 0u : gains > 0u || once);
+}
+
+static int classCompatible(const ShaderOutput *so, const DxilAbi *general, uint64_t hash,
+                           const void *slots, uint32_t count) {
+  return classCompatibleFor(so, general, hash, slots, count, 0);
+}
+
+static int classCarKind(ShaderStage stage, uint64_t guest) {
+  return stage == SHADER_STAGE_VERTEX || stage == SHADER_STAGE_MESH ? xnCarFormatKind(guest, stage == SHADER_STAGE_MESH) : 0;
+}
+
+static int classNewCarFacts(FILE *f, const ShaderOutput *so, uint64_t guest, int car, VariantProof *vp) {
+  if (car != XN_CAR_DENT && car != XN_CAR_BURNT) return 0;
+  const DxilAbi *abi = so->msc_abi;
+  if (!f || !abi || so->msc_abi_bytes != sizeof *abi || abi->n_res_heap > DXIL_MAX_RES_HEAP ||
+      (abi->flags & ~DXIL_ABI_CLASS_BASE_FLAGS) || so->nbind_slots > VARIANT_MAX_SLOTS ||
+      (so->nbind_slots && !so->bind_slots)) return 0;
+  *vp = (VariantProof){0};
+  if (classProofFor(f, classKey(so->bind_plan_hash, so->nbind_slots, guest), so->nbind_slots, abi, car, vp)) return 1;
+  if (car != XN_CAR_DENT || !(abi->flags & DXIL_ABI_F_GLOBAL_HEAP)) return 0;
+  // The vertex shader can share a triangle descriptor after checking its layout in the shader.
+  vp->enabled = 1u;
+  vp->specialize = VARIANT_MSC_SLOT_CLASSES;
+  return 1;
+}
+
+static int classStageCompatible(const ShaderOutput *spec, const ShaderOutput *base, int car) {
+  const ShaderReflect *a = &base->reflect, *b = &spec->reflect;
+  if (a->stage != b->stage ||
+      !classCompatibleFor(spec, base->msc_abi, base->bind_plan_hash, base->bind_slots, base->nbind_slots, car)) return 0;
+  return car != XN_CAR_BURNT ||
+         (a->simd_width == b->simd_width && !memcmp(a->group, b->group, sizeof a->group) &&
+          !memcmp(a->guest_group, b->guest_group, sizeof a->guest_group) &&
+          a->mesh_vertices == b->mesh_vertices && a->mesh_primitives == b->mesh_primitives);
 }
 // Recover the facts actually used by a cached compute pipeline. The list
 // that produced it may since have changed. classCompatible has already

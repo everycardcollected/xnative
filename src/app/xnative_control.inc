@@ -92,7 +92,7 @@ static const XnCtlSwitch g_ctl_switches[] = {
     {"BIND_CHECK", &g_xn_bind_check, 0, 2},                   // exec_metal.m: 1 compares every reused bind with a fresh one, 2 counts what differs in the others
     {"QUICK_BIND", &g_xn_quick_bind, 0, 3},                   // exec_quick_bind.inc: 1 tables straight from the descriptors, 2 and each compared with the old way, 3 with planted faults
     {"FIXED_SHADERS", &g_xn_fixed_shaders, 0, 5},            // exec_metal.m: shaders with their formats fixed, where the cache has them
-    {"CAR_FORMATS", &g_xn_car_formats, 0, 1},                // exec_metal.m: the cars' versions with fixed formats
+    {"CAR_FORMATS", &g_xn_car_formats, 0, 2},                // exec_metal.m: the cars' versions with fixed formats
     {"TEXT_FACTS", &g_xn_text_facts, 0, 2},                  // exec_metal.m: our own Metal text made with facts; 2 = every bind fails the check
     {"FORM_FACTS", &g_xn_form_facts, 0, 3},                  // exec_form_facts.h: fast forms of compute shaders only where their facts hold; 2 = no check holds, 3 = only count
     {"RT_OFF", &g_xn_rt_off, 0, 2},                           // exec_rt.m: empty triangles are left out of the ray objects built from now on; 2 = with a reserve of 8, a test

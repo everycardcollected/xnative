@@ -23,7 +23,8 @@ typedef enum {
     CPU_ERR_PRIV,            /* unsupported trap or direction flag */
     CPU_ERR_NOMEM,
     CPU_ERR_INTERNAL,
-    CPU_ERR_ACCESS           /* memory fault the fault callback attributed to the title: rip exact, aux = address */
+    CPU_ERR_ACCESS,          /* memory fault the fault callback attributed to the title: rip exact, aux = address */
+    CPU_ERR_ORDER            /* the system refused the processor's own x86 order (CPU_TSO_HW, ask_order): nothing ran */
 } cpu_status;
 
 typedef struct {
@@ -35,7 +36,10 @@ typedef struct {
     char msg[160];
 } cpu_error;
 
-typedef enum { CPU_TSO_NONE = 0, CPU_TSO_ELIDED = 1, CPU_TSO_STRICT = 2 } cpu_tso_mode;
+/* HW: plain loads and stores, for threads on which the processor itself keeps x86's order (macOS 27, thread_set_x86_64_compat; granted only
+ * to a program signed for it). LOCK operations, fences and the barriers around our own copies stay as in ELIDED. One mode for a
+ * translator's whole life: every thread asks once, before its first translated instruction, and is not let in if it is refused. */
+typedef enum { CPU_TSO_NONE = 0, CPU_TSO_ELIDED = 1, CPU_TSO_STRICT = 2, CPU_TSO_HW = 3 } cpu_tso_mode;
 
 /* Who catches split accesses and memory faults: a Mach EXC_BAD_ACCESS server thread (falls back to SIGNAL if the kernel refuses),
  * a SIGBUS/SIGSEGV handler, or the embedder, which calls cpu_aot_fault() from its own multiplexer. Process-wide: first creator wins. */
@@ -46,6 +50,7 @@ typedef struct {
     size_t slab_size;          /* 0 = 96 MiB, clamped to [64 KiB, 120 MiB] (B imm26 reach inside a slab). Slabs are mapped on demand. */
     cpu_fault_mode fault_mode;
     cpu_tso_mode tso;
+    bool ask_order;            /* threads ask for the processor's order although the code keeps it itself (to price the switch); HW implies it */
     bool tso_rcpc;             /* LDAPR instead of LDAR for loads (sound for MOV) */
     bool tso_split_vec;        /* 16/32-byte vector accesses as ordered 8-byte LDAR/STLR halves: full TSO order without DMB,
                                   but not 16-byte single-copy atomic (the DMB form is, for aligned operands, via LSE2) */
@@ -77,6 +82,12 @@ typedef struct cpu_aot cpu_aot;
 typedef struct cpu_ctx cpu_ctx;
 
 cpu_aot *cpu_aot_create(const cpu_config *cfg, cpu_error *err);
+/* The processor's own x86 order, for the calling thread and its life. False: refused. Asked of the system once per thread. */
+bool cpu_order_ask(void);
+/* Would it be granted? Leaves the calling thread as it was. */
+bool cpu_order_available(void);
+unsigned cpu_order_threads(void);                 /* threads it was granted to */
+void cpu_order_test(int (*set)(int on));          /* tests: stands in for the system's call; before any thread asks. NULL: the system's */
 void cpu_aot_destroy(cpu_aot *a);
 /* Register an executable guest range [base, base+size). `pdata` is optional: PE
  * RUNTIME_FUNCTION triples {begin,end,unwind} relative to image_base, sorted. */

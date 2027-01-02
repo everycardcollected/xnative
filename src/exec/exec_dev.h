@@ -121,7 +121,7 @@ typedef struct {
   uint8_t skin;        // RT_SPLIT distinguishes the five skinning shaders.
   uint8_t parts;       // xn_live_parts.inc: such a pipeline whose vertex shader it can follow
   uint8_t wire;        // xn_wires_after.inc: the overhead wires; our translator's program draws them once it is there (wa_own)
-  uint8_t car;         // pipelines: one of kXnCarFormats (xn_lean_geometry.h), whose versions with fixed formats can be switched in a running game
+  uint8_t car;         // pipelines whose car formats can be switched in a running game (xn_lean_geometry.h)
   uint64_t guest_geom; // pipelines: the game's own hash of the vertex or mesh shader (ExecPipelineDesc.guest_hash[0]), the same in every build of ours; 0: not given (xn_look_marks.h)
   uint8_t boom;        // exec_boom_skip.inc: a particle job over mesh triangles, 1 counts, 2 emits; else 0
   uint8_t lamp;        // exec_lamp_turns.inc: CS_DepthCopy

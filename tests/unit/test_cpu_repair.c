@@ -1,5 +1,7 @@
 /* Loads and stores that cross a 16-byte line (aot_fault.c, repairs): right values, x86's memory order between threads, no value half
- * done that was whole before, page edges, LOCK operations, and places that were moved out of line for protected pages (scalar stubs). */
+ * done that was whole before, page edges, LOCK operations, and places that were moved out of line for protected pages (scalar stubs).
+ * --hw: plain code under the processor's own x86 order (needs a process signed for it: runs/research/second-opinions/x86-order/behind.sh).
+ * The usual run tests that code's values, faults and refusals with the system's call stood in for. */
 #define _DARWIN_C_SOURCE
 #include "cpu_aot.h"
 #include <pthread.h>
@@ -21,6 +23,8 @@ static int g_ok, g_fail;
 #define STK(t) ((uint64_t)(ARENA + ARENA_SZ - 65536ull * (unsigned)(2 + 4 * (t))))
 #define PAGE 16384u
 static uint64_t rnd(void) { static uint64_t s = 88172645463325252ull; s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+static bool g_hw;                            /* the tests below use the plain code of CPU_TSO_HW */
+#define SOFT (g_hw ? CPU_TSO_HW : CPU_TSO_ELIDED)
 
 static cpu_aot *mk(cpu_tso_mode tso) {
     cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = tso, .tso_rcpc = true, .tso_split_vec = true, .no_abi = true }, NULL);
@@ -123,7 +127,8 @@ static void values(cpu_tso_mode tso) {
     cpu_stats st; cpu_aot_stats(a, &st);
     CK(!wrong, "values %s: %u of 90000 wrong", "fast", wrong);
     CK(!g_faults, "values: %u faults reached the callback", g_faults);
-    CK(st.align_patches > 300 && st.align_kind[0][1] && st.align_kind[0][2] && st.align_kind[0][3] && st.align_kind[1][1] && st.align_kind[1][2] && st.align_kind[1][3] && st.align_kind[2][3], "every kind of place was repaired");
+    if (tso == CPU_TSO_HW) CK(!st.align_patches, "plain code has nothing to repair");
+    else CK(st.align_patches > 300 && st.align_kind[0][1] && st.align_kind[0][2] && st.align_kind[0][3] && st.align_kind[1][1] && st.align_kind[1][2] && st.align_kind[1][3] && st.align_kind[2][3], "every kind of place was repaired");
     printf("values, %s, tso %d: %u wrong of 90000; places repaired: loads %llu/%llu/%llu, stores %llu/%llu/%llu, halves %llu\n", "fast", tso, wrong, (unsigned long long)st.align_kind[0][1], (unsigned long long)st.align_kind[0][2],
            (unsigned long long)st.align_kind[0][3], (unsigned long long)st.align_kind[1][1], (unsigned long long)st.align_kind[1][2], (unsigned long long)st.align_kind[1][3], (unsigned long long)st.align_kind[2][3]);
     /* push and pop with a stack at any address: ordered in strict mode */
@@ -217,10 +222,10 @@ static void promote(cpu_aot *a, uint8_t *wfn, uint8_t *rfn, bool odd) {
     cpu_ctx_destroy(c);
     CK(!mprotect(DATA, PAGE, PROT_READ | PROT_WRITE), "unprotect");
 }
-static void order(bool promoted, bool vec, uint64_t rounds) {
+static uint64_t order(bool promoted, bool vec, uint64_t rounds, bool report) {
     uint64_t bad = 0, seen = 0; char line[256] = "";
     for (unsigned p = 0; p < sizeof places / sizeof places[0]; p++) {
-        cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = CPU_TSO_ELIDED, .tso_rcpc = true, .tso_split_vec = true, .no_abi = true, .try_scalar = promoted ? try_scalar : NULL }, NULL);
+        cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = SOFT, .tso_rcpc = true, .tso_split_vec = true, .no_abi = true, .try_scalar = promoted ? try_scalar : NULL }, NULL);
         cpu_aot_set_fault_cb(a, by_hand, NULL);
         uint8_t *code = ARENA + 0xA0000, *wfn = code, *rfn = code + 128;
         memcpy(wfn, vec ? wv : w8, vec ? sizeof wv : sizeof w8); memcpy(rfn, r8_, sizeof r8_);
@@ -231,11 +236,12 @@ static void order(bool promoted, bool vec, uint64_t rounds) {
         cpu_stats st; cpu_aot_stats(a, &st);
         bad += m.bad; seen += m.seen;
         if (m.bad && strlen(line) < 180) snprintf(line + strlen(line), sizeof line - strlen(line), " %s: %llu;", places[p].n, (unsigned long long)m.bad);
-        CK(!m.bad && m.seen > rounds * L / 2, "%s%s%s, %s: %llu wrong orders, %llu new values seen", "fast", promoted ? ", promoted" : "", vec ? ", vectors" : "", places[p].n, (unsigned long long)m.bad, (unsigned long long)m.seen);
+        if (report) CK(!m.bad && m.seen > rounds * L / 2, "%s%s%s, %s: %llu wrong orders, %llu new values seen", "fast", promoted ? ", promoted" : "", vec ? ", vectors" : "", places[p].n, (unsigned long long)m.bad, (unsigned long long)m.seen);
         if (promoted) CK(st.scalar_promoted >= 4, "promoted: %llu places", (unsigned long long)st.scalar_promoted);
         cpu_aot_destroy(a);
     }
     printf("order, %s%s%s: %llu wrong of %llu new values seen%s%s\n", "fast", promoted ? ", places promoted" : "", vec ? ", vectors" : "", (unsigned long long)bad, (unsigned long long)seen, bad ? " |" : "", line);
+    return bad;
 }
 
 /* 3. a LOCK operation is a full barrier, in line and promoted */
@@ -259,7 +265,7 @@ static void *sb_thread(void *p) {
 }
 static uint64_t locked(bool lock, bool promoted, uint64_t rounds) {
     /* without LOCK: the planted case, translated without any order (a store-release and a load-acquire never show it on this processor) */
-    cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = lock ? CPU_TSO_ELIDED : CPU_TSO_NONE, .tso_rcpc = lock, .tso_split_vec = lock, .no_abi = true, .try_scalar = promoted ? try_scalar : NULL }, NULL);
+    cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = lock ? SOFT : CPU_TSO_NONE, .tso_rcpc = lock, .tso_split_vec = lock, .no_abi = true, .try_scalar = promoted ? try_scalar : NULL }, NULL);
     cpu_aot_set_fault_cb(a, by_hand, NULL);
     uint8_t *fn = ARENA + 0xB0000; memcpy(fn, lock ? sbl : sbp, lock ? sizeof sbl : sizeof sbp);
     cpu_aot_add_code(a, (uint64_t)fn, 128, 0, NULL, 0);
@@ -310,7 +316,7 @@ static uint64_t torn(cpu_aot *a, uint8_t *fn, unsigned width, uint8_t *at, uint6
     atomic_store(&g_stop, 1); pthread_join(t, NULL); return n;
 }
 static void tearing(void) {
-    cpu_aot *a = mk(CPU_TSO_ELIDED); uint8_t *code = ARENA + 0xC0000; memcpy(code, t8, sizeof t8); memcpy(code + 64, t4, sizeof t4); memcpy(code + 128, t32, sizeof t32);
+    cpu_aot *a = mk(SOFT); uint8_t *code = ARENA + 0xC0000; memcpy(code, t8, sizeof t8); memcpy(code + 64, t4, sizeof t4); memcpy(code + 128, t32, sizeof t32);
     cpu_aot_add_code(a, (uint64_t)code, 192, 0, NULL, 0); uint8_t *m = DATA + (6u << 20); uint64_t inside = 0, over = 0, el = 0;
     for (unsigned o = 9; o < 16; o++) for (unsigned l = 0; l < 48; l += 16) { const uint64_t n = torn(a, code, 8, m + l + o, 60000); inside += n; CK(!n, "%s: 8 bytes at %u seen half done %llu times", "fast", l + o, (unsigned long long)n); }
     for (unsigned o = 13; o < 16; o++) for (unsigned l = 0; l < 48; l += 16) { const uint64_t n = torn(a, code + 64, 4, m + l + o, 60000); inside += n; CK(!n, "%s: 4 bytes at %u seen half done %llu times", "fast", l + o, (unsigned long long)n); }
@@ -339,7 +345,7 @@ static void edges(void) {
         { "mov [rcx],rdx", { 0x48, 0x89, 0x11, 0xC3 }, 3, 8, false }, { "mov [rcx],edx", { 0x89, 0x11, 0xC3 }, 2, 4, false }, { "mov [rcx],dx", { 0x66, 0x89, 0x11, 0xC3 }, 3, 2, false },
         { "vmovups [rcx],xmm1", { 0xC5, 0xF8, 0x11, 0x09, 0xC3 }, 4, 16, false }, { "mov rax,[rcx]", { 0x48, 0x8B, 0x01, 0xC3 }, 3, 8, true },
     };
-    Edge e; cpu_aot *a = mk(CPU_TSO_ELIDED); cpu_aot_set_fault_cb(a, on_edge, &e); uint8_t *code = ARENA + 0xD0000;
+    Edge e; cpu_aot *a = mk(SOFT); cpu_aot_set_fault_cb(a, on_edge, &e); uint8_t *code = ARENA + 0xD0000;
     for (int i = 0; i < 5; i++) memcpy(code + 16 * i, f[i].b, 6);
     cpu_aot_add_code(a, (uint64_t)code, 128, 0, NULL, 0); cpu_ctx *c = cpu_ctx_create(a); uint64_t *g = cpu_ctx_gpr(c); unsigned n = 0;
     for (int i = 0; i < 5; i++) {
@@ -351,7 +357,7 @@ static void edges(void) {
             e = (Edge){ .how = how }; mprotect(DATA + PAGE, PAGE, PROT_NONE); cpu_ctx_set_ymm(c, 1, &y);
             g[CPU_RCX] = (uint64_t)at; g[CPU_RDX] = v; g[CPU_RAX] = 1; g[CPU_RSP] = STK(0); cpu_error er; const cpu_status st = cpu_call(c, (uint64_t)code + 16 * (unsigned)i, &er);
             mprotect(DATA, 2 * PAGE, PROT_READ | PROT_WRITE);
-            const unsigned part = f[i].bytes == 16 && k >= 8 ? 8 : 0;    /* a vector goes in two halves: the first may be written */
+            const unsigned part = !g_hw && f[i].bytes == 16 && k >= 8 ? 8 : 0;    /* a vector goes in two halves: the first may be written */
             if (how == 0) CK(st == CPU_ERR_ACCESS && er.rip == (uint64_t)code + 16 * (unsigned)i && !memcmp(at + part, old + part, k - part), "%s, %s, %u bytes before a closed page: status %d, %s", "fast", f[i].n, k, st, memcmp(at + part, old + part, k - part) ? "HALF DONE" : "untouched");
             else {
                 const uint8_t *hi = how == 1 ? at : al; bool ok = st == CPU_OK && e.faults >= 1; uint64_t r; memcpy(&r, old, 8);
@@ -360,7 +366,7 @@ static void edges(void) {
                 else if (how == 1) ok &= !memcmp(at, want, f[i].bytes);
                 else ok &= !memcmp(hi + part, want + part, f[i].bytes - part) && (!part || !memcmp(at, want, part));
                 CK(ok, "%s, %s, %u bytes before a closed page, %s: status %d, %llu faults", "fast", f[i].n, k, how == 1 ? "opened by the fault" : "by hand", st, (unsigned long long)e.faults);
-                if (how == 2) CK(e.faults == (f[i].bytes == 16 && k < 8 ? 2u : 1u) && e.bytes == (f[i].bytes == 16 ? 8u : f[i].bytes), "%s: %llu faults for one access of %u bytes", f[i].n, (unsigned long long)e.faults, e.bytes);
+                if (how == 2) CK(e.faults == (!g_hw && f[i].bytes == 16 && k < 8 ? 2u : 1u) && e.bytes == (!g_hw && f[i].bytes == 16 ? 8u : f[i].bytes), "%s: %llu faults for one access of %u bytes", f[i].n, (unsigned long long)e.faults, e.bytes);
             }
             n++;
         }
@@ -369,7 +375,7 @@ static void edges(void) {
             uint8_t *at = DATA + PAGE + 1024 + o, *al = g_alias + PAGE + 1024 + o; const uint64_t v = rnd(); cpu_ymm y = { .u64 = { rnd(), rnd(), 0, 0 } }; uint64_t r = rnd(); memcpy(al, &r, 8);
             e = (Edge){ .how = 2 }; mprotect(DATA + PAGE, PAGE, PROT_NONE); cpu_ctx_set_ymm(c, 1, &y); g[CPU_RCX] = (uint64_t)at; g[CPU_RDX] = v; g[CPU_RSP] = STK(0);
             const cpu_status st = cpu_call(c, (uint64_t)code + 16 * (unsigned)i, NULL); mprotect(DATA + PAGE, PAGE, PROT_READ | PROT_WRITE);
-            CK(st == CPU_OK && (f[i].load ? g[CPU_RAX] == r : !memcmp(al, f[i].bytes == 16 ? (void *)&y : (void *)&v, f[i].bytes)) && e.faults == (f[i].bytes == 16 ? 2u : 1u), "%s, %s by hand at %u: status %d, %llu faults", "fast", f[i].n, o, st, (unsigned long long)e.faults);
+            CK(st == CPU_OK && (f[i].load ? g[CPU_RAX] == r : !memcmp(al, f[i].bytes == 16 ? (void *)&y : (void *)&v, f[i].bytes)) && e.faults == (!g_hw && f[i].bytes == 16 ? 2u : 1u), "%s, %s by hand at %u: status %d, %llu faults", "fast", f[i].n, o, st, (unsigned long long)e.faults);
             n++;
         }
     }
@@ -377,13 +383,134 @@ static void edges(void) {
     cpu_ctx_destroy(c); cpu_aot_destroy(a);
 }
 
-int main(void) {
+/* ---------- 6. plain code (CPU_TSO_HW): places moved out of line for a protected page, and threads that are refused ---------- */
+static void plain_places(void) {
+    static const struct { const char *n; uint8_t b[10]; uint8_t len, align; } f[] = {
+        { "mov rax,[rcx]", { 0x48, 0x8B, 0x01 }, 3, 1 }, { "mov rcx,[rcx]", { 0x48, 0x8B, 0x09 }, 3, 1 }, { "mov [rcx],edx", { 0x89, 0x11 }, 2, 1 }, { "mov [rcx],dl", { 0x88, 0x11 }, 2, 1 },
+        { "mov rax,[rcx+rdi*8]", { 0x48, 0x8B, 0x04, 0xF9 }, 4, 1 }, { "mov [rcx+rdi*8],rdx", { 0x48, 0x89, 0x14, 0xF9 }, 4, 1 }, { "mov [rcx+rdi*2],edx", { 0x89, 0x14, 0x79 }, 3, 1 },
+        { "movzx eax,byte [rcx+rdi]", { 0x0F, 0xB6, 0x04, 0x39 }, 4, 1 }, { "mov [rcx+rdi],dl", { 0x88, 0x14, 0x39 }, 3, 1 },
+        { "vmovups ymm1,[rcx+rdi*8]", { 0xC5, 0xFC, 0x10, 0x0C, 0xF9 }, 5, 1 }, { "vmovups [rcx+rdi*8],ymm1", { 0xC5, 0xFC, 0x11, 0x0C, 0xF9 }, 5, 1 },
+        { "vmovups xmm1,[rcx+rdi]", { 0xC5, 0xF8, 0x10, 0x0C, 0x39 }, 5, 1 }, { "vmovups [rcx+rdi],xmm1", { 0xC5, 0xF8, 0x11, 0x0C, 0x39 }, 5, 1 },
+        { "vmovss xmm1,[rcx+rdi*4]", { 0xC5, 0xFA, 0x10, 0x0C, 0xB9 }, 5, 1 }, { "vmovss [rcx+rdi*4],xmm1", { 0xC5, 0xFA, 0x11, 0x0C, 0xB9 }, 5, 1 },
+        { "vbroadcastss ymm1,[rcx]", { 0xC4, 0xE2, 0x7D, 0x18, 0x09 }, 5, 1 }, { "vbroadcastsd ymm1,[rcx]", { 0xC4, 0xE2, 0x7D, 0x19, 0x09 }, 5, 1 },
+        { "vpbroadcastb xmm1,[rcx]", { 0xC4, 0xE2, 0x79, 0x78, 0x09 }, 5, 1 }, { "vbroadcastf128 ymm1,[rcx]", { 0xC4, 0xE2, 0x7D, 0x1A, 0x09 }, 5, 1 },
+        { "vpextrb [rcx],xmm1,3", { 0xC4, 0xE3, 0x79, 0x14, 0x09, 0x03 }, 6, 1 }, { "vpextrw [rcx],xmm1,3", { 0xC4, 0xE3, 0x79, 0x15, 0x09, 0x03 }, 6, 1 },
+        { "vmovups ymm1,[rcx+7f0h]", { 0xC5, 0xFC, 0x10, 0x89, 0xF0, 0x07, 0, 0 }, 8, 1 }, { "vmovups [rcx+7f0h],ymm1", { 0xC5, 0xFC, 0x11, 0x89, 0xF0, 0x07, 0, 0 }, 8, 1 },
+        { "vmovups [rcx+2ff0h],xmm1", { 0xC5, 0xF8, 0x11, 0x89, 0xF0, 0x2F, 0, 0 }, 8, 1 }, { "mov rax,[rcx+2ff0h]", { 0x48, 0x8B, 0x81, 0xF0, 0x2F, 0, 0 }, 7, 1 },
+        { "add [rcx],rdx", { 0x48, 0x01, 0x11 }, 3, 1 }, { "lock add [rcx],rdx", { 0xF0, 0x48, 0x01, 0x11 }, 4, 8 },
+    };
+    enum { N = sizeof f / sizeof f[0], ROUNDS = 80, CALM = 40 };
+    cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = CPU_TSO_HW, .no_abi = true, .try_scalar = try_scalar }, NULL);
+    if (!a) { CK(false, "no translator"); return; }
+    cpu_aot_set_fault_cb(a, by_hand, NULL);
+    uint8_t *code = ARENA + 0xF0000, *open = DATA + 2 * PAGE; unsigned wrong = 0, late = 0;
+    for (int i = 0; i < N; i++) { memcpy(code + 16 * i, f[i].b, 10); code[16 * i + f[i].len] = 0xC3; }
+    cpu_aot_add_code(a, (uint64_t)code, 16 * N, 0, NULL, 0);
+    cpu_ctx *c = cpu_ctx_create(a); uint64_t *g = cpu_ctx_gpr(c);
+    CK(!mprotect(DATA, PAGE, PROT_NONE), "protect");
+    for (int i = 0; i < N; i++) for (int r = 0; r < ROUNDS; r++) {
+        for (unsigned k = 0; k < PAGE; k += 8) { const uint64_t v = rnd(); memcpy(open + k, &v, 8); memcpy(g_alias + k, &v, 8); }
+        const uint64_t o = (64 + rnd() % 900) & ~(uint64_t)(f[i].align - 1), hands = g_hands;
+        uint64_t in[16], out[2][16]; cpu_ymm yin[16], yout[2][16]; cpu_status st[2];
+        for (int k = 0; k < 16; k++) { in[k] = rnd(); yin[k] = (cpu_ymm){ .u64 = { rnd(), rnd(), rnd(), rnd() } }; }
+        in[CPU_RDI] = rnd() % 16; in[CPU_RSP] = STK(0);
+        for (int way = 0; way < 2; way++) {
+            memcpy(g, in, sizeof in); g[CPU_RCX] = (uint64_t)(way ? DATA : open) + o;
+            for (unsigned k = 0; k < 16; k++) cpu_ctx_set_ymm(c, k, &yin[k]);
+            st[way] = cpu_call(c, (uint64_t)code + 16 * (unsigned)i, NULL);
+            memcpy(out[way], g, sizeof in); for (unsigned k = 0; k < 16; k++) cpu_ctx_get_ymm(c, k, &yout[way][k]);
+        }
+        if (out[1][CPU_RCX] == (uint64_t)DATA + o) out[1][CPU_RCX] = (uint64_t)open + o;
+        const bool ok = !st[0] && !st[1] && !memcmp(out[0], out[1], sizeof in) && !memcmp(yout[0], yout[1], sizeof yin) && !memcmp(open, g_alias, PAGE);
+        if (!ok && wrong++ < 8) printf("  wrong: %s, round %d, at %llu\n", f[i].n, r, (unsigned long long)o);
+        if (r >= CALM && g_hands != hands && late++ < 8) printf("  still faults: %s, round %d\n", f[i].n, r);
+        g_ok++;
+    }
+    CK(!mprotect(DATA, PAGE, PROT_READ | PROT_WRITE), "unprotect");
+    cpu_stats st; cpu_aot_stats(a, &st);
+    CK(!wrong, "plain code on a protected page: %u wrong", wrong); CK(!late, "%u accesses still went through the fault server after %d rounds", late, CALM);
+    CK(!st.fault_undecoded && !st.scalar_stub_failed && st.scalar_promoted >= N, "undecoded %llu, stubs failed %llu, places moved %llu", (unsigned long long)st.fault_undecoded, (unsigned long long)st.scalar_stub_failed, (unsigned long long)st.scalar_promoted);
+    printf("plain code on a protected page: %d forms, %llu places moved out of line, %u wrong, %u late faults\n", N, (unsigned long long)st.scalar_promoted, wrong, late);
+    cpu_ctx_destroy(c); cpu_aot_destroy(a);
+}
+static _Atomic bool g_deny; static int stand_in(int on) { (void)on; return g_deny ? 5 : 0; }
+typedef struct { cpu_aot *a; uint64_t fn, *at; cpu_status st; bool made; } Refused;
+static void *refused_thread(void *p) {
+    Refused *r = p; cpu_ctx *c = cpu_ctx_create(r->a); uint64_t *g = cpu_ctx_gpr(c);
+    g[CPU_RCX] = (uint64_t)r->at; g[CPU_RDX] = 77; g[CPU_RSP] = STK(1); r->st = cpu_call(c, r->fn, NULL); cpu_ctx_destroy(c);
+    cpu_aot *b = cpu_aot_create(&(cpu_config){ .tso = CPU_TSO_HW }, NULL); r->made = b != NULL; if (b) cpu_aot_destroy(b);
+    return NULL;
+}
+static void refusals(void) {
+    for (int ask = 0; ask < 2; ask++) {
+        cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = ask ? CPU_TSO_ELIDED : CPU_TSO_HW, .ask_order = ask }, NULL); CK(a, "granted, but no translator"); if (!a) return;
+        uint8_t *code = ARENA + 0xF8000; memcpy(code, "\x48\x89\x11\xC3", 4); cpu_aot_add_code(a, (uint64_t)code, 4, 0, NULL, 0);
+        uint64_t *at = (uint64_t *)(void *)(DATA + (2u << 20)); *at = 5; pthread_t t; Refused r = { a, (uint64_t)code, at, CPU_OK, false };
+        g_deny = true; pthread_create(&t, NULL, refused_thread, &r); pthread_join(t, NULL);
+        CK(r.st == CPU_ERR_ORDER && *at == 5 && !r.made, "a refused thread: status %d, memory %s, translator %s", r.st, *at == 5 ? "untouched" : "WRITTEN", r.made ? "MADE" : "refused");
+        g_deny = false; const unsigned n = cpu_order_threads(); pthread_create(&t, NULL, refused_thread, &r); pthread_join(t, NULL);
+        CK(r.st == CPU_OK && *at == 77 && r.made && cpu_order_threads() == n + 1, "a granted thread: status %d", r.st);
+        cpu_aot_destroy(a);
+    }
+}
+
+/* The game stores, then calls a function of ours that only loads (with acquire, as a wait looks at an event); or it stores and a LOCK CMPXCHG
+ * fails, then it loads. Two threads, each with the other's place: never may both miss the other's store. Returns how often both did. */
+static void looks(cpu_ctx *c, void *user) { (void)user; uint64_t *g = cpu_ctx_gpr(c); g[CPU_RAX] = __atomic_load_n((uint64_t *)(uintptr_t)g[CPU_R8], __ATOMIC_ACQUIRE); }
+typedef struct { cpu_aot *a; uint64_t fn, call, *own, *other, *res, idle, rounds; int id; } St;
+static atomic_int g_st[2];
+static void *st_thread(void *p) {
+    St *s = p; cpu_ctx *c = cpu_ctx_create(s->a); uint64_t *g = cpu_ctx_gpr(c);
+    for (uint64_t r = 0; r < s->rounds; r++) {
+        for (int k = 0; k < 64; k++) __atomic_store_n(&s->own[16 * k + 8], r, __ATOMIC_RELAXED);
+        g[CPU_RCX] = (uint64_t)s->own; g[CPU_RDX] = r + 1; g[CPU_R8] = (uint64_t)s->other; g[CPU_R9] = s->call; g[CPU_R10] = (uint64_t)&s->idle; g[CPU_RSP] = STK(1 + s->id) - 8;
+        atomic_store(&g_st[s->id], (int)(2 * r + 1)); while (atomic_load(&g_st[!s->id]) < (int)(2 * r + 1)) {}
+        if (cpu_call(c, s->fn, NULL) != CPU_OK) abort();
+        s->res[r] = g[CPU_RAX];
+        atomic_store(&g_st[s->id], (int)(2 * r + 2)); while (atomic_load(&g_st[!s->id]) < (int)(2 * r + 2)) {}
+    }
+    cpu_ctx_destroy(c); return NULL;
+}
+static uint64_t store_then(cpu_tso_mode tso, bool call, uint64_t rounds) {
+    cpu_aot *a = cpu_aot_create(&(cpu_config){ .tso = tso, .tso_rcpc = true, .tso_split_vec = true }, NULL); if (!a) { CK(false, "no translator"); return 0; }
+    /* mov [rcx],rdx; jmp r9 (into the thunk)  |  mov [rcx],rdx; mov eax,1; lock cmpxchg [r10],rdx (holds 0: fails); mov rax,[r8]; ret */
+    static const char viacall[] = "\x48\x89\x11\x41\xFF\xE1", viacas[] = "\x48\x89\x11\xB8\x01\x00\x00\x00\xF0\x49\x0F\xB1\x12\x49\x8B\x00\xC3";
+    uint8_t *code = ARENA + 0xFA000; memcpy(code, viacall, sizeof viacall - 1); memcpy(code + 64, viacas, sizeof viacas - 1);
+    cpu_aot_add_code(a, (uint64_t)code, 128, 0, NULL, 0); const uint64_t th = (uint64_t)ARENA + 0xFB000; CK(cpu_aot_add_thunk2(a, th, looks, NULL) == CPU_OK, "thunk");
+    uint64_t *x = (uint64_t *)(void *)(DATA + (7u << 20)), *y = x + 4096, *r0 = calloc(rounds, 8), *r1 = calloc(rounds, 8), both_old = 0; memset(x, 0, 65536);
+    St s[2] = { { a, (uint64_t)code + (call ? 0 : 64), th, x, y, r0, 0, rounds, 0 }, { a, (uint64_t)code + (call ? 0 : 64), th, y, x, r1, 0, rounds, 1 } };
+    pthread_t t[2]; pthread_attr_t at; qos(&at); atomic_store(&g_st[0], 0); atomic_store(&g_st[1], 0);
+    for (int i = 0; i < 2; i++) pthread_create(&t[i], &at, st_thread, &s[i]);
+    for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+    for (uint64_t r = 0; r < rounds; r++) both_old += r0[r] <= r && r1[r] <= r;
+    printf("store, then %s, tso %d: neither saw the other's store in %llu of %llu\n", call ? "a called function looks" : "a LOCK CMPXCHG that fails and a load", tso, (unsigned long long)both_old, (unsigned long long)rounds);
+    free(r0); free(r1); cpu_aot_destroy(a); return both_old;
+}
+
+int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (mmap(ARENA, ARENA_SZ, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != ARENA) { perror("arena"); return 2; }
     g_alias = aligned_alloc(PAGE, 2 * PAGE); g_first = calloc(L, 8); g_second = calloc(L, 8);
+    g_hw = argc > 1 && !strcmp(argv[1], "--hw");
+    if (g_hw) {
+        if (!cpu_order_available()) { printf("the system refuses this process the processor's x86 order\n"); return 3; }
+        values(CPU_TSO_HW); plain_places(); edges(); tearing();
+        uint64_t bad = 0;
+        for (int i = 0; i < 3; i++) bad += order(false, false, 1500, true) + order(false, true, 1500, true) + order(true, false, 700, true) + order(true, true, 700, true);
+        CK(!locked(true, false, 1500), "lock xadd is no full barrier"); CK(!locked(true, true, 1500), "a promoted lock xadd is no full barrier");
+        CK(!store_then(CPU_TSO_HW, true, 300000), "a store came after what a called function loaded"); CK(!store_then(CPU_TSO_HW, false, 300000), "a failed LOCK CMPXCHG is no full barrier");
+        printf("cpu_repair, the processor's order: %llu wrong orders; %d ok, %d fail\n", (unsigned long long)bad, g_ok, g_fail); return g_fail != 0;
+    }
     values(CPU_TSO_ELIDED); values(CPU_TSO_STRICT);
+    cpu_order_test(stand_in); refusals(); g_hw = true;
+    values(CPU_TSO_HW); plain_places(); edges(); tearing();
+    uint64_t seen_wrong = 0; for (int i = 0; i < 12 && !seen_wrong; i++) seen_wrong += order(false, false, 1500, false);
+    CK(seen_wrong, "the check itself: plain code without the processor's order has to show wrong orders");
+    CK(!store_then(CPU_TSO_HW, true, 300000), "a store came after what a called function loaded"); CK(!store_then(CPU_TSO_HW, false, 300000), "a failed LOCK CMPXCHG is no full barrier");
+    printf("without any order, for comparison (may show some or none): "); (void)store_then(CPU_TSO_NONE, true, 300000);
+    g_hw = false; cpu_order_test(NULL);
     edges(); tearing();
-    order(false, false, 1500); order(false, true, 700); order(true, false, 700);
+    order(false, false, 1500, true); order(false, true, 700, true); order(true, false, 700, true);
     CK(!locked(true, false, 1500), "lock xadd is no full barrier"); CK(!locked(true, true, 1500), "a promoted lock xadd is no full barrier");
     uint64_t sb = 0; for (int i = 0; i < 10 && !sb; i++) sb += locked(false, false, 500);
     CK(sb, "the check itself: a plain store and load without order have to show it");

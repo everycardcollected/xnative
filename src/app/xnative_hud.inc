@@ -55,7 +55,8 @@ static bool rt_hud_log_path(char out[PATH_MAX]) {   // where our log goes, when 
 static void rt_hud_version(void) {   // a play version has its commit in the file COMMIT beside its build folder
   char exe[PATH_MAX], real[PATH_MAX], path[PATH_MAX + 16];
   uint32_t n = sizeof exe;
-  if (_NSGetExecutablePath(exe, &n) || !realpath(exe, real)) return;
+  const char *own = getenv("XN_PROGRAM");   // set behind the signed loader (xn_order_loader.h), whose path the system gives there
+  if ((!own && _NSGetExecutablePath(exe, &n)) || !realpath(own ? own : exe, real)) return;
   struct stat st = {0};
   (void)stat(real, &st);
   char when[32] = "";

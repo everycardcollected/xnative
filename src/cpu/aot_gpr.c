@@ -91,7 +91,7 @@ static int amode_reg(comp *c, amode m, int lo, int hi, int64_t *rem) { /* fold o
 }
 int addr_ea(comp *c, const x86_insn *in) { int64_t r; return amode_reg(c, addr(c, in, 0), 0, 0, &r); }
 
-bool mem_ordered(comp *c) { return c->a->cfg.tso != CPU_TSO_NONE && !c->cur_elide; }
+bool mem_ordered(comp *c) { return soft_order(c->a) && !c->cur_elide; }
 static int lg(int size) { return size == 16 ? 4 : size == 8 ? 3 : size == 4 ? 2 : size == 2 ? 1 : 0; }
 
 static void ldst_mode(comp *c, amode m, int size, bool load, int t) {
@@ -695,6 +695,9 @@ static bool lower_locked(comp *c, const x86_insn *in) {
     }
     return true;
 }
+/* A LOCK operation is a full barrier. The acquire-release atomics are one when they store. A comparison that fails stores nothing: then
+ * only its acquire is left, which an ordered store before it would still respect, a plain one not. */
+static void hw_fence(comp *c) { if (c->a->cfg.tso == CPU_TSO_HW) EM(A_DMB_ISH); }
 static void lower_cmpxchg(comp *c, const x86_insn *in) {
     int sz = in->opsize, x = sz == 8, rax = H(CPU_RAX);
     const x86_operand *d = &in->o[0], *s = &in->o[1];
@@ -703,7 +706,7 @@ static void lower_cmpxchg(comp *c, const x86_insn *in) {
     if (d->kind == O_MEM) {
         int ea = addr_ea(c, in);
         a_mov(A, 1, T_D, rax);
-        if (in->lock) EM(0x08E0FC00u | (uint32_t)lg(sz) << 30 | (uint32_t)(T_D << 16 | ea << 5 | src)); /* CASAL */
+        if (in->lock) { hw_fence(c); EM(0x08E0FC00u | (uint32_t)lg(sz) << 30 | (uint32_t)(T_D << 16 | ea << 5 | src)); } /* CASAL */
         else { /* unlocked: load, compare, store selected value */
             ldst_at(c, ea, sz, true, T_D);
             add_flags_only(c, true, sz, rax, T_D);
@@ -743,6 +746,7 @@ static void lower_cmpxchg16b(comp *c, const x86_insn *in) {
     cold_exit(c, A->p - 1, 1, CPU_ERR_MISALIGNED, in->rip, 16);
     a_mov(A, 1, 10, rax); a_mov(A, 1, 11, rdx);
     a_mov(A, 1, 12, H(CPU_RBX)); a_mov(A, 1, 13, H(CPU_RCX));
+    hw_fence(c);
     EM(0x4860FC00u | (10u << 16) | (uint32_t)(ea << 5) | 12u); /* CASPAL x10,x11,x12,x13,[ea] */
     if (lv(c, FL_ALL)) {
         a_rrr(A, I_EOR, 1, 14, 10, rax); a_rrr(A, I_EOR, 1, 15, 11, rdx);
@@ -758,6 +762,7 @@ static void lower_cmpxchg8b(comp *c, const x86_insn *in) {
     a_mov(A, 0, 10, rax); a_rrr_sh(A, I_ORR, 1, 10, 10, rdx, SH_LSL, 32);
     a_mov(A, 0, 12, H(CPU_RBX)); a_rrr_sh(A, I_ORR, 1, 12, 12, H(CPU_RCX), SH_LSL, 32);
     a_mov(A, 1, 14, 10);
+    hw_fence(c);
     EM(0xC8E0FC00u | (10u << 16) | (uint32_t)(ea << 5) | 12u);
     a_rrr(A, I_EOR, 1, 14, 14, 10);
     EM(A_CLZ(1, 15, 14)); a_lsr_i(A, 1, 15, 15, 6);
@@ -876,7 +881,7 @@ static void lower_div(comp *c, const x86_insn *in) { /* flags undefined: host NZ
 /* stack */
 static bool stack_ordered(comp *c, bool is_call) {
     cpu_tso_mode t = c->a->cfg.tso;
-    if (t == CPU_TSO_NONE) return false;
+    if (!soft_order(c->a)) return false;
     if (t == CPU_TSO_STRICT) return true;
     return !(is_call || c->frame_private);
 }
@@ -1228,7 +1233,7 @@ bool lower_int(comp *c, const x86_insn *in) {
         }
         return true;
     }
-    case X_CPUID: call_spill(c, h_cpuid, 0); return true;
+    case X_CPUID: hw_fence(c); call_spill(c, h_cpuid, 0); return true;   /* CPUID serializes: no later load passes an earlier store */
     case X_RDTSC:
     case X_RDTSCP:
         if (c->a->rdtsc_mode) {

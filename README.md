@@ -8,7 +8,7 @@ This is a personal project, open for other developers to read. There are no plan
 
 ## How it works
 
-- **CPU:** x86-64 code is translated to Arm64 at run time, block by block, as it is first reached. The translated code keeps x86 memory ordering, which the game's threads rely on.
+- **CPU:** x86-64 code is translated to Arm64 at run time, block by block, as it is first reached. The translated code keeps x86 memory ordering, which the game's threads rely on. With an optional loader the processor keeps that order itself, see [Optional: x86 memory order in the processor](#optional-x86-memory-order-in-the-processor).
 - **System:** the Windows and Xbox APIs the game calls are reimplemented on macOS, including threads and synchronization, file I/O, DirectStorage, audio and GameInput.
 - **Memory:** the game's memory is mapped at its original addresses and shared with the GPU. Page protection catches writes to memory that backs a texture, so the Metal copy can be updated.
 - **Graphics:** D3D12 command lists are recorded into an internal command stream. One thread encodes it as Metal 4 commands for the graphics, async compute and copy queues.
@@ -38,9 +38,26 @@ Then open `build/xnative_launcher` and press Play. Without saves it begins a new
 
 FSR 4 is left out of a plain build. With a copy of fsr4-native-macos in `data/fsr4`, add `XNATIVE_BUILD_FSR4=1` to the `make` command.
 
-Some tests need recordings of the game that are not in the repository. The scripts in `tools/bench`, `tools/picture`, `tools/play` and `tools/sign` are the project's own test setup: they expect local folders such as `runs/` and `caches/` and are not made for use elsewhere.
+Some tests need recordings of the game that are not in the repository. The scripts in `tools/bench`, `tools/picture`, `tools/play` and `tools/sign` are the project's own test setup: they expect local folders such as `runs/` and `caches/` and are not made for use elsewhere, except `tools/play/get-order-loader.py` below.
 
 It is developed on one M5 Pro with 48 GB of memory and has not been tested on anything else. It is played with a controller; there is no mouse support.
+
+## Optional: x86 memory order in the processor
+
+Apple's processors can keep x86 memory order themselves. The translated code then needs no extra work on each load and store, which takes load off the game's threads. xnative uses this by default when it can, and the game also runs without it.
+
+macOS 27 allows it only for programs signed with a special entitlement from Apple, and xnative has none. It can start itself through a small signed program that does: the `wine` loader from [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), by the MetalSharp project. Only that loader is used. No Windows code runs through Wine.
+
+The loader is not included here. To add it:
+
+1. Run `tools/play/get-order-loader.py`. It asks first, then fetches only the four small files it needs (a download of about 4 MB) out of the [MetalSharp Wine 17.0 release](https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v17.0), checks the loader's checksum and signature, and puts it in `data/x86-order`. If you already have `MetalSharp-Wine-17.0-arm64.zip`, give its path and nothing is fetched. Other versions are not accepted.
+2. After `make run`, `build/xnative_run --order-check` says "granted" when it works.
+
+If the loader is missing or doesn't fit, the log says so and the game starts without it. To stop using it, delete `data/x86-order`.
+
+Apple's permission belongs to MetalSharp's signature, not to xnative. If it is ever withdrawn, the loader stops working and the game starts without it.
+
+MetalSharp Wine has [its own licences](https://github.com/metalsharp/MetalSharp-Wine/blob/v17.0/docs/LICENSES.md). xnative is not connected to the project.
 
 ## Code from other projects
 

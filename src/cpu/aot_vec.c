@@ -763,7 +763,7 @@ bool lower_vec(comp *c, const x86_insn *in) {
         int es = in->op == X_PEXTRB ? 0 : in->op == X_PEXTRW ? 1 : in->op == X_PEXTRD && in->o[0].size == 8 ? 3 : 2;
         int i = (int)in->imm & ((16 >> es) - 1);
         if (in->o[0].kind == O_MEM) {
-            if (es >= 2 || mem_ordered(c)) { EM(v_umov(es, 10, a, i)); store_int(c, in, 1 << es, 10); }
+            if (es >= 2 || mem_ordered(c) || c->a->cfg.tso == CPU_TSO_HW) { EM(v_umov(es, 10, a, i)); store_int(c, in, 1 << es, 10); }
             else { t = nvt(c); EM(v_dup(es, t, a, i)); store_v(c, in, 1 << es, t); }
         } else EM(v_umov(es, H(in->o[0].high8 ? d + 4u : (unsigned)d), a, i));
         return !c->bad;
@@ -778,7 +778,8 @@ bool lower_vec(comp *c, const x86_insn *in) {
     case X_VBROADCASTSS: case X_VBROADCASTSD: case X_VPBROADCASTB: case X_VPBROADCASTW: case X_VPBROADCASTD: case X_VPBROADCASTQ: {
         int es = in->op == X_VPBROADCASTB ? 0 : in->op == X_VPBROADCASTW ? 1 : in->op == X_VBROADCASTSS || in->op == X_VPBROADCASTD ? 2 : 3;
         if (in->o[1].kind == O_MEM) {
-            if (mem_ordered(c)) { load_int(c, in, 1 << es, 10); EM(v_dup_g(es, d, 10)); }
+            /* HW: no LD1R, the fault decoder does not know it */
+            if (mem_ordered(c) || c->a->cfg.tso == CPU_TSO_HW) { load_int(c, in, 1 << es, 10); EM(v_dup_g(es, d, 10)); }
             else { int e = addr_ea(c, in); EM(0x4D40C000u | (uint32_t)es << 10 | (uint32_t)(e << 5 | d)); } /* LD1R */
         } else EM(v_dup(es, d, a, 0));
         if (y) hi_put(c, d, d); else done(c, in, d);

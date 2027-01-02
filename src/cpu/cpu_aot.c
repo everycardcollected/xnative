@@ -2,6 +2,7 @@
 #define _DARWIN_C_SOURCE
 #include "aot_int.h"
 #include <arm_neon.h>
+#include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach_time.h>
 #include <math.h>
@@ -20,7 +21,7 @@ cpu_ctx *g_ctx_list;
 
 const char *cpu_status_name(cpu_status s) {
     static const char *const n[] = { "CPU_OK", "CPU_ERR_UNKNOWN_OP", "CPU_ERR_TRUNCATED", "CPU_ERR_BAD_LOCK", "CPU_ERR_JIT_FULL", "CPU_ERR_MISALIGNED",
-        "CPU_ERR_DIVIDE", "CPU_ERR_BAD_RIP", "CPU_ERR_TRAP", "CPU_ERR_PRIV", "CPU_ERR_NOMEM", "CPU_ERR_INTERNAL", "CPU_ERR_ACCESS" };
+        "CPU_ERR_DIVIDE", "CPU_ERR_BAD_RIP", "CPU_ERR_TRAP", "CPU_ERR_PRIV", "CPU_ERR_NOMEM", "CPU_ERR_INTERNAL", "CPU_ERR_ACCESS", "CPU_ERR_ORDER" };
     return (unsigned)s < sizeof n / sizeof n[0] ? n[s] : "?";
 }
 
@@ -261,7 +262,13 @@ void build_stubs(cpu_aot *a, slab *sl) {
     a_ldst(&s, 4, false, 12, R_CTX, CTX(host_busy), 17);
     a_mov(&s, 1, 19, 30);
     a_mov(&s, 1, 0, R_CTX); a_mov(&s, 1, 1, 10);
+    /* HW: the game's stores before a call come before what our function loads with acquire (is an event set?), and our stores before what
+     * the game loads after it. Ordered accesses (STLUR, LDAR) do that by themselves, plain ones wait behind a store-release and a
+     * load-acquire, cheaper than a DMB: STLUR xzr, [sp, #-8]; LDAR x17, [sp]. */
+    const bool pair = a->cfg.tso == CPU_TSO_HW;
+    if (pair) { E(0xD9000000u | (0x1ffu & (uint32_t)-8) << 12 | 31u << 5 | 31u); E(0xC8DFFC00u | 31u << 5 | 17u); }
     E(A_BLR(16));
+    if (pair) { E(0xD9000000u | (0x1ffu & (uint32_t)-8) << 12 | 31u << 5 | 31u); E(0xC8DFFC00u | 31u << 5 | 17u); }
     a_mov(&s, 1, 30, 19);
     a_ldst(&s, 4, true, 12, R_CTX, CTX(host_busy), 17);
     a_addsub_imm(&s, 0, true, false, 12, 12, 1);
@@ -280,12 +287,43 @@ void build_stubs(cpu_aot *a, slab *sl) {
     pthread_mutex_unlock(&stub_mu);
 }
 
+/* The processor's own x86 order.
+ * It belongs to the thread, is off in a new one whoever made it, and stays through system calls, signals and a fault server's edits of the
+ * thread's state (measured 2026-12-25, runs/research/second-opinions/x86-order/RESULT.md). So the mark is the thread's, not a cpu_ctx's:
+ * a pool worker makes many of those. */
+static int (*_Atomic g_order_set)(int);
+static _Atomic unsigned g_order_threads;
+static _Thread_local bool tl_order;
+static int order_set(int on) {
+    int (*f)(int) = atomic_load(&g_order_set);
+    if (!f) {
+        void *p = dlsym(RTLD_DEFAULT, "thread_set_x86_64_compat");
+        if (!p) return -1;
+        memcpy(&f, &p, sizeof f);
+        int (*none)(int) = NULL;
+        atomic_compare_exchange_strong(&g_order_set, &none, f);
+    }
+    return f(on);
+}
+bool cpu_order_ask(void) {
+    if (__builtin_expect(tl_order, 1)) return true;
+    if (order_set(1)) return false;
+    atomic_fetch_add(&g_order_threads, 1);
+    return tl_order = true;
+}
+bool cpu_order_available(void) { return tl_order || (!order_set(1) && !order_set(0)); }
+unsigned cpu_order_threads(void) { return atomic_load(&g_order_threads); }
+void cpu_order_test(int (*set)(int)) { atomic_store(&g_order_set, set); }
+
 /* lifecycle */
 static cpu_status fail(cpu_error *err, cpu_status st, const char *m) {
     if (err) { memset(err, 0, sizeof *err); err->status = st; snprintf(err->msg, sizeof err->msg, "%s", m); }
     return st;
 }
 cpu_aot *cpu_aot_create(const cpu_config *cfg, cpu_error *err) {
+    if (cfg && (cfg->tso == CPU_TSO_HW || cfg->ask_order)) {
+        if (!cpu_order_available()) { fail(err, CPU_ERR_ORDER, "the system refuses this program the processor's x86 order"); return NULL; }
+    }
     cpu_aot *a = calloc(1, sizeof *a);
     if (!a) { fail(err, CPU_ERR_NOMEM, "calloc"); return NULL; }
     if (cfg) a->cfg = *cfg;
@@ -419,8 +457,14 @@ void cpu_aot_stats(const cpu_aot *a, cpu_stats *o) {
 }
 void cpu_aot_set_fault_cb(cpu_aot *a, cpu_fault_cb cb, void *user) { pthread_mutex_lock(&a->pmu); a->fault_cb = cb; a->fault_user = user; pthread_mutex_unlock(&a->pmu); }
 
+/* The same pair as in s_thunk, for the ways that do not pass it (no_abi). */
+static inline void order_out(const cpu_ctx *c) {
+    if (c->aot->cfg.tso != CPU_TSO_HW) return;
+    uint64_t t = 0, u;
+    __asm__ volatile("stlr %1, [%2]\n ldar %0, [%2]" : "=&r"(u) : "r"(t), "r"(&t) : "memory");
+}
 /* thunks */
-static cpu_status rt_user(cpu_ctx *c, uint64_t t_) { const thunk *t = (const thunk *)(uintptr_t)t_; c->host_busy++; t->fn2(c, t->user); c->host_busy--; return CPU_OK; }
+static cpu_status rt_user(cpu_ctx *c, uint64_t t_) { const thunk *t = (const thunk *)(uintptr_t)t_; order_out(c); c->host_busy++; t->fn2(c, t->user); c->host_busy--; order_out(c); return CPU_OK; }
 static cpu_status rt_leaf(cpu_ctx *c, uint64_t t_) { /* no_abi fallback for leaf fast thunks */
     const thunk *th = (const thunk *)(uintptr_t)t_;
     switch (th->kind) {
@@ -643,6 +687,11 @@ static cpu_status run(cpu_ctx *c, uint64_t rip, bool push, cpu_error *err) {
     uint32_t *h = NULL;
     if (err) memset(err, 0, sizeof *err);
     memset(&c->err, 0, sizeof c->err);
+    if ((a->cfg.tso == CPU_TSO_HW || a->cfg.ask_order) && !cpu_order_ask()) {
+        fail(&c->err, CPU_ERR_ORDER, "this thread is refused the processor's x86 order: no translated code runs on it");
+        if (err) *err = c->err;
+        return CPU_ERR_ORDER;
+    }
     uint32_t tid = atomic_load(&c->tid);
     atomic_store(&c->tid, pthread_mach_thread_np(pthread_self()));
     /* Entries and indirect jumps share the lock-free lookup for translated blocks. */

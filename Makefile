@@ -255,7 +255,7 @@ $(BUILD)/test_fsr4_gpu: tests/unit/test_fsr4_gpu.m src/exec/exec_fsr4.h $(OBJ)/e
 $(BUILD)/test_fsr4_lamp_gpu: tests/unit/test_fsr4_lamp_gpu.m src/exec/exec_fsr4.h $(OBJ)/exec_fsr4.o | $(BUILD)
 	$(CC) $(OBJC_ARC) -Werror -Isrc/exec $< $(OBJ)/exec_fsr4.o $(FRAMEWORKS) -lc++ -o $@
 
-$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/exec_wide_check.inc src/exec/exec_wide_check.h src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
+$(OBJ)/exec_metal.o: src/exec/exec_metal.m src/exec/exec_wide_check.inc src/exec/exec_wide_check.h src/exec/exec_wide_proof.h src/exec/xn_plain_targets.inc src/exec/exec_gpu_span.h src/exec/exec_dark_watch.h src/exec/exec_flash_watch.h src/exec/xn_wait_check.inc src/exec/exec_dark_watch.inc src/exec/exec_nss.h src/exec/exec_anr.h src/exec/exec_redstone.h src/exec/exec_quick_bind.inc include/xn_rt_shaders.h src/exec/xn_pass_trace.h src/exec/exec_rb_slots.h src/exec/exec_p2_sched.h src/exec/exec_prof_detail.h src/exec/exec_upload.h src/exec/exec_fsr4.h src/exec/xn_bc.h src/exec/exec_dev.h src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h $(GPUC_DIR)/backend/dxil_abi.h include/xn_rawpages.h src/exec/exec_exit_drain.h src/exec/exec_rt.h src/exec/cache.h src/exec/exec_kernels.inc src/exec/exec_fg.inc src/exec/exec_fg_guard_core.h src/exec/exec_p2_fuse_core.h src/exec/exec_p2_fuse.h src/exec/exec_fg_math.h src/exec/exec_fg_motion_gate.h src/exec/exec_fg_dump.h src/exec/xn_observer_hub.h src/exec/xn_plan_digest.h src/exec/exec_access.h src/exec/exec_bar_defer.h src/exec/exec_bd_co.h src/exec/exec_msc_typeview.h src/exec/exec_msc_fmtview.h src/exec/exec_mtl4_recover.h src/mem/xn_ledger.h include/xn_observer.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
 	$(CC) $(OBJC_ARC) -Isrc/mem -I$(GPUC_DIR) -c $< -o $@
 
 $(OBJ)/exec_native_bind.o: src/exec/exec_native_bind.c src/exec/exec_native_bind.h $(GPUC_DIR)/v2/access2.h include/exec.h include/mem.h include/gpu_abi.h | $(OBJ)
@@ -1050,10 +1050,19 @@ $(BUILD)/test_m30_glue: tests/unit/test_m30_glue.c src/host/host_int.h $(HOST_LI
 
 unit_p5: $(BUILD)/test_m30_glue
 
+RUN_LINK = $(CC) $(OBJC_ARC) -Werror -Isrc/gfx -Isrc/exec -Isrc/mem -Isrc/replay src/app/xnative_run.m src/app/second_form_try.c src/app/xnative_precompile_ui.m src/app/xnative_window.m src/app/xnative_audio_macos.m $(FSR4_OBJ) $(FSR4_LIBS) $(OBJ)/xcap.o $(OBJ)/xcap_extract.o $(OBJ)/capture.o $(OBJ)/fcap.o $(HOST_LIB) $(OS_LIB) $(CPU_LIB) $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(SHADER_LIB) $(RUST_LIB) $(FRAMEWORKS) -framework AppKit -framework AudioToolbox -framework GameController -framework IOKit -framework MetalFX -framework ImageIO -framework CoreGraphics $(OPUS_LIB) -lz -lpthread
 $(BUILD)/xnative_run: $(OBJ)/fsr4.config include/xn_player_file.h include/xn_gfx_menu.h include/kid_mode.h include/xnative_codec.h include/xn_alloc_info.h include/xn_apu_blocks.h $(FSR4_OBJ) src/app/xnative_run.m src/app/second_form_try.c src/exec/xn_pass_trace.h src/app/xnative_title.inc include/xn_title_patch.h src/app/xnative_precompile_ui.m src/app/xnative_precompile_ui.h src/app/xnative_com_slot.h src/app/xnative_window.m src/app/xnative_audio_macos.m src/app/xnative_d3d12_bridge.inc src/app/xnative_control.inc include/xn_control.h include/xn_scene.h include/xn_slot_manifest.h src/app/xnative_xgr.inc src/app/xnative_wasapi.inc $(wildcard src/gfx/gfx_front.h) src/gfx/xn_tm_game.h src/exec/xn_tm_check.h src/exec/capture.h src/exec/exec_dev.h src/exec/exec_exit_drain.h src/exec/exec_maps_hold.h src/exec/exec_fg_motion_gate.h src/tex/tex_internal.h src/mem/xn_ledger.h $(OBJ)/xcap.o $(OBJ)/xcap_extract.o $(OBJ)/capture.o $(OBJ)/fcap.o $(HOST_LIB) $(OS_LIB) $(CPU_LIB) $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(SHADER_LIB) $(RUST_LIB) | $(BUILD)
-	$(CC) $(OBJC_ARC) -Werror -Isrc/gfx -Isrc/exec -Isrc/mem -Isrc/replay src/app/xnative_run.m src/app/second_form_try.c src/app/xnative_precompile_ui.m src/app/xnative_window.m src/app/xnative_audio_macos.m $(FSR4_OBJ) $(FSR4_LIBS) $(OBJ)/xcap.o $(OBJ)/xcap_extract.o $(OBJ)/capture.o $(OBJ)/fcap.o $(HOST_LIB) $(OS_LIB) $(CPU_LIB) $(GFX_LIB) $(APP_LIB) $(BUILD)/libxnative_core.a $(SHADER_LIB) $(RUST_LIB) $(FRAMEWORKS) -framework AppKit -framework AudioToolbox -framework GameController -framework IOKit -framework MetalFX -framework ImageIO -framework CoreGraphics $(OPUS_LIB) -lz -lpthread -o $@
+	$(RUN_LINK) -o $@
 
-run: $(BUILD)/xnative_run
+# The same program as a library, for the start behind the signed loader (include/xn_order_loader.h).
+$(BUILD)/behind/ntdll.so: $(BUILD)/xnative_run include/xn_order_loader.h
+	mkdir -p $(BUILD)/behind/aarch64-unix
+	$(RUN_LINK) -DXN_BEHIND_LIB -Dmain=xnative_main -dynamiclib -o $@
+	cp $@ $(BUILD)/behind/aarch64-unix/ntdll.so
+
+$(BUILD)/xnative_run: include/xn_order_loader.h
+
+run: $(BUILD)/xnative_run $(BUILD)/behind/ntdll.so
 
 # standalone AppKit settings launcher (no GPU, no runtime libs). Links only the scale parser so its render-height
 # labels round exactly like the runtime; `Launch Game` execve()s the sibling xnative_run.
@@ -3003,7 +3012,7 @@ test_stated: $(BUILD)/test_stated
 .PHONY: test_stated
 
 # Processor checks for the live comparison of compute group sizes.
-$(BUILD)/test_wide_check: tests/unit/test_wide_check.c src/exec/exec_wide_check.h src/exec/exec_bar_defer.h src/exec/exec_access.h include/mem.h | $(BUILD)
+$(BUILD)/test_wide_check: tests/unit/test_wide_check.c src/exec/exec_wide_proof.h include/exec.h include/gpu_abi.h $(GPUC_DIR)/backend/dxil_abi.h src/exec/exec_wide_check.h src/exec/exec_bar_defer.h src/exec/exec_access.h include/mem.h | $(BUILD)
 	$(CC) -arch arm64 -mmacosx-version-min=26.4 -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/exec $< -o $@
 .PHONY: test_wide_check
 test_wide_check: $(BUILD)/test_wide_check
@@ -3041,3 +3050,12 @@ test_airfence:
 .PHONY: test_airreads
 test_airreads:
 	@python3 -B tests/unit/test_airreads.py
+
+# test_order_loader.c: the start goes on without the signed loader whatever is wrong with it. order_broken: the test itself with one byte of its code changed.
+$(BUILD)/test_order_loader: tests/unit/test_order_loader.c include/xn_order_loader.h | $(BUILD)
+	$(CC) $(CFLAGS) -Werror $< -o $@
+$(BUILD)/order_broken: $(BUILD)/test_order_loader
+	python3 -c "import sys; b=bytearray(open(sys.argv[1],'rb').read()); i=b.find(b'a loader that grants'); assert i>0; b[i]^=1; open(sys.argv[2],'wb').write(b)" $< $@ && chmod +x $@
+test_order_loader: $(BUILD)/test_order_loader $(BUILD)/order_broken
+	$(BUILD)/test_order_loader $(BUILD)/order_broken
+.PHONY: test_order_loader

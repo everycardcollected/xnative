@@ -60,6 +60,14 @@ static inline int xnLeanIn(const uint64_t *set, unsigned n, uint64_t guest) {
 static inline int xnLeanDent(uint64_t guest) { return xnLeanIn(kXnLeanDents, sizeof kXnLeanDents / sizeof *kXnLeanDents, guest) && xnLeanSwitch("XNATIVE_LEAN_DENTS"); }
 static inline int xnCarFormats(uint64_t guest) { return xnLeanIn(kXnCarFormats, sizeof kXnCarFormats / sizeof *kXnCarFormats, guest) && xnLeanSwitch("XNATIVE_CAR_FORMATS"); }
 static inline int xnLeanBurnt(uint64_t guest) { return xnLeanIn(kXnLeanBurnt, sizeof kXnLeanBurnt / sizeof *kXnLeanBurnt, guest) && xnLeanSwitch("XNATIVE_LEAN_BURNT"); }
+enum { XN_CAR_RECORDED = 1, XN_CAR_DENT, XN_CAR_BURNT };
+static inline int xnCarFormatKind(uint64_t guest, int mesh) {
+  if (mesh) return xnLeanIn(kXnLeanBurnt, sizeof kXnLeanBurnt / sizeof *kXnLeanBurnt, guest) &&
+                  xnLeanSwitch("XNATIVE_CAR_FORMATS") ? XN_CAR_BURNT : 0;
+  if (xnCarFormats(guest)) return XN_CAR_RECORDED;
+  return xnLeanIn(kXnLeanDents, sizeof kXnLeanDents / sizeof *kXnLeanDents, guest) &&
+         xnLeanSwitch("XNATIVE_CAR_FORMATS") ? XN_CAR_DENT : 0;
+}
 static inline int xnQuadGround(uint64_t guest) { return xnLeanIn(kXnQuadGround, sizeof kXnQuadGround / sizeof *kXnQuadGround, guest) && xnLeanSwitch("XNATIVE_QUAD_GROUND"); }
 static inline int xnLargeMesh(uint64_t guest) {
   if (xnLeanIn(kXnLargeMesh, sizeof kXnLargeMesh / sizeof *kXnLargeMesh, guest)) return xnLeanSwitch("XNATIVE_LARGE_MESH");

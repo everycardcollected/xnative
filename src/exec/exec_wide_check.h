@@ -17,7 +17,8 @@ enum {
 };
 typedef enum {
   WC_OK, WC_BLIND, WC_UNBOUNDED, WC_ALIAS, WC_INEXACT, WC_TEXTURE, WC_EMPTY,
-  WC_BAD_RANGE, WC_TOO_BIG, WC_UNMAPPED, WC_BUILDING, WC_UNAVAILABLE, WC_SKIP_COUNT
+  WC_BAD_RANGE, WC_TOO_BIG, WC_UNMAPPED, WC_BUILDING, WC_UNAVAILABLE,
+  WC_NO_PROOF, WC_PROOF_INPUT, WC_PROOF_ALIAS, WC_PROOF_BIND, WC_PROOF_RECORDS, WC_PROOF_MODE, WC_SKIP_COUNT
 } XnWcSkip;
 
 typedef struct {
@@ -95,13 +96,14 @@ typedef struct {
 } XnWcResult;
 typedef struct {
   uint64_t checks, changed, different, repeats, repeat_diff, planted, seen, errors;
-  uint64_t first_ticket;
+  uint64_t unproved, first_ticket;
   uint32_t first_byte, normal, actual, mode;
 } XnWcTotals;
 
 typedef struct XnWcRow {
   uint64_t shader, selected, last_seen, last_pick, refused[WC_SKIP_COUNT];
   uint32_t largest;   // bytes of the largest range set seen, also when it was refused
+  uint32_t needs_proof;
   XnWcTotals completed;
   struct XnWcRow *next;
 } XnWcRow;
@@ -197,7 +199,7 @@ static inline void xnWcRecord(XnWcTotals *t, uint64_t ticket, unsigned mode, uin
 }
 
 static inline int xnWcPassed(const XnWcTotals *t, uint64_t selected) {
-  return t->checks && t->checks == selected && t->changed && !t->errors && !t->different &&
+  return t->checks && t->checks == selected && t->changed && !t->errors && !t->unproved && !t->different &&
          !t->repeat_diff && t->seen == t->planted;
 }
 static inline void xnWcAdd(XnWcTotals *a, const XnWcTotals *b) {
@@ -209,6 +211,7 @@ static inline void xnWcAdd(XnWcTotals *a, const XnWcTotals *b) {
   a->planted += b->planted;
   a->seen += b->seen;
   a->errors += b->errors;
+  a->unproved += b->unproved;
 }
 
 static inline void xnWcLine(char *line, size_t cap, const char *label, const XnWcTotals *t, const char *verdict) {
@@ -219,15 +222,20 @@ static inline void xnWcLine(char *line, size_t cap, const char *label, const XnW
 }
 static inline int xnWcReport(const XnWcBook *b, FILE *out) {
   static const char *const skips[] = {"ok", "blind", "unbounded", "alias", "inexact", "texture",
-    "no writes", "bad range", "over 256 MiB", "unmapped", "building", "unavailable"};
+    "no writes", "bad range", "over 256 MiB", "unmapped", "building", "unavailable",
+    "no write proof", "proof input unavailable", "output overlaps proof input",
+    "unexpected binding", "record bounds", "unsupported descriptor mode"};
   _Static_assert(sizeof skips / sizeof *skips == WC_SKIP_COUNT, "one label for each reason");
   XnWcTotals total = {0};
   int pass = 1;
   char line[1024];
   for (const XnWcRow *r = b->rows; r; r = r->next) {
-    if (!r->selected) {
+    if (!r->selected || r->completed.unproved == r->selected) {
+      if (r->needs_proof) pass = 0;
+      if (r->selected) { pass = 0; xnWcAdd(&total, &r->completed); }
       fprintf(out, "[WIDE_CHECK] %016" PRIx64 " NOT CHECKED, largest %u KiB |", r->shader, r->largest >> 10);
       for (unsigned i = 1; i < WC_SKIP_COUNT; i++) if (r->refused[i]) fprintf(out, " %s %" PRIu64, skips[i], r->refused[i]);
+      if (r->completed.unproved) fprintf(out, " live proof failed %" PRIu64, r->completed.unproved);
       fputc('\n', out);
       continue;
     }
@@ -244,13 +252,17 @@ static inline int xnWcReport(const XnWcBook *b, FILE *out) {
                t->mode == WC_PLANT ? "planted" : t->mode == WC_REPEAT ? "repeat" : "wide",
                t->first_ticket, t->first_byte, t->normal, t->actual);
     }
-    fprintf(out, "%s\n", line);
+    fprintf(out, "%s", line);
+    if (r->needs_proof) for (unsigned i = 1; i < WC_SKIP_COUNT; i++)
+      if (r->refused[i]) fprintf(out, " | %s %" PRIu64, skips[i], r->refused[i]);
+    if (t->unproved) fprintf(out, " live proof failed %" PRIu64, t->unproved);
+    fputc('\n', out);
   }
   pass &= xnWcPassed(&total, b->selected) && total.repeats && total.planted &&
           total.repeats == b->selected / 8 && total.planted == b->selected / 9;
   xnWcLine(line, sizeof line, "total", &total, pass ? "PASS" : "FAIL");
   size_t used = strlen(line);
-  used += snprintf(line + used, sizeof line - used, " selected %" PRIu64 " | skipped", b->selected);
+  used += snprintf(line + used, sizeof line - used, " selected %" PRIu64 " live proof failed %" PRIu64 " | skipped", b->selected, total.unproved);
   for (unsigned i = 1; i < WC_SKIP_COUNT && used < sizeof line; i++)
     used += snprintf(line + used, sizeof line - used, " %s %" PRIu64, skips[i], b->skipped[i]);
   fprintf(out, "%s\n", line);

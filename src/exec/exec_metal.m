@@ -41,7 +41,7 @@ static inline int may_store_mem(const ExecObject *o) { return !o || !(o->stage_s
 #include "exec_rp_keep.h"
 #include "exec_ind_plan.h"
 #include "exec_bar_defer.h"
-#include "exec_wide_check.h"
+#include "exec_wide_proof.h"
 #include "exec_bd_tex.h"
 #include "exec_bd_co.h"   // BAR_DEFER x CULL_OVERLAP composition
 #include "exec_rb_slots.h"
@@ -263,13 +263,14 @@ typedef struct WideSample {
   union { XnWcResult value; uint8_t block[256]; } result[WC_MODES];
   struct WideSample *next;
   XnWcRow *row;
+  XnWcGate *gate;
   uint32_t words, modes;
 } WideSample;
 @interface WideCheck : NSObject { @public
   XnWcBook book;
   id<MTLBuffer> copies;
   id<MTL4ArgumentTable> table;
-  id<MTLComputePipelineState> compare, first;
+  id<MTLComputePipelineState> compare, first, verify;
   _Atomic int ready;
   BOOL registered, reported;
 } @end
@@ -1154,7 +1155,7 @@ uint32_t g_xn_wide_start, g_xn_wide_groups, g_xn_wide_check;
 static _Atomic uint32_t g_wide_picture;
 __attribute__((constructor)) static void wide_env(void) {
   const char *v = getenv("XNATIVE_WIDE_GROUPS");
-  g_xn_wide_start = v && (!strcmp(v, "1") || !strcmp(v, "2")) ? (uint32_t)(v[0] - '0') : 0u;
+  g_xn_wide_start = v && (v[0] == '1' || v[0] == '2') && !v[1] ? (uint32_t)(v[0] - '0') : 0u;
   g_xn_wide_groups = g_xn_wide_start != 0u;
 }
 // READY_AT_FRAME (exec_ready_at_frame.h) holds new pipelines until the next picture.
@@ -1219,9 +1220,10 @@ static void text_report(void) {
   for (int i = 0; i < 64 && g_text_uses[i].req; i++)
     fprintf(stderr, "[TEXT_FACTS] plan %016llx: facts held %llu of %llu\n", (unsigned long long)g_text_uses[i].plan, (unsigned long long)g_text_uses[i].held, (unsigned long long)g_text_uses[i].asked);
 }
-// XNATIVE_CAR_FORMATS, "set CAR_FORMATS 0|1": the cars' versions with fixed formats (kXnCarFormats). Encoding thread: what their draws got. With
+// XNATIVE_CAR_FORMATS, "set CAR_FORMATS 0|1|2" (2: only the programs version 87 had, to time the later ones): the cars' versions with fixed formats (xn_lean_geometry.h). Encoding thread: what their draws got. With
 // XNATIVE_CAR_FORMATS=2 a line every 300 pictures.
 uint32_t g_xn_car_formats = 1u;
+static inline int carFormatsOn(uint8_t kind) { const uint32_t v = __atomic_load_n(&g_xn_car_formats, __ATOMIC_RELAXED); return v == 2u ? kind == XN_CAR_RECORDED : v != 0u; }
 enum { CAR_FIXED, CAR_OFF, CAR_NONE, CAR_LATE, CAR_REST, CAR_REFUSED, CAR_WAYS };
 static struct { uint64_t n[CAR_WAYS]; uint32_t pic, tell; } g_car;
 static __attribute__((noinline)) void car_note(int way, uint32_t pic) {
@@ -9040,7 +9042,7 @@ static void render_draws(__unsafe_unretained ExecMetal *d, id<MTL4RenderCommandE
           spec = NULL;
         }
         int car_way = spec ? CAR_REFUSED : CAR_NONE;
-        if (__builtin_expect(o->car, 0) && spec && !__atomic_load_n(&g_xn_car_formats, __ATOMIC_RELAXED)) { kept_spec = spec; spec = NULL; car_way = CAR_OFF; }
+        if (__builtin_expect(o->car, 0) && spec && !carFormatsOn(o->car)) { kept_spec = spec; spec = NULL; car_way = CAR_OFF; }
         const ExecObject *const class_tried = spec && (((spec->geom_msc_abi ? ((const DxilAbi *)spec->geom_msc_abi)->flags : 0u) | (spec->msc_abi ? ((const DxilAbi *)spec->msc_abi)->flags : 0u)) &
                                                        DXIL_ABI_F_SLOT_CLASSES) ? spec : NULL;
         if (class_tried && !execNbClassTry(st, g_ready_pic)) { kept_spec = spec; spec = NULL; car_way = CAR_REST; }   // given up for now; still there for a draw o cannot bind
@@ -16432,7 +16434,7 @@ static void dispatch_one(__unsafe_unretained ExecMetal *d, const ExecStream *s, 
     if (!__builtin_expect(__atomic_load_n(&g_xn_wide_check, __ATOMIC_RELAXED) != 0, 0) ||
         !wide_check_dispatch(d, e, o->facts_guest[1], bd_t ? &bd_coll : NULL,
                              (o->stage_stores | use_o->stage_stores) & XN_STAGE_STORES_IMG,
-                             pso, (__bridge id<MTLComputePipelineState>)wide, n, g, wide_threads))
+                             ran_msc ? use_o : NULL, b, s, pso, (__bridge id<MTLComputePipelineState>)wide, n, g, wide_threads))
       [e dispatchThreads:MTLSizeMake(wide_threads, n.height, n.depth) threadsPerThreadgroup:MTLSizeMake(XN_WIDE_THREADS, 1, 1)];
   } else {
     MTLSize mn = n;
@@ -25158,7 +25160,7 @@ ExecHandle execPipelineEx(Exec *e, const ExecPipelineDesc *x, ExecPipeOutcome *o
   const BOOL marks = !x->compute_lib && !x->mesh && x->targets == 1u && x->format[0] == (uint32_t)MTLPixelFormatRGBA32Uint;
   o.parts = marks && (x->guest_hash[0] == 0x2e71c21ba72a74f9ull || x->guest_hash[0] == 0x128004ff3449dce9ull);   // LIVE_PARTS
   o.wire = x->mesh && x->guest_hash[0] == WA_GEOM && x->guest_hash[1] == WA_PIXEL && x->geom_msc_abi;   // whether our program fits it is asked at each draw (wa_own): that program may be finished later than this pipeline
-  o.car = !x->compute_lib && !x->mesh && xnCarFormats(x->guest_hash[0]);
+  o.car = x->compute_lib ? 0u : (uint8_t)xnCarFormatKind(x->guest_hash[0], x->mesh);
   o.guest_geom = x->compute_lib ? 0ull : x->guest_hash[0];   // xn_look_marks.h: which vertex shader of the game this is
 
   // Content-hashed sharded Metal 4 pipeline cache (ignores caller-supplied x->key).

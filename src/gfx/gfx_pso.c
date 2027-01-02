@@ -916,7 +916,7 @@ static void scWrite(const char *path, const ShaderOutput *so) {
 
 typedef struct {
   char class_path[704];
-  ShaderCompileOpts *car_opt;   // Exact options of the general vertex stage, including its inputs and outputs.
+  ShaderCompileOpts *car_opt;   // Exact options of the general geometry stage, including its inputs and outputs.
   void *lib; size_t bytes; ShaderReflect r; char sc_hex[17]; size_t stage_metallib_bytes; uint8_t sc_hit;
   ExecBindSlot *bind_slots; uint32_t nbind_slots; uint64_t bind_plan_hash;
   void *msc_abi; uint32_t msc_abi_bytes;
@@ -1173,6 +1173,10 @@ static void psoClassRun(GfxDevice *d, GfxPso *p, int is_rect, PsoClassDefer *c) 
         *job = *c;
         if (gfxNbQueueClass(d, c->base, job)) { memset(c, 0, sizeof *c); return; }
         free(job);
+      }
+      if (classCarKind(c->st[0].r.stage, c->e.guest_hash[0]) != XN_CAR_RECORDED) {
+        psoClassDrop(c);
+        return;
       }
     }
     if (!legacy_inline && atomic_load_explicit(&d->pso_waiters, memory_order_acquire) != 0 &&
@@ -1726,7 +1730,7 @@ static HRESULT stageEx(GfxDevice *d, GfxPso *p, int slot, ShaderStage want, cons
     so.nbind_slots = 0u;
   }
   if (hr == S_OK && so.msc_abi && so.msc_abi_bytes > 0u) {
-    if (record_plan && want == SHADER_STAGE_VERTEX && g_sc_ok && p->lazy && xnCarFormats(p->lazy->desc.guest_hash[0])) {
+    if (record_plan && slot == 0 && g_sc_ok && p->lazy && classCarKind(want, p->lazy->desc.guest_hash[0])) {
       o->car_opt = malloc(sizeof opt);
       if (o->car_opt) *o->car_opt = opt;
     }
@@ -5609,32 +5613,45 @@ static int wlBuildClassStage(const ShaderOutput *so, const uint8_t *code, size_t
   ShaderCompileOpts o2 = *opt;
   (void)stageAsk(so->reflect.stage, code, len, &o2);
   const uint64_t guest = gfxHash(code, len);
-  const int car = so->reflect.stage == SHADER_STAGE_VERTEX && xnCarFormats(guest);
-  if (car) o2.target_uint_mask |= SHADER_VERTEX_FORM_ONCE;
+  const int car = classCarKind(so->reflect.stage, guest);
+  const int new_car = car == XN_CAR_DENT || car == XN_CAR_BURNT;
+  if (car == XN_CAR_RECORDED || car == XN_CAR_DENT) o2.target_uint_mask |= SHADER_VERTEX_FORM_ONCE;
   opt = &o2;
   char key[640], cpath[704];
   scKeyPath(mscMode(so->reflect.stage), key, so->reflect.stage, opt, code, len);
-  snprintf(cpath, sizeof cpath, "%s.classes", key);
+  VariantProof vp = {0};
+  if (new_car) {
+    FILE *f = slotFactsOpen();
+    const int use = classNewCarFacts(f, so, guest, car, &vp);
+    if (f) fclose(f);
+    if (!use) return 0;
+    // Keep each observed tuple with its own optional stage, including 16-bit modes.
+    Sha sh;
+    uint8_t digest[32];
+    char hex[65];
+    shaInit(&sh);
+    shaAdd(&sh, &vp, sizeof vp);
+    shaEnd(&sh, digest);
+    hexEncode32(hex, digest);
+    snprintf(cpath, sizeof cpath, "%.*s.car.%.16s.st.classes", (int)strlen(key) - 3, key, hex);
+  } else snprintf(cpath, sizeof cpath, "%s.classes", key);
   ShaderOutput spec = {0};
-  if (scRead(cpath, &spec) &&
-      so->reflect.stage == spec.reflect.stage &&
-      classCompatible(&spec, so->msc_abi, so->bind_plan_hash, so->bind_slots, so->nbind_slots)) {
+  if (scRead(cpath, &spec) && classStageCompatible(&spec, so, car)) {
     out_path[0] = '\0';   // already cached on disk; caller skips redundant scWrite
     *out_spec = spec;
     return 1;
   }
   shaderFree(&spec);
   memset(&spec, 0, sizeof spec);
-  FILE *f = slotFactsOpen();
-  if (!f) return 0;
-  VariantProof vp = {0};
-  int use = classFacts(f, classKey(so->bind_plan_hash, so->nbind_slots, guest), so->nbind_slots, so->msc_abi, &vp);
-  fclose(f);
-  if (car) use = classCarFacts(so, guest, &vp);
-  if (!use) return 0;
-  if (compileStage(1, code, len, opt, &vp, &spec) == SHADER_OK &&
-      so->reflect.stage == spec.reflect.stage &&
-      classCompatible(&spec, so->msc_abi, so->bind_plan_hash, so->bind_slots, so->nbind_slots)) {
+  if (!new_car) {
+    FILE *f = slotFactsOpen();
+    if (!f) return 0;
+    int use = classFacts(f, classKey(so->bind_plan_hash, so->nbind_slots, guest), so->nbind_slots, so->msc_abi, &vp);
+    fclose(f);
+    if (car == XN_CAR_RECORDED) use = classCarFacts(so, guest, &vp);
+    if (!use) return 0;
+  }
+  if (compileStage(1, code, len, opt, &vp, &spec) == SHADER_OK && classStageCompatible(&spec, so, car)) {
     snprintf(out_path, 704, "%s", cpath);
     *out_spec = spec;
     return 1;
@@ -5663,7 +5680,11 @@ ExecHandle gfxPsoBuildClass(GfxDevice *d, GfxPso *p, PsoClassDefer *job) {
             (unsigned long long)job->e.guest_hash[0], (unsigned long long)classKey(st->bind_plan_hash, st->nbind_slots, job->e.guest_hash[0]),
             st->nbind_slots, !ready ? "unavailable" : path[0] ? "built" : "cached", typed, a && (a->flags & DXIL_ABI_F_VERTEX_ONCE));
   }
-  if (!ready) return 0;
+  if (!ready) {
+    if (classCarKind(st->r.stage, job->e.guest_hash[0]) != XN_CAR_RECORDED)
+      loadClassPipelines(d, p, job->base, &job->e, job->st, &job->layers, job->is_compute);
+    return 0;
+  }
   ExecPipelineDesc alt = job->e;
   alt.nb_is_specialized = EXEC_BUILD_CLASS_ASYNC;
   alt.geometry_lib = spec.ir_bytes;
@@ -6034,7 +6055,7 @@ static void *wlWorker(void *arg) {
         const int is_cs = h->kind == 2u;
         const unsigned subst = is_cs ? 1u : ((so[0].msc_abi ? 1u : 0u) | (so[1].msc_abi ? 2u : 0u));
         if (subst && useSlotFacts()) wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, subst);
-        else if (h->kind == 0u && (subst & 1u) && xnCarFormats(e.guest_hash[0]))
+        else if (!is_cs && (subst & 1u) && classCarKind(so[0].reflect.stage, e.guest_hash[0]))
           wlCompileClasses(w->exec, &e, so, it, &geom_opt, &class_opt, 1u);
         execReleaseAfterQueued(w->exec, ph);
         it->status = WL_COMPILED;

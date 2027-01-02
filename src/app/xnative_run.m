@@ -580,6 +580,7 @@ struct XnRuntime {
   struct {
     int active;
     mach_port_t mach_thr;
+    uint64_t cpu0;   // its processor time before this call: a pool worker comes back many times
     uint64_t entry_va, start_arg;
     cpu_ctx *ctx;
     const char *last_fn;
@@ -626,7 +627,8 @@ static uint64_t rt_snapshot_guest_cpu_ns(XnRuntime *rt) {
   pthread_mutex_lock(&rt->thr_mu);
   for (int i = 0; i < 128; i++) {
     if (rt->live_thrs[i].active && rt->live_thrs[i].mach_thr != MACH_PORT_NULL) {
-      sum += gfxFrontMachThreadCpuNs((uint32_t)rt->live_thrs[i].mach_thr);
+      const uint64_t now = gfxFrontMachThreadCpuNs((uint32_t)rt->live_thrs[i].mach_thr);
+      if (now > rt->live_thrs[i].cpu0) sum += now - rt->live_thrs[i].cpu0;
     }
   }
   pthread_mutex_unlock(&rt->thr_mu);
@@ -3191,7 +3193,7 @@ static bool rt_try_scalar_in(XnRuntime *rt, uint64_t addr, unsigned bytes, bool 
   ID3D12Device2 *dev = atomic_load_explicit(&rt->inner_gfx_dev, memory_order_acquire);
   if (dev && gfxFaultIsInline(dev, addr)) return false;
   // cpu_aot passes an unaligned address only for a plain load / store (cpu_aot.h try_scalar).
-  if (addr & (bytes - 1)) return memTryScalarUnaligned(rt->mem, addr, bytes, write ? MEM_W : MEM_R, perform, arg) != 0;
+  if (bytes > 8 || addr & (bytes - 1)) return memTryScalarUnaligned(rt->mem, addr, bytes, write ? MEM_W : MEM_R, perform, arg) != 0;
   return memTryScalar(rt->mem, addr, bytes, write ? MEM_W : MEM_R, perform, arg) != 0;
 }
 
@@ -6667,6 +6669,7 @@ static int rt_cpu_call_body(XnRuntime *rt, cpu_ctx *c, uint64_t rip, const uint6
       if (!rt->live_thrs[i].active && !rt->live_thrs[i].dead) {
         rt->live_thrs[i].active = 1;
         rt->live_thrs[i].mach_thr = mach_thread_self();
+        rt->live_thrs[i].cpu0 = gfxFrontMachThreadCpuNs((uint32_t)rt->live_thrs[i].mach_thr);
         rt->live_thrs[i].entry_va = rip;
         rt->live_thrs[i].start_arg = nargs >= 1 ? args[0] : 0;
         rt->live_thrs[i].ctx = c;
@@ -6693,8 +6696,8 @@ static int rt_cpu_call_body(XnRuntime *rt, cpu_ctx *c, uint64_t rip, const uint6
     pthread_mutex_lock(&rt->thr_mu);
     mach_port_t mp = rt->live_thrs[thr_slot].mach_thr;
     if (mp != MACH_PORT_NULL) {
-      atomic_fetch_add_explicit(&rt->retired_guest_cpu_ns, gfxFrontMachThreadCpuNs((uint32_t)mp),
-                                memory_order_relaxed);
+      const uint64_t now = gfxFrontMachThreadCpuNs((uint32_t)mp), was = rt->live_thrs[thr_slot].cpu0;
+      if (now > was) atomic_fetch_add_explicit(&rt->retired_guest_cpu_ns, now - was, memory_order_relaxed);
     }
     rt->live_thrs[thr_slot].active = 0;
     rt->live_thrs[thr_slot].ctx = NULL;
@@ -6717,6 +6720,12 @@ static int rt_cpu_call_body(XnRuntime *rt, cpu_ctx *c, uint64_t rip, const uint6
            (unsigned long long)rip, fault_mod ? fault_mod->name : "?",
            (unsigned long long)(fault_mod ? cerr.rip - fault_mod->base : cerr.rip), cpu_status_name(st), cerr.msg,
            dead_total);
+    if (st == CPU_ERR_ORDER && !atomic_load(&rt->stopping)) {
+      rt_set_exit_code_if_zero(rt, 96);
+      rt_log("[GUEST_THREAD_DIED] a thread without the processor's x86 order: stopping the run; exit 96");
+      atomic_store(&rt->stopping, 1);
+      gfxFramePacerShutdown(&rt->pacer);
+    }
     rt_log("guest callback rip=0x%llx stopped: %s (%s) err_rip=0x%llx",
            (unsigned long long)rip, cpu_status_name(st), cerr.msg, (unsigned long long)cerr.rip);
     rt_log("  RAX=%016llx RBX=%016llx RCX=%016llx RDX=%016llx RSI=%016llx RDI=%016llx RBP=%016llx RSP=%016llx",
@@ -7254,6 +7263,8 @@ static void *rt_heartbeat_thread(void *arg) {
     ExecCounts ec = execCount(rt->exec);
     cpu_stats cs = {0};
     cpu_aot_stats(rt->aot, &cs);
+    if (hb_ticks % 32 == 0) rt_log("[X86_ORDER] threads on which the processor keeps the order %u; loads and stores translated %llu, written plain %llu; places on protected pages moved out of line %llu",
+                                   cpu_order_threads(), (unsigned long long)cs.mem_total, (unsigned long long)cs.mem_elided, (unsigned long long)cs.scalar_promoted);
     const MemCounts mc_nh = rt->mem ? memCount(rt->mem) : (MemCounts){0};
     uint64_t acb = 0, aund_cb = 0;
     uint32_t aout_pk = 0;
@@ -9549,8 +9560,69 @@ static int rt_validate_capture_dir(const char *raw_dir, const char *cache_dir,
 
 #include "xn_runtime_metal.h"
 extern int (*shaderSystemCompiler)(const char *, size_t, int, int, uint8_t **, size_t *, char[160]);   // compile/metal.c
+// XNATIVE_X86_ORDER=auto, hw or ask: the program starts again behind a loader macOS grants the processor's own x86 memory order (include/xn_order_loader.h).
+// The loader loads behind/ntdll.so, this same file compiled with -DXN_BEHIND_LIB, and calls __wine_main below. Same process id, arguments and environment.
+// auto goes on without it, with one line in the log, when something is missing. hw and ask then end the start.
+#include <dlfcn.h>
+#ifdef XN_BEHIND_LIB
+int xnative_main(int argc, char **argv);
+__attribute__((visibility("default"))) void __wine_main(int argc, char **argv);
+void __wine_main(int argc, char **argv) {
+  unsetenv("WINEDLLPATH");
+  int (*compat)(int) = (int (*)(int))dlsym(RTLD_DEFAULT, "thread_set_x86_64_compat");
+  const int rc = compat ? compat(1) : -1;
+  if (compat && rc == 0) compat(0);
+  const bool check = argc == 2 && !strcmp(argv[1], "--order-check");
+  fprintf(stderr, "[X86_ORDER] behind the signed loader: the processor's x86 memory order is %s (answer %d)\n", rc == 0 ? "granted" : "REFUSED", rc);
+  if (check) exit(rc == 0 ? 0 : 1);
+  const char *want = getenv("XNATIVE_X86_ORDER");
+  if (want && !strcmp(want, "auto")) {
+    if (rc == 0) setenv("XNATIVE_X86_ORDER", "hw", 1);
+    else unsetenv("XNATIVE_X86_ORDER");
+  }
+  @autoreleasepool { NSProcessInfo.processInfo.processName = @"xnative_run"; }
+  exit(xnative_main(argc, argv));
+}
+#else
+#include "xn_order_loader.h"
+static void xn_behind_restart(int argc, char **argv) {
+  const bool check = argc == 2 && !strcmp(argv[1], "--order-check");
+  const char *want = getenv("XNATIVE_X86_ORDER");
+  if (!check && (!want || !*want)) return;
+  const bool must = check || strcmp(want, "auto") != 0;
+  // helpers that only compile or look something up run no game code
+  if (!check && argc > 1 && (!strcmp(argv[1], "--stage-keys") || !strcmp(argv[1], "--compile-stage") || !strcmp(argv[1], "--second-form"))) return;
+  const char *why = NULL;
+  char root[PATH_MAX], raw[PATH_MAX], program[PATH_MAX], loader[PATH_MAX], libs[PATH_MAX];
+  uint32_t n = sizeof raw;
+  if (getenv("XN_PROGRAM")) why = "the loader did not start our library";
+  else if (_NSGetExecutablePath(raw, &n) || !realpath(raw, program)) why = "the program does not find its own path";
+  else if (!xnRepoRoot(root, sizeof root)) why = "the program does not find its folder";
+  else why = xnOrderLoader(root, program, loader, libs);
+  if (!why) {
+    setenv("XNATIVE_ROOT", root, 0);   // the loader's own place says nothing about ours
+    setenv("XN_PROGRAM", program, 1);
+    setenv("WINEDLLPATH", libs, 1);
+    fflush(stderr);
+    if (!check) why = xnOrderProbe(loader, program, 10);
+    if (!why) {
+      execv(loader, argv);
+      why = strerror(errno);
+    }
+    unsetenv("XN_PROGRAM");
+    unsetenv("WINEDLLPATH");
+  }
+  fprintf(stderr, "[X86_ORDER] %s the processor's x86 memory order: %s\n", must ? "no start with" : "the game runs without", why);
+  if (must) exit(2);
+  unsetenv("XNATIVE_X86_ORDER");
+}
+#endif
+
 int main(int argc, char **argv) {
   shaderSystemCompiler = xnRuntimeMetal;
+#ifndef XN_BEHIND_LIB
+  xn_behind_restart(argc, argv);
+#endif
   @autoreleasepool {
     // zero env == the proven production stack (include/xn_prod_defaults.h). Must run first, single-threaded,
     // before anything reads these names (src/gpuc included). Explicit values, including "0", are never overwritten.
@@ -10134,10 +10206,18 @@ int main(int argc, char **argv) {
     OsMemOps mops = osMemXn(rt->mem);
     osSpaceInit(&rt->space, &mops);
 
+    // XNATIVE_X86_ORDER: who keeps x86's memory order. Unset: the translated code (ordered loads and stores). "hw": the processor, and the
+    // code is plain. "ask": the code, on threads that ask for the processor's order as well (prices the switch itself). "auto" has become
+    // "hw" or unset by now (xn_behind_restart, __wine_main). A thread that is refused ends the run, never a silent change back.
+    const char *xord = getenv("XNATIVE_X86_ORDER");
+    const bool order_hw = xord && strcmp(xord, "hw") == 0, order_ask = xord && strcmp(xord, "ask") == 0;
+    if (xord && *xord && !order_hw && !order_ask) { rt_log("FATAL: XNATIVE_X86_ORDER=%s: hw or ask", xord); return 2; }
+    if (order_hw && tso_none) { rt_log("FATAL: --tso-none and XNATIVE_X86_ORDER=hw exclude each other"); return 2; }
     cpu_config ccfg = {
       .cache_size = 384u * 1024u * 1024u,
       .slab_size = 96u * 1024u * 1024u,
-      .tso = tso_none ? CPU_TSO_NONE : CPU_TSO_ELIDED,
+      .tso = tso_none ? CPU_TSO_NONE : order_hw ? CPU_TSO_HW : CPU_TSO_ELIDED,
+      .ask_order = order_ask,
       .tso_rcpc = !tso_none,
       .tso_split_vec = !tso_none,
       .fault_mode = CPU_FAULT_MACH,
@@ -10150,6 +10230,7 @@ int main(int argc, char **argv) {
     cpu_error cerr = {0};
     rt->aot = cpu_aot_create(&ccfg, &cerr);
     if (!rt->aot) { rt_log("FATAL: cpu_aot_create: %s", cerr.msg); return 1; }
+    rt_log("[X86_ORDER] %s", order_hw ? "kept by the processor, plain code" : order_ask ? "kept by the code, processor's order asked for as well" : tso_none ? "NOT KEPT (--tso-none)" : "kept by the code");
     { const char *e = getenv("XNATIVE_MEMGATE"); g_hand_on = e && (e[0] == '1' || e[0] == '3'); }
     cpu_aot_set_fault_cb(rt->aot, rt_fault_cb, rt);
     // Create M30Glue (HostRt + Win32 + EH + TLS + DirectStorage + GameInput + Audio)

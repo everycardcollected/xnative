@@ -111,9 +111,81 @@ static void cars(void) {
   OK(!classCompatible(&spec, &a, 0, NULL, 0));
 }
 
+static void otherCars(void) {
+  const uint64_t dent = 0x2e71c21ba72a74f9ull, burnt = 0x6d254157e64ac8d3ull;
+  unsigned dents = 0;
+  for (unsigned i = 0; i < sizeof kXnLeanDents / sizeof *kXnLeanDents; i++)
+    dents += classCarKind(SHADER_STAGE_VERTEX, kXnLeanDents[i]) == XN_CAR_DENT;
+  OK(dents == 26);
+  // Use test bindings for these guest hashes. The observations come from the test's facts file.
+  static DxilAbi base_abi, spec_abi;
+  base_abi.flags = DXIL_ABI_F_GLOBAL_HEAP | DXIL_ABI_F_BUF_SIZES;
+  base_abi.n_res_heap = 3;
+  base_abi.res_heap[0] = R(0xfffe, 8, 1664, DX_BIND_TYPED_SRV, 0);
+  base_abi.res_heap[1] = R(0xfffe, 8, 2432, DX_BIND_TYPED_SRV, 0);
+  base_abi.res_heap[2] = R(0, 0xffff, 0, DX_BIND_SRV, 3);
+  const ExecBindSlot slot = {0};
+  ShaderOutput base = {.reflect.stage = SHADER_STAGE_VERTEX, .msc_abi = &base_abi, .msc_abi_bytes = sizeof base_abi,
+                       .bind_slots = (void *)&slot, .nbind_slots = 1, .bind_plan_hash = 0x1234};
+  unsigned char lib = 1;
+  VariantProof vp;
+  char rows[4096], learned[2048];
+  int kind = classCarKind(base.reflect.stage, dent);
+  OK(kind == XN_CAR_DENT && !classCarKind(SHADER_STAGE_VERTEX, burnt) && !classCarKind(SHADER_STAGE_MESH, dent));
+  setenv("XNATIVE_FIXED_GUESS", "1", 1);
+  line(rows, dent, 0, 0, 0, 0, "fffe:8:1664=5", "-");
+  FILE *f = fmemopen(rows, strlen(rows), "r");
+  OK(classNewCarFacts(f, &base, dent, kind, &vp) && vp.enabled && !vp.n_tb_specs && !vp.guess);
+  fclose(f);
+  line(rows, base.bind_plan_hash, 1, 1, 1, 0, "fffe:8:1664=1", "-");
+  f = fmemopen(rows, strlen(rows), "r");
+  OK(classNewCarFacts(f, &base, dent, kind, &vp) && vproofLookupTb(&vp, 0xfffe, 8, 1664) == 1 &&
+     vproofLookupTb(&vp, 0xfffe, 8, 2432) < 0 && vproofBit(vp.float_view_mask, 0) && !vp.guess);
+  fclose(f);
+  spec_abi = base_abi;
+  spec_abi.flags |= DXIL_ABI_F_SLOT_CLASSES | DXIL_ABI_F_VERTEX_ONCE;
+  spec_abi.res_heap[0].atomic_u32 = (uint8_t)(1 + vproofLookupTb(&vp, 0xfffe, 8, 1664));
+  ShaderOutput spec = base;
+  spec.msc_abi = &spec_abi;
+  spec.ir_bytes = &lib;
+  spec.ir_len = 1;
+  OK(classStageCompatible(&spec, &base, kind));
+  OK(!dxTypedMiss(0, spec_abi.res_heap[0].atomic_u32, 1, 12) && dxTypedMiss(0, spec_abi.res_heap[0].atomic_u32, 5, 12));
+
+  base.reflect.stage = spec.reflect.stage = SHADER_STAGE_MESH;
+  kind = classCarKind(base.reflect.stage, burnt);
+  OK(kind == XN_CAR_BURNT);
+  line(rows, base.bind_plan_hash, 1, 1, 1, 0, "-", "-");
+  f = fmemopen(rows, strlen(rows), "r");
+  OK(!classNewCarFacts(f, &base, burnt, kind, &vp));   // only a texture fact, no buffer mode read from a user word
+  fclose(f);
+  strcat(rows, line(learned, base.bind_plan_hash, 1, 1, 1, 0, "fffe:8:2432=5", "-"));
+  f = fmemopen(rows, strlen(rows), "r");
+  OK(classNewCarFacts(f, &base, burnt, kind, &vp) && !vp.guess && !vproofBit(vp.float_view_mask, 0) &&
+     vp.n_tb_specs == 1 && vproofLookupTb(&vp, 0xfffe, 8, 2432) == 5);
+  fclose(f);
+  OK(!classStageCompatible(&spec, &base, kind));   // sharing a memory descriptor is for vertex shaders
+  spec_abi = base_abi;
+  spec_abi.flags |= DXIL_ABI_F_SLOT_CLASSES;
+  OK(!classStageCompatible(&spec, &base, kind));   // this translation did not fix a buffer mode
+  spec_abi.res_heap[2].comp_ty = 0;
+  OK(!classStageCompatible(&spec, &base, kind));   // a texture class alone does not count
+  spec_abi.res_heap[2].comp_ty = 3;
+  spec_abi.res_heap[1].atomic_u32 = (uint8_t)(1 + vproofLookupTb(&vp, 0xfffe, 8, 2432));
+  OK(classStageCompatible(&spec, &base, kind));
+  OK(!dxTypedMiss(0, spec_abi.res_heap[1].atomic_u32, 5, 12) && dxTypedMiss(0, spec_abi.res_heap[1].atomic_u32, 1, 12));
+  spec.reflect.group[0]++;
+  OK(!classStageCompatible(&spec, &base, kind));
+  unsetenv("XNATIVE_FIXED_GUESS");
+  setenv("XNATIVE_CAR_FORMATS", "0", 1);
+  OK(!classCarKind(SHADER_STAGE_VERTEX, dent) && !classCarKind(SHADER_STAGE_MESH, burnt));
+  unsetenv("XNATIVE_CAR_FORMATS");
+}
+
 int main(int c, char **v) {
   if (c > 2 && !strcmp(v[1], "--fault")) fault = atoi(v[2]);
   cars();
+  otherCars();
   char t[4096]; VariantProof p;
   // ---- 1. facts
   static DxilAbi g, s; g.gx = 8; g.gy = g.gz = 1; g.n_res_heap = 6;

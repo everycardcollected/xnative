@@ -25,12 +25,13 @@ typedef struct {
     uint32_t thread;
     ucontext_t *uc;          /* signal driver */
 } fregs;
-static void need_v(fregs *r) {
-    if (r->have_v) return;
-    r->have_v = true;
-    if (r->uc) { memcpy(r->v, r->uc->uc_mcontext->__ns.__v, sizeof r->v); return; }
+static bool need_v(fregs *r) {
+    if (r->have_v) return true;
+    if (r->uc) { memcpy(r->v, r->uc->uc_mcontext->__ns.__v, sizeof r->v); return r->have_v = true; }
     arm_neon_state64_t n; mach_msg_type_number_t c = ARM_NEON_STATE64_COUNT;
-    if (thread_get_state(r->thread, ARM_NEON_STATE64, (thread_state_t)&n, &c) == KERN_SUCCESS) memcpy(r->v, n.__v, sizeof r->v);
+    if (thread_get_state(r->thread, ARM_NEON_STATE64, (thread_state_t)&n, &c) != KERN_SUCCESS) return false;
+    memcpy(r->v, n.__v, sizeof r->v);
+    return r->have_v = true;
 }
 
 /* arm64 load/store decoder: the forms the translator emits */
@@ -84,7 +85,7 @@ static void writeback(fregs *r, const mop *m) {
 static bool emulate(fregs *r, const mop *m, uint8_t *p) {
     uint64_t t = 0, o = 0;
     size_t n = (size_t)m->size;
-    if (m->vec) need_v(r);
+    if (m->vec && !need_v(r)) return false;   /* never store or put back registers nobody read */
     __asm__ volatile("dmb ish");
     switch (m->kind) {
     case MO_LD: case MO_LDP:
@@ -159,7 +160,18 @@ static bool emulate_split(fregs *r, const mop *m) {
  * operation as a Mach fault, including the CAS result in Rs. */
 typedef struct { fregs regs; mop op; } scalar_access;
 
-static bool scalar_site(uint32_t w, const mop *m) {
+static bool reads(const mop *m) { return m->kind == MO_LD || m->kind == MO_LDP; }
+/* A plain load or store with a register offset, as the translator writes it: X register, shifted by nothing or by the size. */
+static bool reg_offset(uint32_t w) { return (w & 0x3B20EC00u) == 0x38206800u; }
+/* Under the processor's own order (HW) most accesses are plain ones: whole vectors, pairs of them, register offsets. */
+static bool plain_site(const cpu_aot *a, uint32_t w, const mop *m) {
+    if (a->cfg.tso != CPU_TSO_HW || !a->cfg.try_scalar || m->rn == 31 || m->wb || m->bytes > 32) return false;
+    if (m->kind == MO_LDP || m->kind == MO_STP) return m->vec;
+    if (m->kind != MO_LD && m->kind != MO_ST) return false;
+    return (w & 0x3B000000u) == 0x39000000u || (w & 0x3B200C00u) == 0x38000000u || reg_offset(w);
+}
+static bool scalar_site(const cpu_aot *a, uint32_t w, const mop *m) {
+    if (plain_site(a, w, m)) return true;
     if (m->vec || m->rn == 31 || m->wb || m->bytes > 8) return false;
     if (m->kind == MO_CAS) return true;
     if (m->kind == MO_RMW) return m->op <= 3 || m->op == 8;
@@ -171,7 +183,7 @@ static bool scalar_site(uint32_t w, const mop *m) {
 /* A plain load / store need not be aligned (emulate copies bytewise; the embedder keeps it inside one unit).
  * Atomics keep natural alignment: emulate refuses them otherwise and perform_scalar would abort. */
 static bool scalar_align_ok(const mop *m) {
-    return !(m->ea & (m->bytes - 1)) || m->kind == MO_LD || m->kind == MO_ST;
+    return !(m->ea & (m->bytes - 1)) || reads(m) || m->kind == MO_ST || m->kind == MO_STP;
 }
 
 /* repairs
@@ -260,7 +272,7 @@ static void perform_scalar(void *arg, void *alias) {
 
 static _Atomic uint8_t *scalar_heat(cpu_aot *a, const mop *op) {
     unsigned slot = (unsigned)(op->ea >> 14) & ((1u << SCALAR_PAGE_BITS) - 1);
-    return &a->scalar_heat[op->kind != MO_LD][slot];
+    return &a->scalar_heat[!reads(op)][slot];
 }
 
 static bool try_byte_store(cpu_aot *a, const mop *m, const fregs *r) {
@@ -276,7 +288,11 @@ static bool try_scalar(cpu_aot *a, uint32_t w, uint64_t *saved) {
     memcpy(x.regs.x, saved, sizeof x.regs.x);
     x.regs.x[18] = x.regs.x[31] = x.regs.pc = x.regs.sp = 0;
     x.op = decode(w, &x.regs);
-    if (!scalar_site(w, &x.op) || (x.op.ea & (x.op.bytes - 1) && (!a->cfg.try_scalar || !scalar_align_ok(&x.op)))) return false;
+    /* The stub keeps V0 to V31 behind the 36 words of the rest. Only the one or two of this access are used. */
+    __uint128_t *const v = (__uint128_t *)(void *)(saved + 36);
+    x.regs.have_v = true; x.regs.put_v = false; x.regs.uc = NULL;
+    if (x.op.vec) { x.regs.v[x.op.rt] = v[x.op.rt]; x.regs.v[x.op.rt2] = v[x.op.rt2]; }
+    if (!scalar_site(a, w, &x.op) || (x.op.ea & (x.op.bytes - 1) && (!a->cfg.try_scalar || !scalar_align_ok(&x.op)))) return false;
     /* An unaligned piece across a 4 KiB unit is outside the embedder contract (cpu_aot.h try_scalar: one unit).
      * Send just this access to the hardware path (and Mach) without asking, and keep the page's heat: zeroing it here, as a
      * refusal does, would send the next 8 promoted accesses on the page to Mach too (a 0x31c stride crosses several times a page). */
@@ -284,13 +300,18 @@ static bool try_scalar(cpu_aot *a, uint32_t w, uint64_t *saved) {
     if (try_byte_store(a, &x.op, &x.regs)) return true;
     if (!a->cfg.try_scalar)
         return a->cfg.try_store64(a->cfg.store_ctx, x.op.ea, x.regs.x[x.op.rt]);
-    if (!a->cfg.try_scalar(a->cfg.store_ctx, x.op.ea, x.op.bytes, x.op.kind != MO_LD,
+    if (!a->cfg.try_scalar(a->cfg.store_ctx, x.op.ea, x.op.bytes, !reads(&x.op),
                            perform_scalar, &x)) {
         /* Leave pages that have become directly accessible on the hardware
          * path. Writes and reads can have different protection. A genuine
          * fault in the stub tail will train this entry again. */
         atomic_store_explicit(scalar_heat(a, &x.op), 0, memory_order_relaxed);
         return false;
+    }
+    if (x.op.vec) {
+        if (reads(&x.op)) v[x.op.rt] = x.regs.v[x.op.rt];
+        if (x.op.kind == MO_LDP) v[x.op.rt2] = x.regs.v[x.op.rt2];
+        return true;
     }
     int result = x.op.kind == MO_CAS ? x.op.rs : x.op.rt;
     if (x.op.kind != MO_ST && result != 31) saved[result] = x.regs.x[result];
@@ -303,7 +324,7 @@ static bool scalar_stub(cpu_aot *a, slab *s, uint32_t *pc, uint32_t cur, uint32_
     pthread_mutex_lock(&a->pmu);
     if (__atomic_load_n(pc, __ATOMIC_ACQUIRE) != cur) goto out;
     /* The only operations that can fault in guest memory are in the repair at the end. */
-    enum { HEAD = 123, FRAME = 800 };
+    enum { HEAD = 124, FRAME = 800 };
     uint32_t *q = s->slow_cur;
     if (!rep_room(s, HEAD + REP_WORDS)) goto out;
     asmb b = { q, q, q + HEAD, false };
@@ -313,10 +334,15 @@ static bool scalar_stub(cpu_aot *a, slab *s, uint32_t *pc, uint32_t cur, uint32_
      * between protected pages use a relaxed byte hint, never a cached
      * permission or pointer. Stale or aliased entries are harmless. */
     em(&b, 0xa9bf47f0u); /* stp x16, x17, [sp, #-16]! */
-    a_addsub_imm(&b, 1, m->off < 0, false, 16, m->rn, (uint32_t)llabs(m->off));
+    const uint32_t off = (uint32_t)llabs(m->off);
+    if (reg_offset(w)) a_rrr_sh(&b, I_ADD, 1, 16, m->rn, m->rs, SH_LSL, w >> 12 & 1 ? __builtin_ctz((unsigned)m->size) : 0);
+    else {
+        a_addsub_imm(&b, 1, m->off < 0, false, 16, m->rn, off & 4095);
+        if (off > 4095) a_addsub_imm(&b, 1, m->off < 0, false, 16, 16, off & ~4095u);
+    }
     if (a->cfg.try_scalar) {
         a_ubfx(&b, 1, 16, 16, 14, SCALAR_PAGE_BITS);
-        a_movi(&b, 17, (uintptr_t)a->scalar_heat[m->kind != MO_LD]);
+        a_movi(&b, 17, (uintptr_t)a->scalar_heat[!reads(m)]);
         em(&b, 0x38706a30u); /* ldrb w16, [x17, x16] */
         a_lsr_i(&b, 0, 16, 16, SCALAR_HOT_SHIFT);
         a_cbz(&b, 0, true, 16, 3);
@@ -553,7 +579,7 @@ static bool fault_core(fregs *r, bool align, uint64_t addr) {
         bool ok = stored || (s && m.kind && f.hand && emulate(r, &m, f.hand));
         if (ok && whole) r->pc = (uint64_t)(uintptr_t)(rep.site + 1);
         if (f.done) f.done(user, &f);
-        if (ok && a->cfg.try_scalar && m.bytes <= 8 && scalar_align_ok(&m)) {
+        if (ok && a->cfg.try_scalar && m.bytes <= (a->cfg.tso == CPU_TSO_HW ? 32u : 8u) && scalar_align_ok(&m)) {
             /* Include misses in a patched site's ordinary access tail.
              * Lost increments affect only the time to promotion. */
             _Atomic uint8_t *heat = scalar_heat(a, &m);
@@ -568,7 +594,7 @@ static bool fault_core(fregs *r, bool align, uint64_t addr) {
             site = a->cfg.try_scalar && whole && own && !rep.scalar ? rep.site : NULL;
             if (site) { sw = rep.orig; cur = __atomic_load_n(site, __ATOMIC_ACQUIRE); if ((cur & 0xFC000000u) != 0x14000000u) site = NULL; }
         }
-        if (ok && site && site < s->slow_lo && scalar_site(sw, &m) &&
+        if (ok && site && site < s->slow_lo && scalar_site(a, sw, &m) &&
             (a->cfg.try_scalar || (a->cfg.try_store64 && m.kind == MO_ST && m.bytes == 8)))
             count_scalar_fault(a, c, s, site, cur, sw, &m, a->cfg.try_scalar ? 0 : f.addr >> 14);
         if (!ok) fc_fail_w(!s ? "by-hand-not-jit" : !m.kind ? "by-hand-undecoded" : !f.hand ? "by-hand-no-hand" : "by-hand-emulate-failed", r->pc, addr, rip, s ? &w : NULL);

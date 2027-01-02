@@ -193,7 +193,7 @@ static int once(int say, int vertex) {
   (void)at;
   return bad;
 }
-// Two reads of the same descriptor with different indices and scalar offsets.
+// A dent vertex shader can share a triangle descriptor across reads with different indices and scalar offsets.
 static int plan(void) {
   static gpuProgram prog;
   static V2Func fn;
@@ -227,6 +227,30 @@ static int plan(void) {
   dxOnceFree(&o);
   return bad;
 }
+// Model two sources of a burnt mesh's buffer format. Both stay outside the dword descriptor pass.
+static int meshFormats(void) {
+  static const IsaRow format = {.name = "buffer_load_format_xyzw", .enc = E_MUBUF};
+  static const IsaRow raw = {.name = "buffer_load_dwordx4", .enc = E_MUBUF};
+  static gpuProgram prog = {.stage = GPU_MESH};
+  static typeof_unqual(*((V2Func *)0)->c) cc;
+  static typeof_unqual(*cc.op) ops[1];
+  static BindPlan bp;
+  V2Val args[] = {0, 1, 2, 3, 4, 5, 6};
+  V2Inst inst = {.kind = V2_OP_BUF_LOAD, .aux1 = 4, .nargs = 7};
+  cc.p = &prog;
+  cc.op = ops;
+  V2Func fn = {.c = &cc, .insts = &inst, .args = args};
+  DxEmit e = {.fn = &fn, .bp = &bp};
+  V2Val key[6];
+  ops[0].i.row = &format;
+  e.inst_bp_slot[0] = 0;   // the binder can supply a mode in a user word
+  int bad = dxOnceIsRead(&e, 0, key);
+  e.inst_bp_slot[0] = UINT32_MAX;   // the shader reads the format from the game's descriptor
+  bad |= dxOnceIsRead(&e, 0, key);
+  ops[0].i.row = &raw;
+  bad |= !dxOnceIsRead(&e, 0, key);
+  return bad;
+}
 static int meet(void) {   // random trees of blocks: the nearest one before both, found the long way
   V2Block b[24]; V2Func fn; memset(b, 0, sizeof b); memset(&fn, 0, sizeof fn); fn.blocks = b; fn.nblock = 24;
   uint32_t at[24]; for (uint32_t i = 0; i < 24u; i++) at[i] = i;
@@ -244,7 +268,7 @@ static int meet(void) {   // random trees of blocks: the nearest one before both
 }
 int main(int argc, char **argv) {
   const int neg = argc > 1 && !strcmp(argv[1], "--neg");
-  unsigned bad = plan(), trees = 0;
+  unsigned bad = plan() + meshFormats(), trees = 0;
   for (unsigned i = 0; i < 1000000u; i++) bad += (unsigned)once(!neg && bad < 5u, 0);
   for (unsigned i = 0; i < 2000u; i++) trees += (unsigned)meet();
   const unsigned plain = plain_reads, odd = odd_reads;

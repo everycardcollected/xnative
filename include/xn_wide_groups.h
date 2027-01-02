@@ -65,14 +65,11 @@ static inline int xnWideWhole(const uint32_t count[3], const uint32_t guest[3], 
 // lists of groups (70086fa8) got 0.05 ms slower.
 static inline int xnWideGains(uint64_t guest) {
   switch ((uint32_t)(guest >> 32)) {
-    // Every written word equal in both forms inside the game (WIDE_CHECK).
+    // Every written word equal in both forms inside the game (WIDE_CHECK, wide88-check2: 16,396 jobs).
     case 0x1c860759u: case 0x6312a36cu: case 0xf1257b0au: case 0x027ad385u: case 0xf9b4eaf6u:
-    case 0x60808ec8u: case 0xb6880269u: case 0x8be298b7u: case 0x8c101840u:
-    // Independent of the group size by their text. They write through
-    // addresses read from a table, so WIDE_CHECK can't name their ranges.
-    case 0x0a7f019bu: case 0xcbddad9fu: case 0x7b458dd1u: case 0xe1d81158u: case 0xe00f66beu:
-    // Not compared yet, so in their normal form: 8ae60179 759b67cd
-    // 7e9c1b84 08b50536 b7fdb6e6 0a234ba1 ac0f6df0.
+    case 0x60808ec8u: case 0xb6880269u: case 0x8be298b7u: case 0x8c101840u: case 0x0a7f019bu:
+    case 0xcbddad9fu: case 0x7b458dd1u: case 0xe1d81158u: case 0xe00f66beu: case 0x8ae60179u:
+    case 0x759b67cdu: case 0x7e9c1b84u: case 0x08b50536u: case 0xb7fdb6e6u: case 0x0a234ba1u: case 0xac0f6df0u:
       return 1;
     default: return 0;
   }

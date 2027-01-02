@@ -1,7 +1,7 @@
 # How the launcher starts the game from a plain checkout: used when there is no play.txt here. The format stands in src/app/xn_version_file.h.
 # Made by tools/play/default_play.py from the settings of the version named below. Do not edit: write a play.txt of your own.
 format = 1
-version = version-87
+version = version-89
 commit = none
 cache = caches/play
 flag = --no-auto-precompile
@@ -17,6 +17,7 @@ fixed XNATIVE_HOME_ASYNC = 1
 fixed XNATIVE_END_SEARCH = 1
 fixed XNATIVE_WIDE_GROUPS = 1
 fixed XNATIVE_CAR_FORMATS = 1
+fixed XNATIVE_X86_ORDER = auto
 fixed XNATIVE_FAR_SHARP = 1
 fixed XNATIVE_CONST_READS = 1
 fixed XNATIVE_TM_COUNT_EVERY = 0

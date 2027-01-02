@@ -109,7 +109,7 @@ static void reasons(void) {
 
 static void gains(void) {
   assert(xnWideGains(0x0a7f019b4a473adfull) && xnWideGains(0x1c860759cd539930ull) && xnWideGains(0xe1d81158cc4b1b7aull));
-  assert(!xnWideGains(0x8ae60179037f0ae6ull) && !xnWideGains(0x759b67cd2f24b335ull) && !xnWideGains(0x08b5053687339577ull));   // not compared yet
+  assert(xnWideGains(0x8ae60179037f0ae6ull) && xnWideGains(0x759b67cd2f24b335ull) && xnWideGains(0xac0f6df09cf586cfull));
   assert(!xnWideGains(0x70086fa8b27fca41ull) && !xnWideGains(0x8ae60179ull) && !xnWideGains(0));
 }
 

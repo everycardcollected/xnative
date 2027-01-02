@@ -1,6 +1,6 @@
 // Processor tests for set WIDE_CHECK. No Metal device or recording.
 #define _DARWIN_C_SOURCE
-#include "exec_wide_check.h"
+#include "exec_wide_proof.h"
 #include <assert.h>
 
 static unsigned cases;
@@ -200,9 +200,161 @@ static void simulate(enum Fault fault) {
   xnWcFree(&b);
 }
 
+// Small guest memory with two descriptor tables, a record buffer and
+// outputs. Page 8 can be remapped to the page holding the record keys.
+typedef struct {
+  uint32_t words[6*MEM_PAGE/4], root[768], heap[1025*6];
+  uint64_t windows[1024];
+  int alias, missing;
+} Guest;
+static int read_words(void *ctx, uint64_t va, uint32_t *out, unsigned n) {
+  Guest *g = ctx;
+  if (va < MEM_LO || va - MEM_LO + n*4 > sizeof g->words) return 0;
+  memcpy(out, g->words + (va-MEM_LO)/4, n*4);
+  return 1;
+}
+static uint32_t physical(void *ctx, uint64_t va) {
+  Guest *g = ctx;
+  unsigned p = (unsigned)((va-MEM_LO)/MEM_PAGE);
+  if (p == 8 && g->alias) return 5;
+  if (p == 9 && g->missing) return MEM_NONE;
+  return p;
+}
+static XnWcSkip backing(void *ctx, uint32_t pg, void **buf, uint64_t *off) {
+  *buf = ctx;
+  *off = pg * MEM_PAGE;
+  return WC_OK;
+}
+static void descriptor(uint32_t *w, uint32_t base, unsigned stride, unsigned n, unsigned mode) {
+  w[0] = base; w[1] = 128 | (stride << 16); w[2] = n; w[3] = mode << 28;
+}
+static void handle(uint32_t *h, uint64_t va, uint32_t length) {
+  h[0] = (uint32_t)va; h[1] = va >> 32; h[4] = length;
+}
+static void verify(Guest *m, XnWcGate *g) {
+  g->passed = g->failed = 0;
+  for (unsigned i = 0; i < g->n; i++) {
+    const XnWcFact f = g->facts[i];
+    uint32_t v = 0;
+    if (f.kind == WC_MEMORY) CHECK(read_words(m, f.at, &v, 1));
+    else if (f.kind == WC_ROOT) v = m->root[f.at/4];
+    else if (f.kind == WC_STATIC) v = m->heap[6*m->root[107] + f.at/4];
+    else if (f.kind == WC_HEAP) v = m->heap[f.at/4];
+    else CHECK(0);
+    if (v != f.value) { g->failed = i+1; return; }
+  }
+  memcpy(g->normal, g->grid, 12);
+  memcpy(g->plant, g->grid, 12);
+  g->plant[0] = g->grid[3];
+  g->passed = g->n;
+}
+static void proofs(void) {
+  static Guest m;
+  static XnWcProof p;
+  static XnWcPlan plan;
+  uint32_t *u = m.root;
+  u[4] = 65536; u[5] = 131072; u[6] = 2; u[7] = 2; u[10] = 196608;
+  u[107] = 4; u[109] = 32; u[111] = 128;
+  uint32_t *input = m.words + (u[4]+448)/4, *fixed = m.words + (u[5]+224)/4;
+  uint32_t *key = m.words + (5*65536 + 2*128 + 60)/4;
+  uint32_t *output = m.words + u[10]/4;
+  key[0] = 0xff000001; key[32] = 3;
+  descriptor(input, 5*65536, 128, 32, 0);
+  descriptor(fixed, 6*65536, 12, 2048, 0);
+  descriptor(output+8, 8*65536-4, 8, 1, 1);
+  descriptor(output+24, 9*65536, 16, 100, 0);
+  u[512] = 12*2048; u[513] = 128*32; u[130] = 128;
+  uint32_t *slots = m.heap + u[107]*6;
+  handle(slots, MEM_LO + 6*65536, u[512]);
+  handle(slots+6, MEM_LO + 5*65536, u[513]);
+  handle(m.heap + (2*u[109]+512)*6, MEM_LO, 0x40010000);
+  XnWcMemory mem = {&m, u, MEM_LO, 0, u[109], m.windows, read_words, physical, backing};
+  DxilAbi abi = {.flags=0x141, .n_res_heap=2,
+    .res_heap={{.bp_slot=0xfffe,.user_word=5,.first_byte=224,.kind=DX_BIND_RAW_UAV},
+               {.bp_slot=2,.kind=DX_BIND_RAW_SRV}}};
+  ExecBindSlot bs[3] = {[2]={.user_word=4,.first_byte=448,.opcode_class=4}};
+  XnWcBinding b[2];
+  CHECK(xnWcFamily(0x8ae60179037f0ae6ull) == WC_SKIN && xnWcFamily(0x8ae60179037f0ae7ull) == WC_UNKNOWN);
+  CHECK(xnWcBindings(WC_SKIN, &abi, bs, 3, b));
+  abi.n_res_heap++;
+  abi.res_heap[2].kind = DX_BIND_UAV;
+  CHECK(!xnWcBindings(WC_SKIN, &abi, bs, 3, b));
+  abi.n_res_heap--;
+  CHECK(xnWcDescribe(&p, &mem, WC_SKIN, b) == WC_OK);
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_OK && plan.bytes == 4*MEM_PAGE);
+  for (unsigned x = 2; x < 259; x++) {
+    unsigned width = xnWcGrid(&p.gate, x, 3, 4, 256);
+    CHECK(!xnWcVerified(&p.gate));
+    verify(&m, &p.gate);
+    CHECK(xnWcVerified(&p.gate) && p.gate.plant[0]*width == x*32-32);
+    p.gate.plant[1]++;
+    CHECK(!xnWcVerified(&p.gate));
+    p.gate.passed = 0;
+  }
+  // Plant a stale value at every tested input, including the last key.
+  for (unsigned i = 0; i < p.gate.n; i++) {
+    xnWcGrid(&p.gate, 10, 1, 1, 256);
+    p.gate.facts[i].value ^= 1;
+    verify(&m, &p.gate);
+    CHECK(!xnWcVerified(&p.gate) && !p.gate.normal[0] && !p.gate.plant[0] && p.gate.failed == i+1);
+    p.gate.facts[i].value ^= 1;
+  }
+  m.alias = 1;
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_PROOF_ALIAS);
+  m.alias = 0; m.missing = 1;
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_OK && plan.bytes == 3*MEM_PAGE);
+  m.missing = 0;
+  output[27] = 2u<<28;
+  CHECK(xnWcDescribe(&p, &mem, WC_SKIN, b) == WC_PROOF_MODE);
+  output[27] = 0;
+  output[26] = WC_LIMIT/16+1;
+  CHECK(xnWcDescribe(&p, &mem, WC_SKIN, b) == WC_TOO_BIG);
+  u[7] = WC_RECORDS+1;
+  CHECK(xnWcDescribe(&p, &mem, WC_SKIN, b) == WC_PROOF_RECORDS);
+  u[7] = 1; u[10] = UINT32_MAX-31;
+  CHECK(xnWcDescribe(&p, &mem, WC_SKIN, b) == WC_PROOF_INPUT);
+
+  abi.flags = 0x341;
+  for (unsigned i = 0; i < 2; i++) {
+    abi.res_heap[i] = (DxilResEntry){.bp_slot=0xfffe,.user_word=4,.first_byte=768+32*i,.kind=DX_BIND_RAW_UAV};
+    descriptor(m.words + (u[4]+768+32*i)/4, (8+i)*65536, 0, 65536, 3);
+    handle(slots+6*i, MEM_LO+(8+i)*65536, 65536);
+    u[512+i] = 65536;
+  }
+  CHECK(xnWcBindings(WC_PAIR, &abi, NULL, 0, b));
+  CHECK(xnWcDescribe(&p, &mem, WC_PAIR, b) == WC_OK && p.nw == 1);
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_OK && plan.bytes == 2*MEM_PAGE);
+  xnWcGrid(&p.gate, 11, 1, 1, 256);
+  verify(&m, &p.gate);
+  CHECK(xnWcVerified(&p.gate));
+  u[513] = 0;
+  memset(m.words + (u[4]+800)/4, 0, 16);
+  CHECK(xnWcDescribe(&p, &mem, WC_PAIR, b) == WC_OK);
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_OK && plan.bytes == MEM_PAGE);
+  descriptor(m.words + (u[4]+800)/4, 9*65536, 0, 65536, 3);
+  u[513] = 65536;
+  m.words[(u[4]+800)/4+3] = 1u<<28;
+  CHECK(xnWcDescribe(&p, &mem, WC_PAIR, b) == WC_PROOF_MODE);
+  p.nread = p.nw = 0;
+  CHECK(xnWcOutput(&p, &mem, MEM_LO + 8*MEM_PAGE, WC_LIMIT) == WC_OK);
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_OK && plan.bytes == WC_LIMIT);
+  CHECK(xnWcOutput(&p, &mem, MEM_LO + 8*MEM_PAGE + WC_LIMIT, 4) == WC_OK);
+  CHECK(xnWcPages(&p, &mem, &plan) == WC_TOO_BIG);
+  XnWcBook book = {0};
+  XnWcRow *r = xnWcRow(&book, 1);
+  r->needs_proof = 1;
+  r->refused[WC_NO_PROOF] = 1;
+  expect(&book, 0, "NOT CHECKED, largest 0 KiB | no write proof 1");
+  r->refused[WC_NO_PROOF] = 0;
+  r->selected = book.selected = r->completed.unproved = 1;
+  expect(&book, 0, "NOT CHECKED, largest 0 KiB | live proof failed 1");
+  xnWcFree(&book);
+}
+
 int main(void) {
   choice();
   ranges();
+  proofs();
   for (int i = CLEAN; i <= WRONG_LAST; i++) simulate((enum Fault)i);
-  printf("PASS %u checks, shader choice, physical ranges, replay through check 72, verdicts and eight planted faults\n", cases);
+  printf("PASS %u checks, shader choice, physical ranges, write proofs, replay through check 72 and verdicts\n", cases);
 }

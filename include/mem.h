@@ -102,6 +102,7 @@ int memTryScalar(Mem *, uint64_t addr, uint32_t bytes, uint32_t access,
                  void (*perform)(void *arg, void *alias), void *arg);
 // memTryScalar for a plain (non-atomic) load or store that need not be aligned, as long as it stays
 // inside one MEM_UNIT (so one 16 KiB host part and one coherence verdict). perform must not need alignment.
+// Up to 32 bytes (a whole vector or two); memTryScalar up to 8.
 int memTryScalarUnaligned(Mem *, uint64_t addr, uint32_t bytes, uint32_t access,
                           void (*perform)(void *arg, void *alias), void *arg);
 // For a write mark tracking changes to readable bytes, complete an

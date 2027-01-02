@@ -2803,9 +2803,9 @@ static int scalarReady(Mem *m, uint64_t addr, uint32_t access) {
 static int tryScalar(Mem *m, uint64_t addr, uint32_t bytes, uint32_t access,
                      void (*perform)(void *, void *), void *arg, int protected_only, int unaligned) {
   if (!perform || (access != MEM_R && access != MEM_W) ||
-      !bytes || bytes > 8 || (bytes & (bytes - 1)) || !inside(addr, bytes) ||
+      !bytes || bytes > (unaligned ? 32 : 8) || (bytes & (bytes - 1)) || !inside(addr, bytes) ||
       (unaligned ? addr / MEM_UNIT != (addr + bytes - 1) / MEM_UNIT : (addr & (bytes - 1)) != 0)) return 0;
-  lockOpen(m); // reads the tables, then one access of at most 8 bytes, which its stripe orders against copies
+  lockOpen(m); // reads the tables, then one access of at most 32 bytes, which its stripe orders against copies
   int ok = (!protected_only || !(protAt(m, (addr - MEM_LO) / HP) & access)) &&
            scalarReady(m, addr, access);
   if (ok && lacksAt(m, addr, access)) {
